@@ -9,7 +9,6 @@ import { Library } from "../src/library.js";
 import { ResumeRenderer, type SelectedBullet, type StructuredResume } from "../src/resume.js";
 import { Postings } from "../src/postings.js";
 import { DraftState, runTool, toolIds } from "../src/tools.js";
-import { createInvocationAdapter, invocationAdapterIds } from "../src/invocation.js";
 import { createSpawner, registerSpawnerProvider, spawnerProviderIds, type AgentSpawner } from "../src/adapters/spawner.js";
 import { AppError } from "../src/errors.js";
 
@@ -93,27 +92,6 @@ test("a finalized tool result persists as an explicit-selection render version",
   assert.match(persisted.text, /Tuned PostgreSQL/);
   assert.doesNotMatch(persisted.text, /Built Go services/, "only the model-selected bullets are rendered");
   assert.deepEqual(renderer.get(persisted.resumeVersionId)!.selectedBullets.map(entry => entry.bulletId), ["b-db"]);
-});
-
-test("the invocation adapter selects the configured model and passes the task file", () => {
-  const adapter = createInvocationAdapter("pi");
-  assert.deepEqual(invocationAdapterIds(), ["pi"]);
-  assert.equal(adapter.capabilities.nonInteractive, true);
-  assert.equal(adapter.capabilities.toolAllowlist, true);
-  const invocation = adapter.build({ taskFilePath: "/tmp/run/task.md", resultPath: "/tmp/run/result.json",
-    model: "openrouter/deepseek/deepseek-v4.1-flash", tools: ["finalize_resume", "render_preview"] });
-  assert.equal(invocation.argv[invocation.argv.indexOf("--model") + 1], "openrouter/deepseek/deepseek-v4.1-flash");
-  assert.ok(invocation.argv.includes("--mode") && invocation.argv.includes("json"));
-  assert.ok(invocation.argv.includes("@/tmp/run/task.md"));
-  assert.equal(invocation.argv[invocation.argv.indexOf("--tools") + 1], "finalize_resume,render_preview");
-  assert.equal(invocation.resultPath, "/tmp/run/result.json");
-  assert.throws(() => adapter.build({ taskFilePath: "/tmp/t.md", resultPath: "/tmp/r.json", model: "deepseek-v4.1-flash", tools: [] }), (error: unknown) => error instanceof AppError && error.code === "invalid_model");
-  assert.throws(() => createInvocationAdapter("nope"), (error: unknown) => error instanceof AppError && error.code === "unknown_invocation_adapter");
-
-  assert.deepEqual(adapter.parse('{"ok":true}'), { ok: true });
-  assert.deepEqual(adapter.parse('starting…\n{"structured":{"a":1}}\n'), { structured: { a: 1 } });
-  assert.throws(() => adapter.parse("   "), /no output/);
-  assert.throws(() => adapter.parse("only prose"), /no JSON object/);
 });
 
 test("a different agent-spawning service needs one adapter and a setting, not a rebuild", () => {

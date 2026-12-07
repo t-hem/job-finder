@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { defaultSettings } from "./settings.js";
 import { workflowSchema, immutableTables } from "./schema.js";
 
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 /**
  * Runs `action` atomically. Nested calls join the enclosing transaction, so composite
  * workflow steps (accept a result, open its review, queue the next stage) commit together.
@@ -73,6 +73,29 @@ export function openDatabase(file:string): DatabaseSync {
         CREATE TRIGGER screening_immutable BEFORE UPDATE ON screening_decisions BEGIN SELECT RAISE(ABORT,'immutable screening decision'); END;
         CREATE TRIGGER screening_no_delete BEFORE DELETE ON screening_decisions BEGIN SELECT RAISE(ABORT,'retain screening history'); END;
         PRAGMA user_version=4;`);
+        current=4;
+      }
+      if(current===4){
+        // Version 5: the run bridge (MCP) and the spawner exchange log. A run's result now
+        // arrives through the bridge and is stored once; the token itself is never stored here.
+        db.exec(`ALTER TABLE agent_runs ADD COLUMN bridge_token_hash TEXT;
+        ALTER TABLE agent_runs ADD COLUMN result_json TEXT CHECK(result_json IS NULL OR json_valid(result_json));
+        ALTER TABLE agent_runs ADD COLUMN result_submitted_at TEXT;
+        CREATE UNIQUE INDEX agent_runs_bridge_token ON agent_runs(bridge_token_hash) WHERE bridge_token_hash IS NOT NULL;
+        CREATE TRIGGER run_result_once BEFORE UPDATE OF result_json ON agent_runs
+          WHEN OLD.result_json IS NOT NULL AND NEW.result_json IS NOT OLD.result_json
+          BEGIN SELECT RAISE(ABORT,'run result already submitted'); END;
+        CREATE TABLE spawner_exchanges (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT REFERENCES agent_runs(id),
+          provider TEXT NOT NULL, instance TEXT NOT NULL, method TEXT NOT NULL, url TEXT NOT NULL,
+          request_json TEXT CHECK(request_json IS NULL OR json_valid(request_json)),
+          status INTEGER, response_text TEXT, error TEXT,
+          started_at TEXT NOT NULL, duration_ms INTEGER NOT NULL CHECK(duration_ms>=0)
+        );
+        CREATE INDEX spawner_exchanges_run ON spawner_exchanges(run_id,id);
+        CREATE TRIGGER spawner_exchanges_immutable BEFORE UPDATE ON spawner_exchanges BEGIN SELECT RAISE(ABORT,'immutable exchange'); END;
+        CREATE TRIGGER spawner_exchanges_no_delete BEFORE DELETE ON spawner_exchanges BEGIN SELECT RAISE(ABORT,'retain exchange history'); END;
+        PRAGMA user_version=5;`);
       }
     });
     db.exec("PRAGMA journal_mode=WAL;");

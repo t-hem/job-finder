@@ -31,7 +31,7 @@ test("frontmatter parsing handles scalars, inline arrays and one nested mapping"
 test("the placeholder personas load with the configured model and tools", () => {
   const assembler = loadPersona(personasDir, "resume-assembler");
   assert.equal(assembler.model, "openrouter/deepseek/deepseek-v4.1-flash");
-  assert.equal(assembler.agent, "pi");
+  assert.equal(assembler.harness, "pi");
   assert.ok(assembler.tools.includes("finalize_resume"));
   assert.equal(assembler.permissions["canRewriteProse"], false);
   const skill = loadSkill(personasDir, "resume-assembler", "bullet-selection");
@@ -74,7 +74,7 @@ test("persona ids are path-contained and a malformed persona blocks only itself"
   assert.throws(() => loadPersona(personasDir, "no-such-persona"), (error: unknown) => error instanceof AppError && error.code === "persona_missing");
 
   const dir = tempPersonas(t, {
-    "good/manifest.md": "---\nschemaVersion: 1\nid: good\nname: Good\ndescription: Fine\nagent: pi\nmodel: openrouter/deepseek/deepseek-v4.1-flash\ntools: []\nskills: []\n---\nBody\n",
+    "good/manifest.md": "---\nschemaVersion: 1\nid: good\nname: Good\ndescription: Fine\nharness: pi\nmodel: openrouter/deepseek/deepseek-v4.1-flash\ntools: []\nskills: []\n---\nBody\n",
     "broken/manifest.md": "---\nschemaVersion: 1\nid: broken\nname: Broken\n---\nBody\n",
     "bad-id/manifest.md": "---\nschemaVersion: 1\nid: not-the-directory\nname: X\ndescription: Y\nagent: pi\nmodel: m/n\ntools: []\nskills: []\n---\nBody\n",
   });
@@ -84,4 +84,9 @@ test("persona ids are path-contained and a malformed persona blocks only itself"
 
   const missing = tempPersonas(t, { "needs-skill/manifest.md": "---\nschemaVersion: 1\nid: needs-skill\nname: N\ndescription: D\nagent: pi\nmodel: openrouter/deepseek/deepseek-v4.1-flash\ntools: []\nskills: [absent]\n---\nBody\n" });
   assert.throws(() => snapshotPersona(missing, "needs-skill", "task"), (error: unknown) => error instanceof AppError && error.code === "skill_missing");
+});
+
+test("a persona written with the earlier `agent` field still loads, as its harness", t => {
+  const dir = tempPersonas(t, { "legacy/manifest.md": "---\nschemaVersion: 1\nid: legacy\nname: L\ndescription: D\nagent: pi\nmodel: openrouter/deepseek/deepseek-v4.1-flash\ntools: []\nskills: []\n---\nBody\n" });
+  assert.equal(loadPersona(dir, "legacy").harness, "pi");
 });

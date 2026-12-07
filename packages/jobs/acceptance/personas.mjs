@@ -42,7 +42,6 @@ try{
  assert.ok(listed.body.personas[0].tools.includes('finalize_resume'));
  assert.ok(!listed.body.personas[1].tools.includes('select_bullet'),'the edit pass cannot re-select bullets');
  assert.ok(listed.body.tools.some(t=>t.id==='select_bullet'&&t.version==='1'));
- assert.ok(listed.body.adapters.some(a=>a.id==='pi'&&a.capabilities.toolAllowlist===true));
 
  // A malformed persona is reported without taking the list or the service down.
  const broken=path.join(root,'broken-personas');

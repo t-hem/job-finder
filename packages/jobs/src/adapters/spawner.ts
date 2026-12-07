@@ -1,7 +1,23 @@
 import { AppError } from "../errors.js";
 
 export type SpawnerSession = {id:string; state:"running"|"exited"; label:string; recovery?:string; exitCode?:number|null; idempotencyKey?:string|null};
-export type SpawnerCreateRequest = {agent:string; cwd:string; label:string; extraArgs?:string[]; cols?:number; rows?:number;
+/** An MCP server the agent must be connected to; the spawner turns it into harness config. */
+export type McpServerConfig = {name:string; transport:"http"; url:string; headers?:Record<string,string>};
+/**
+ * A harness-agnostic request: which agent and model, what to tell it, and which MCP servers
+ * and tools it gets. Turning that into a particular harness's flags or config files is the
+ * spawner's job; this app never builds a command line.
+ */
+export type SpawnerCreateRequest = {
+  /** Which agent harness to run (e.g. `claude`, `pi`); the spawner knows how to launch it. */
+  harness:string; cwd:string; label:string; cols?:number; rows?:number;
+  /** Model id for the agent, e.g. `openrouter/deepseek/deepseek-v4.1-flash`. */
+  model?:string;
+  /** The agent's complete instructions for this session. */
+  prompt?:string;
+  mcpServers?:McpServerConfig[];
+  /** Allowlist of MCP tool names (unprefixed) the agent may call; anything else stays off. */
+  tools?:string[];
   /** Generic creation key: a duplicate create must return the same session, not a second agent. */
   idempotencyKey?:string};
 /**
@@ -22,12 +38,19 @@ export function requireSpawnerControl(spawner:AgentSpawner): {create(request:Spa
   if(!spawner.create||!spawner.stop)throw new AppError("spawner_capability","Configured spawner cannot create or stop sessions",409);
   return {create:spawner.create.bind(spawner),stop:spawner.stop.bind(spawner)};
 }
-export type SpawnerOptions = {baseUrl:string; token:string};
+/** One HTTP request to a spawner and what came back, for the exchange log. */
+export type SpawnerExchange = {method:string; url:string; requestBody:unknown; status:number|null; responseText:string|null;
+  error:string|null; startedAt:number; durationMs:number};
+export type SpawnerOptions = {baseUrl:string; token:string;
+  /** Called after every request, successful or not; the bearer token is never included. */
+  onExchange?:(exchange:SpawnerExchange)=>void};
 export type SpawnerConstructor = (options:SpawnerOptions) => AgentSpawner;
 
 export class SwitchboardSpawner implements AgentSpawner {
   readonly provider = "switchboard";
-  constructor(private readonly options: SpawnerOptions, private readonly request: typeof fetch = fetch) {
+  private readonly request: typeof fetch;
+  constructor(private readonly options: SpawnerOptions, request: typeof fetch = fetch) {
+    this.request = options.onExchange ? logged(request, options.onExchange) : request;
     const url = new URL(options.baseUrl);
     if (!["http:","https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new AppError("invalid_provider_config","Spawner URL must be an HTTP(S) base URL without credentials/query/fragment");
     if (!options.token) throw new AppError("missing_secret","Spawner credentials have not been configured");
@@ -62,8 +85,9 @@ export class SwitchboardSpawner implements AgentSpawner {
   }
   async create(request:SpawnerCreateRequest, signal?:AbortSignal): Promise<SpawnerSession> {
     const value = await this.#send("/sessions", "POST", {
-      agent:request.agent, cwd:request.cwd, label:request.label,
-      ...(request.extraArgs?.length?{extraArgs:request.extraArgs}:{}),
+      harness:request.harness, cwd:request.cwd, label:request.label,
+      ...(request.model?{model:request.model}:{}), ...(request.prompt?{prompt:request.prompt}:{}),
+      ...(request.mcpServers?.length?{mcpServers:request.mcpServers}:{}), ...(request.tools?{tools:request.tools}:{}),
       ...(request.cols?{cols:request.cols}:{}), ...(request.rows?{rows:request.rows}:{}),
       ...(request.idempotencyKey?{idempotencyKey:request.idempotencyKey}:{}),
     }, signal);
@@ -86,6 +110,25 @@ export class SwitchboardSpawner implements AgentSpawner {
     if (response.status === 204) return null;
     try { return await response.json(); } catch { throw new AppError("spawner_protocol","Invalid spawner response",502); }
   }
+}
+/** Wraps fetch so every request and its response (or failure) reaches the exchange log. */
+function logged(request: typeof fetch, onExchange: (exchange: SpawnerExchange) => void): typeof fetch {
+  return (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    const startedAt = Date.now(), url = String(input), method = init?.method ?? "GET";
+    let requestBody: unknown = null;
+    if (typeof init?.body === "string") { try { requestBody = JSON.parse(init.body); } catch { requestBody = init.body; } }
+    const report = (status: number | null, responseText: string | null, error: string | null) => {
+      try { onExchange({ method, url, requestBody, status, responseText, error, startedAt, durationMs: Date.now() - startedAt }); }
+      catch { /* logging must never change the request's outcome */ }
+    };
+    let response: Response;
+    try { response = await request(input, init); }
+    catch (error) { report(null, null, error instanceof Error ? error.message : String(error)); throw error; }
+    // Read a copy, so the caller still consumes the original body.
+    const text = await response.clone().text().catch(() => null);
+    report(response.status, text, null);
+    return response;
+  }) as typeof fetch;
 }
 function normalizeSession(value:unknown): SpawnerSession {
   if (!value || typeof value!=="object") throw new AppError("spawner_protocol","Invalid session",502);

@@ -119,7 +119,7 @@ test("an export refuses to produce an incomplete bundle", (t) => {
 test("records retain failed runs, resume decisions, policies and nested artifact evidence", t => {
   const f = fixture(t);
   const task = new TaskQueue(f.db).enqueue({ kind: "resume:assemble", input: { applicationId: f.applicationId }, settingsRevision: 1 }, NOW);
-  f.db.prepare(`INSERT INTO agent_runs SELECT 'failed-run',?,attempt,'lost',spawner_provider,spawner_instance,NULL,process_identity,parent_run_id,run_directory,deadline_at,created_at,finished_at,persona_text,skills_json,prompt_text,agent,model,tools_json,permissions_json,revision_hashes_json,settings_revision,outcome_json FROM agent_runs WHERE id=?`).run(task.id, f.runId);
+  f.db.prepare(`INSERT INTO agent_runs SELECT 'failed-run',?,attempt,'lost',spawner_provider,spawner_instance,NULL,process_identity,parent_run_id,run_directory,deadline_at,created_at,finished_at,persona_text,skills_json,prompt_text,agent,model,tools_json,permissions_json,revision_hashes_json,settings_revision,outcome_json,NULL,NULL,NULL FROM agent_runs WHERE id=?`).run(task.id, f.runId);
   f.db.prepare("INSERT INTO review_decisions SELECT 'resume-decision','resume-edit','resume-edit',subject_version,'deny',reason,before_json,after_json,settings_revision,created_at FROM review_decisions LIMIT 1").run();
   const artifact = f.artifacts.put(Buffer.from("tool-only evidence"), "text/plain", "tool-output");
   f.db.prepare("UPDATE agent_runs SET outcome_json=? WHERE id='failed-run'").run(JSON.stringify({ diagnosticHash: artifact.hash }));

@@ -8,13 +8,21 @@ export type Settings = {
   mode: "draft" | "review" | "automatic";
   reviewGates: { discovery: boolean; resumeBuild: boolean; resumeEdit: boolean; preparation: boolean; submission: boolean };
   /** `provider`/`invocationAdapter` name registered implementations; swap without code changes. */
-  spawner: { provider: string; baseUrl: string; agent: string; invocationAdapter?: string };
+  spawner: { provider: string; baseUrl: string; agent: string;
+    /** No longer used: the spawner translates requests for its harness. Accepted so older saved settings still load. */
+    invocationAdapter?: string;
+    /** MCP address agents use to reach the run bridge; default is this service on loopback. */
+    bridgeUrl?: string;
+    /** Working directory for spawned agents; default is the run's directory. */
+    agentCwd?: string;
+    /** How long a run may take before it is stopped; default 20 minutes (24 hours for manual). */
+    timeoutMinutes?: number };
   personaDirectory: string;
 };
 export const defaultSettings = (): Settings => ({
   schemaVersion: 1, enabled: false, paused: true, mode: "draft",
   reviewGates: {discovery:true, resumeBuild:true, resumeEdit:true, preparation:true, submission:true},
-  spawner: {provider:"switchboard",baseUrl:"http://127.0.0.1:7777",agent:"claude",invocationAdapter:"pi"},
+  spawner: {provider:"switchboard",baseUrl:"http://127.0.0.1:7777",agent:"claude"},
   personaDirectory: path.join(os.homedir(), ".switchboard", "personas"),
 });
 const object = (properties: Record<string, unknown>) => ({
@@ -30,6 +38,9 @@ export const settingsSchema = object({
     baseUrl:{type:"string",format:"uri",pattern:"^https?://",maxLength:2048},
     agent:{type:"string",minLength:1,maxLength:100},
     invocationAdapter:{type:"string",pattern:"^[a-z0-9][a-z0-9-]{0,31}$"},
+    bridgeUrl:{type:"string",format:"uri",pattern:"^https?://",maxLength:2048},
+    agentCwd:{type:"string",pattern:"^/",minLength:1,maxLength:4096},
+    timeoutMinutes:{type:"integer",minimum:1,maximum:10080},
   }},
   personaDirectory:{type:"string",pattern:"^/",minLength:1,maxLength:4096},
 });

@@ -16,6 +16,6 @@ npm start
 
 Open http://127.0.0.1:7780 and enter the jobs token from your private service.json. The default data directory is ~/.local/share/switchboard-jobs for compatibility with existing installations. Set JOBS_DIR to choose a different directory.
 
-Chromium enables capture and form work. To run agent stages, configure the Switchboard spawner URL in settings and its bearer token in service.json. Switchboard runs as an independent service. The live tailoring bridge remains unfinished.
+Chromium enables capture and form work. To run agent stages, configure the Switchboard spawner URL in settings and its bearer token in service.json. Switchboard runs as an independent service. Agent runs get their tools from this app's MCP run bridge. Switchboard still needs to accept the model, prompt and MCP config this app sends ([details](packages/jobs/AGENT-BRIDGE.md)). The `manual` provider lets you paste a run into any MCP-capable agent instead.
 
 See [operations](JOBS-OPERATIONS.md), [verification](TESTING.md), and [open release items](JOBS-REVIEW-2026-09-17.md).

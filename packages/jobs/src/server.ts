@@ -5,8 +5,8 @@ import { createServices, type ServiceDeps, type Services } from "./services.js";
 import { libraryRoutes } from "./library-api.js";
 import { personasRoutes } from "./personas-api.js";
 import { runnerRoutes } from "./runner-api.js";
+import { mcpRoutes } from "./mcp.js";
 import { spawnerProviderRegistered } from "./adapters/spawner.js";
-import { invocationAdapterIds } from "./invocation.js";
 import { timingSafeEqual } from "node:crypto";
 import Fastify, { type FastifyError } from "fastify";
 import type { ServiceConfig } from "./config.js";
@@ -67,10 +67,12 @@ export function buildServer(config:ServiceConfig, store:SettingsStore, dir:strin
     // A provider is a registered adapter, not a free-form string: swapping it is a setting change.
     if (!spawnerProviderRegistered(req.body.value.spawner.provider))
       throw new AppError("unknown_provider","Spawner provider is not registered",400,[{path:"/spawner/provider",message:"No registered spawner provider by that id"}]);
-    const invocation = req.body.value.spawner.invocationAdapter;
-    if (invocation && !invocationAdapterIds().includes(invocation))
-      throw new AppError("unknown_provider","Invocation adapter is not registered",400,[{path:"/spawner/invocationAdapter",message:"No registered invocation adapter by that id"}]);
     return store.update(req.body.expectedRevision,req.body.value);
+  });
+  // The run bridge authenticates with run tokens, not the operator's service token.
+  mcpRoutes(app, () => {
+    if (isReadOnly(dir)) throw new AppError("read_only_archive", "This data directory is a read-only restore", 409);
+    return services.bridge;
   });
   for (const routes of [dashboardRoutes,postingsRoutes,applicationsRoutes,submissionRoutes,recordsRoutes,libraryRoutes,personasRoutes,schedulerRoutes,screeningRoutes,runnerRoutes])
     routes(app,services);

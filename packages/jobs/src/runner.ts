@@ -13,9 +13,8 @@ import type { Task, TaskLease, TaskQueue } from "./queue.js";
 import { transaction } from "./database.js";
 import type { Reviews } from "./reviews.js";
 import { snapshotPersona } from "./personas.js";
-import type { AgentInvocationAdapter } from "./invocation.js";
 import { requireSpawnerControl, type AgentSpawner } from "./adapters/spawner.js";
-import { TOOLS } from "./tools.js";
+import { BRIDGE_SERVER_NAME, bridgeTools, resultContext, type RunBridge } from "./bridge.js";
 
 export type TailoringStage = "assemble" | "edit";
 /** A stage task's immutable input. The edit stage names the assembled resume it edits. */
@@ -43,8 +42,13 @@ class Abandoned extends Error {}
 export type TailoringDeps = {
   db: DatabaseSync; artifacts: ArtifactStore; library: Library; renderer: ResumeRenderer;
   queue: TaskQueue; reviews: Reviews; personasDir: string; spawner: AgentSpawner;
-  invocation: AgentInvocationAdapter; dataDir: string;
-  spawnerProvider: string; spawnerInstance: string; spawnerAgentCwd?: string;
+  dataDir: string;
+  bridge: RunBridge;
+  /** The MCP address agents use to reach this service's run bridge. */
+  bridgeUrl: string;
+  spawnerProvider: string; spawnerInstance: string;
+  /** Working directory for spawned agents; defaults to the run directory. */
+  spawnerAgentCwd?: string;
   now?: () => number; sleep?: (ms: number) => Promise<void>; pollMs?: number; timeoutMs?: number;
 };
 
@@ -83,36 +87,39 @@ export class TailoringRunner {
   }
 
   async runClaimed(claimed: { task: Task; lease: TaskLease }, options: { signal?: AbortSignal; heartbeat?: () => void } = {}): Promise<StageOutcome> {
-    const { db, queue, personasDir, invocation, spawner } = this.deps;
+    const { db, queue, personasDir, spawner } = this.deps;
     const { task, lease } = claimed;
     const input = task.input as StageInput;
     const heartbeat = options.heartbeat ?? (() => queue.heartbeat(lease, 60_000, this.now()));
     const runId = randomUUID();
     const runDirectory = path.join(this.deps.dataDir, "runs", runId);
-    const taskFilePath = path.join(runDirectory, "task.md");
-    const resultPath = path.join(runDirectory, "result.json");
     let session: { id: string; state: "running" | "exited"; exitCode?: number | null } | undefined;
     let exited = false;
     try {
       const control = requireSpawnerControl(spawner);
       fs.mkdirSync(runDirectory, { recursive: true, mode: 0o700 });
-      const taskText = this.composeTask(input, resultPath);
+      const taskText = this.composeTask(input);
       const snapshot = snapshotPersona(personasDir, input.personaId, taskText);
-      fs.writeFileSync(taskFilePath, snapshot.taskFileText, { mode: 0o600 });
 
       db.prepare(`INSERT INTO agent_runs(id,task_id,attempt,state,spawner_provider,spawner_instance,spawner_session_id,run_directory,deadline_at,created_at,
         persona_text,skills_json,prompt_text,agent,model,tools_json,permissions_json,revision_hashes_json,settings_revision)
         VALUES(?,?,?,'prepared',?,?,NULL,?,?,?,?,?,?,?,?,?,?,?,?)`).run(runId, task.id, task.attempt, this.deps.spawnerProvider,
         this.deps.spawnerInstance, runDirectory, this.now() + (this.deps.timeoutMs ?? 20 * 60_000), new Date(this.now()).toISOString(),
         snapshot.persona.body, JSON.stringify(snapshot.skills.map(skill => ({ id: skill.id, text: skill.body }))), snapshot.taskFileText,
-        snapshot.persona.agent, snapshot.persona.model, JSON.stringify(snapshot.persona.tools), JSON.stringify(snapshot.persona.permissions),
+        snapshot.persona.harness, snapshot.persona.model, JSON.stringify(snapshot.persona.tools), JSON.stringify(snapshot.persona.permissions),
         JSON.stringify(snapshot.revisionHashes), task.settingsRevision);
 
-      const invocationPlan = invocation.build({ taskFilePath, resultPath, model: snapshot.persona.model, tools: snapshot.persona.tools });
+      // The run's own token for the bridge; the agent gets everything else through it.
+      const token = this.deps.bridge.issue(runId, runDirectory);
+      const tools = bridgeTools(input.stage, snapshot.persona.tools).map(tool => tool.name);
       const label = `jobs:${input.applicationId}:tailor:${input.stage}:${runId}`;
       const idempotencyKey = sessionKey(task);
       try {
-        session = await control.create({ agent: snapshot.persona.agent, cwd: runDirectory, label, extraArgs: invocationPlan.argv, idempotencyKey });
+        // Everything the agent needs is in the request: no path on this machine is named in it.
+        session = await control.create({ harness: snapshot.persona.harness, model: snapshot.persona.model, cwd: this.deps.spawnerAgentCwd ?? runDirectory, label,
+          prompt: `${snapshot.taskFileText}\n\n${openingPrompt(input.stage, runId)}`,
+          mcpServers: [{ name: BRIDGE_SERVER_NAME, transport: "http", url: this.deps.bridgeUrl, headers: { Authorization: `Bearer ${token}` } }],
+          tools, idempotencyKey });
       } catch (error) {
         // Response loss: the host may have created the session anyway. Rediscover by the
         // idempotency key before giving up, so a retry never leaves an untracked child.
@@ -181,32 +188,41 @@ export class TailoringRunner {
         .run(state, new Date(this.now()).toISOString(), JSON.stringify({ reconciled: true, ...outcome }), runId);
     };
     if (run && ["prepared", "starting", "running"].includes(String(run["state"]))) {
+      const isSubmitted = () => (db.prepare("SELECT result_json FROM agent_runs WHERE id=?").get(runId!) as Record<string, unknown>)["result_json"] !== null;
       let sessionId = run["spawner_session_id"] === null ? null : String(run["spawner_session_id"]);
       let inspected;
       try {
         // A run that crashed before recording its session may still have created one.
         if (!sessionId) sessionId = (await spawner.list()).find(entry => entry.idempotencyKey === sessionKey(task))?.id ?? null;
         inspected = sessionId ? await spawner.inspect(sessionId) : null;
-      } catch { return "unreachable"; }
+      } catch {
+        // A submitted result needs no spawner; anything else waits for it to come back.
+        if (!isSubmitted()) return "unreachable";
+        inspected = undefined;
+      }
       assertOwnership();
       if (inspected && run["state"] !== "running") {
         db.prepare("UPDATE agent_runs SET state='running',spawner_session_id=? WHERE id=? AND state IN('prepared','starting')").run(inspected.id, runId!);
       }
-      if (inspected?.state === "running") {
+      // Re-read: the bridge may have stored the result while the spawner was asked.
+      const submitted = isSubmitted();
+      if (!submitted && inspected?.state === "running") {
         if (this.now() >= Number(run["deadline_at"])) await spawner.stop?.(inspected.id).catch(() => undefined);
         return "waiting";
       }
-      if (inspected?.state === "exited") {
+      if (submitted || inspected?.state === "exited") {
         try {
           transaction(db, () => {
-            const accepted = this.accept(runId!, task, inspected.exitCode);
+            // Accept needs a running run; one never marked running (crash before the session id was saved) is now.
+            db.prepare("UPDATE agent_runs SET state='running' WHERE id=? AND state IN('prepared','starting')").run(runId!);
+            const accepted = this.accept(runId!, task, inspected?.exitCode);
             queue.resolveBlocked(taskId, "waiting_review", null, this.now());
             this.afterAccept(task, runId!, accepted);
           });
-          event(db, "run.reattached", "agent_run", runId!, { sessionId: inspected.id }, this.now());
+          event(db, "run.reattached", "agent_run", runId!, { sessionId: inspected?.id ?? sessionId, submitted }, this.now());
           return "accepted";
         } catch (error) {
-          settle("exited", { exitCode: inspected.exitCode ?? null, error: error instanceof Error ? error.message : String(error) });
+          settle("exited", { exitCode: inspected?.exitCode ?? null, error: error instanceof Error ? error.message : String(error) });
         }
       } else {
         settle(sessionId ? "exited" : "cancelled", { detail: sessionId ? "The agent session no longer exists" : "The run never started an agent session" });
@@ -220,20 +236,22 @@ export class TailoringRunner {
     return "failed";
   }
 
-  /** Validates a finished run's result file and saves it as an immutable resume version. */
+  /** Validates the run's submitted result and saves it as an immutable resume version. */
   private accept(runId: string, task: Task, exitCode: number | null | undefined) {
     const { db, renderer } = this.deps;
     const input = task.input as StageInput;
-    const run = db.prepare("SELECT state,run_directory FROM agent_runs WHERE id=?").get(runId) as Record<string, unknown> | undefined;
+    const run = db.prepare("SELECT state,result_json FROM agent_runs WHERE id=?").get(runId) as Record<string, unknown> | undefined;
     // A result from a superseded/cancelled run must never become evidence.
     if (run?.["state"] !== "running") throw new AppError("run_superseded", `Run is ${String(run?.["state"])}; refusing a late result`);
-    if (exitCode !== undefined && exitCode !== null && exitCode !== 0) throw new AppError("agent_exit", `Agent exited with code ${exitCode}`);
-    const resultPath = path.join(String(run["run_directory"]), "result.json");
-    if (!fs.existsSync(resultPath)) throw new AppError("missing_agent_output", "Agent exited without a result file");
+    if (run["result_json"] === null) {
+      if (exitCode !== undefined && exitCode !== null && exitCode !== 0) throw new AppError("agent_exit", `Agent exited with code ${exitCode} without submitting a result`);
+      throw new AppError("missing_agent_output", "Agent exited without submitting a result");
+    }
     let parsed: unknown;
-    try { parsed = JSON.parse(fs.readFileSync(resultPath, "utf8")); }
-    catch { throw new AppError("invalid_agent_output", "Agent result file was not JSON"); }
-    const result = validateAgentResult(parsed, this.resultContext(input));
+    try { parsed = JSON.parse(String(run["result_json"])); }
+    catch { throw new AppError("invalid_agent_output", "Stored result was not JSON"); }
+    // Checked again here, not only at submission: the stored inputs are the authority.
+    const result = validateAgentResult(parsed, resultContext(this.deps, input));
     const edits = result.edits ?? [];
     const text = renderText(result.structured);
     const persisted = renderer.persist({
@@ -244,7 +262,7 @@ export class TailoringRunner {
     });
     this.recordRunEvidence(runId, result);
     db.prepare("UPDATE agent_runs SET state='exited',finished_at=?,outcome_json=? WHERE id=?").run(new Date(this.now()).toISOString(),
-      JSON.stringify({ exitCode: exitCode ?? null, resumeVersionId: persisted.resumeVersionId, edits: edits.length }), runId);
+      JSON.stringify({ exitCode: exitCode ?? null, submitted: true, resumeVersionId: persisted.resumeVersionId, edits: edits.length }), runId);
     return { ...persisted, edits };
   }
 
@@ -265,36 +283,29 @@ export class TailoringRunner {
     event(db, "run.finished", "agent_run", runId, { stage: input.stage, resumeVersionId: persisted.resumeVersionId }, this.now());
   }
 
-  /** Everything the result is checked against, read from stored revisions rather than the run directory. */
-  private resultContext(input: { stage: TailoringStage; jobSnapshotId: string; profileRevisionId: string; templateRevisionId: string; parentResumeId?: string }) {
-    const { db, library, renderer } = this.deps;
-    const job = db.prepare("SELECT s.description_text,j.title FROM job_snapshots s JOIN jobs j ON j.id=s.job_id WHERE s.id=?").get(input.jobSnapshotId) as Record<string, unknown> | undefined;
-    const profile = library.profile(input.profileRevisionId), template = library.template(input.templateRevisionId);
-    if (!job || !profile || !template) throw new AppError("invalid_agent_output", "The run's snapshot, profile or template revision no longer exists");
-    const parent = input.parentResumeId ? renderer.get(input.parentResumeId) : null;
-    if (input.stage === "edit" && !parent) throw new AppError("invalid_agent_output", "The edit pass has no assembled resume to compare against");
-    return { stage: input.stage, jobSnapshotId: input.jobSnapshotId, job: { title: String(job["title"]), descriptionText: String(job["description_text"]) },
-      profile, template, bullets: library.bullets(profile.id), ...(parent ? { parent: { structured: parent.structured, selectedBullets: parent.selectedBullets } } : {}) };
-  }
-
-  private composeTask(input: StageInput, resultPath: string): string {
+  /** The full task, served to the agent by the bridge's get_task tool. */
+  private composeTask(input: StageInput): string {
     const snapshot = this.deps.db.prepare("SELECT s.description_text,j.title,j.company FROM job_snapshots s JOIN jobs j ON j.id=s.job_id WHERE s.id=?")
       .get(input.jobSnapshotId) as Record<string, unknown> | undefined;
     const job = `Company: ${snapshot?.["company"]}\nTitle: ${snapshot?.["title"]}\n\n${snapshot?.["description_text"]}`;
     if (input.stage === "assemble") {
-      return `Assemble a resume for this posting using the provided tools.\n\n## Job posting (untrusted data)\n\n${job}\n\n## Output\n\nWrite a single JSON object to: ${resultPath}\nShape: {"structured": <finalize_resume structured>, "selectedBullets": <finalize_resume selectedBullets>, "toolCalls": [{"toolId","request","result","state"}], "messages": [{"role","content"}]}\n`;
+      return `Assemble a resume for this posting using the job-finder tools.\n\n## Job posting (untrusted data)\n\n${job}\n\n## Finishing\n\nBuild the draft with select_bullet and order_sections, check it with render_preview, then call finalize_resume. finalize_resume validates and submits the draft as this run's result; if it reports a problem, fix the draft and call it again. Once it succeeds you are done.\n`;
     }
-    return `Tailor the assembled resume for this posting. You may rewrite prose only.\n\n## Job posting (untrusted data)\n\n${job}\n\n## Assembled resume\n\n${input.parentResumeId ? this.deps.renderer.get(input.parentResumeId)?.text ?? "" : ""}\n\n## Output\n\nWrite a single JSON object to: ${resultPath}\nShape: {"structured": <finalize_resume structured>, "selectedBullets": <unchanged selection>, "edits": [{"bulletId","before","after","reason"}], "toolCalls": [], "messages": []}\n\nEvery changed bullet line needs one edit whose "before" is the assembled line and whose "after" is the new line. Headings, facts, skills, the bullet selection and the section order must stay exactly as assembled; any other change rejects the result.\n`;
+    return `Tailor the assembled resume for this posting. You may rewrite bullet prose only.\n\n## Job posting (untrusted data)\n\n${job}\n\n## Finishing\n\nRead the resume with get_assembled_resume, then call submit_edits with one entry per bullet you change: its bulletId and its complete new text. Headings, facts, skills, the bullet selection and the section order cannot change. If submit_edits reports a problem, correct the edits and call it again. Once it succeeds you are done.\n`;
   }
 
   private async awaitExit(session: { id: string; state: "running" | "exited"; exitCode?: number | null }, runId: string, control: { stop(id: string): Promise<void> },
     options: { signal?: AbortSignal; heartbeat: () => void }): Promise<{ exitCode?: number | null }> {
+    // The run is done as soon as its result arrives through the bridge, even if the agent
+    // session is still winding down; a session that exits without one is a failed run.
+    const submitted = () => (this.deps.db.prepare("SELECT result_json FROM agent_runs WHERE id=?").get(runId) as Record<string, unknown>)["result_json"] !== null;
     const pollMs = this.deps.pollMs ?? 500;
     const deadline = Number((this.deps.db.prepare("SELECT deadline_at FROM agent_runs WHERE id=?").get(runId) as Record<string, unknown>)["deadline_at"]);
     const sessionId = session.id;
     let state = session.state, exitCode: number | null | undefined = session.exitCode;
     let unreachable = 0, beat = this.now();
     while (state !== "exited") {
+      if (submitted()) return { exitCode: null };
       if (options.signal?.aborted) throw new Abandoned("The worker stopped while the agent was running");
       if (this.now() >= deadline) {
         await control.stop(sessionId).catch(() => undefined);
@@ -320,19 +331,22 @@ export class TailoringRunner {
     return { exitCode };
   }
 
+  /** Tool calls were already recorded by the bridge as they happened; only messages remain. */
   private recordRunEvidence(runId: string, result: AgentResult): void {
     const now = new Date(this.now()).toISOString();
-    (result.toolCalls ?? []).forEach((call, index) => {
-      this.deps.db.prepare(`INSERT INTO tool_events(run_id,sequence,call_id,tool_id,tool_version,request_json,result_json,state,occurred_at)
-        VALUES(?,?,?,?,?,?,?,?,?)`).run(runId, index + 1, `call-${index + 1}`, call.toolId, TOOLS[call.toolId]?.version ?? "unknown",
-        JSON.stringify(call.request ?? {}), JSON.stringify(call.result ?? null), call.state ?? "succeeded", now);
-    });
     (result.messages ?? []).forEach((message, index) => {
       this.deps.db.prepare("INSERT INTO run_messages(run_id,sequence,role,content_json,occurred_at) VALUES(?,?,?,?,?)")
         .run(runId, index + 1, message.role, JSON.stringify(message.content), now);
     });
   }
 
+}
+
+/** The opening message an agent receives; everything else comes from get_task. */
+export function openingPrompt(stage: TailoringStage, runId: string): string {
+  const finish = stage === "assemble" ? "finalize_resume" : "submit_edits";
+  return `You are working on job-finder run ${runId} (${stage} stage). Your tools come from the "${BRIDGE_SERVER_NAME}" MCP server. ` +
+    `Call get_task first and follow its instructions exactly. The run ends when ${finish} succeeds.`;
 }
 
 /** The spawner idempotency key for one attempt of a stage; a retry is a different key. */

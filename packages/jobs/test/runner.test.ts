@@ -14,12 +14,25 @@ import { TailoringRunner, enqueueTailoring, lineDiff } from "../src/runner.js";
 import { buildServer } from "../src/server.js";
 import { createServices } from "../src/services.js";
 import { JobsWorker } from "../src/worker.js";
-import { createInvocationAdapter } from "../src/invocation.js";
 import { registerSpawnerProvider, type AgentSpawner, type SpawnerCreateRequest, type SpawnerSession } from "../src/adapters/spawner.js";
+import { RunBridge } from "../src/bridge.js";
+import type { DatabaseSync } from "node:sqlite";
 import type { StructuredResume } from "../src/resume.js";
 
 const personasDir = new URL("../personas/", import.meta.url).pathname;
-type Behaviour = { state?: "running" | "exited" | "lost"; exitCode?: number | null; result?: unknown; raw?: string; write?: boolean; responseLost?: boolean };
+/**
+ * `result` is stored as the run's submitted result when the session exits, as if the agent
+ * had submitted it through the bridge (bypassing the tools, to exercise accept-time checks).
+ * `agent` instead plays a real agent: it gets the run token from the request and calls the bridge.
+ */
+type Behaviour = { state?: "running" | "exited" | "lost"; exitCode?: number | null; result?: unknown; write?: boolean; responseLost?: boolean;
+  agent?: (call: (tool: string, args?: Record<string, unknown>) => unknown) => void };
+/** Stores a result directly on the run named by a session label. */
+const submitRaw = (db: DatabaseSync, label: string, result: unknown) =>
+  db.prepare("UPDATE agent_runs SET result_json=?,result_submitted_at=? WHERE id=? AND result_json IS NULL")
+    .run(JSON.stringify(result), new Date().toISOString(), label.split(":").pop()!);
+/** The run token from the bridge's MCP entry in a create request. */
+const tokenFrom = (request: SpawnerCreateRequest) => request.mcpServers![0]!.headers!["Authorization"]!.replace(/^Bearer /, "");
 class FakeSpawner implements AgentSpawner {
   readonly provider = "fake";
   readonly created: SpawnerCreateRequest[] = [];
@@ -29,7 +42,16 @@ class FakeSpawner implements AgentSpawner {
   onInspect?: (id: string) => void;
   /** Every call fails, as while the host restarts. */
   unreachable = false;
-  finish(id: string, exitCode = 0): void { const session = this.sessions.get(id); if (session) this.sessions.set(id, { ...session, state: "exited", exitCode }); }
+  /** Wired by the fixture: stores a submitted result, and gives a fake agent the bridge. */
+  db?: DatabaseSync;
+  bridge?: RunBridge;
+  private readonly pending = new Map<string, () => void>();
+  finish(id: string, exitCode = 0): void {
+    const session = this.sessions.get(id);
+    if (!session) return;
+    this.pending.get(id)?.(); this.pending.delete(id);
+    this.sessions.set(id, { ...session, state: "exited", exitCode });
+  }
   forget(id: string): void { this.sessions.delete(id); }
   constructor(private readonly behaviour: (request: SpawnerCreateRequest, index: number) => Behaviour | Promise<Behaviour>) {}
   async health() { return { available: true }; }
@@ -40,9 +62,14 @@ class FakeSpawner implements AgentSpawner {
     const result = await this.behaviour(request, this.created.length);
     const id = `sess-${this.created.length}`;
     const state = result.state ?? "exited";
-    if (result.write !== false && (result.result !== undefined || result.raw !== undefined)) {
-      fs.writeFileSync(path.join(request.cwd, "result.json"), result.raw ?? JSON.stringify(result.result));
-    }
+    const deliver = () => {
+      if (result.agent) {
+        // Each call authenticates afresh, as each MCP request does.
+        result.agent((tool, args = {}) => this.bridge!.call(this.bridge!.authenticate(tokenFrom(request)), tool, args));
+      } else if (result.write !== false && result.result !== undefined) submitRaw(this.db!, request.label, result.result);
+    };
+    // The agent's work lands when its session ends.
+    if (state === "exited") deliver(); else this.pending.set(id, deliver);
     // A 'lost' session is created but never appears in inspect's inventory.
     const session: SpawnerSession = { id, label: request.label, state: state === "exited" ? "exited" : "running",
       exitCode: result.exitCode ?? (state === "exited" ? 0 : null), idempotencyKey: request.idempotencyKey ?? null };
@@ -81,8 +108,12 @@ function fixture(t: TestContext, behaviour: (request: SpawnerCreateRequest, inde
   const spawner = new FakeSpawner((request, index) => behaviour(request, index, holder.f!));
   const queue = new TaskQueue(store.db);
   const reviews = new Reviews(store.db);
-  const runner = new TailoringRunner({ db: store.db, artifacts, library, renderer: new ResumeRenderer(store.db, artifacts, library),
-    queue, reviews, personasDir, spawner, invocation: createInvocationAdapter("pi"), dataDir: dir,
+  const renderer = new ResumeRenderer(store.db, artifacts, library);
+  const bridge = new RunBridge({ db: store.db, library, renderer });
+  spawner.db = store.db; spawner.bridge = bridge;
+  const runner = new TailoringRunner({ db: store.db, artifacts, library, renderer,
+    queue, reviews, personasDir, spawner, dataDir: dir,
+    bridge, bridgeUrl: "http://127.0.0.1:7780/mcp",
     spawnerProvider: "fake", spawnerInstance: "test", now: () => Date.now(), sleep: async () => { await new Promise(resolve => setTimeout(resolve, 1)); }, pollMs: 1, timeoutMs: 50 });
   const bullets = library.bullets(profile.id);
   const worker = queue.acquireScheduler("test-worker", 300_000)!;
@@ -93,7 +124,7 @@ function fixture(t: TestContext, behaviour: (request: SpawnerCreateRequest, inde
     enqueueTailoring(queue, { applicationId, jobSnapshotId: snapshotId, profileRevisionId: profile.id, templateRevisionId: template.id }, store.current().revision);
     return next(options);
   };
-  const f = { dir, store, artifacts, library, runner, spawner, queue, profile, template, snapshotId, applicationId, bullets, worker, start, next };
+  const f = { dir, store, artifacts, library, runner, bridge, spawner, queue, profile, template, snapshotId, applicationId, bullets, worker, start, next };
   holder.f = f;
   return f;
 }
@@ -108,8 +139,13 @@ const assembled = (f: Fixture) => ({ structured: structured(f.snapshotId, f.prof
 const count = (f: Fixture, sql: string, ...params: string[]) => Number(f.store.db.prepare(sql).get(...params)!["n"]);
 
 test("a valid assembly run saves a build version, evidence and a pending review, then queues the edit stage", async (t) => {
-  const f = fixture(t, (_request, _index, g) => ({ result: { ...assembled(g),
-    toolCalls: [{ toolId: "find_bullets", request: { tags: ["go"] }, result: [], state: "succeeded" }], messages: [{ role: "assistant", content: "done" }] } }));
+  // The fake agent works only through the bridge, as a real one does.
+  const f = fixture(t, (_request, _index, g) => ({ agent: call => {
+    assert.match(String((call("get_task") as { instructions: string }).instructions), /We need Go, Kubernetes/);
+    call("find_bullets", { tags: ["go"] });
+    call("select_bullet", { sectionId: "experience", bulletId: g.bullets[0]!.bulletId });
+    call("finalize_resume");
+  } }));
   const outcome = await f.start();
   assert.equal(outcome.state, "waiting_review", outcome.error);
   assert.ok(outcome.resumeVersionId);
@@ -119,27 +155,41 @@ test("a valid assembly run saves a build version, evidence and a pending review,
   const task = f.queue.get(outcome.taskId)!;
   assert.equal(task.state, "waiting_review");
   assert.equal(task.leaseOwner, null, "the lease is released while the result waits on the operator");
-  assert.equal(count(f, "SELECT count(*) AS n FROM tool_events WHERE run_id=?", outcome.runId), 1);
-  assert.equal(count(f, "SELECT count(*) AS n FROM run_messages WHERE run_id=?", outcome.runId), 1);
+  assert.deepEqual(f.store.db.prepare("SELECT tool_id,state FROM tool_events WHERE run_id=? ORDER BY sequence").all(outcome.runId).map(row => `${row.tool_id}:${row.state}`),
+    ["get_task:succeeded", "find_bullets:succeeded", "select_bullet:succeeded", "finalize_resume:succeeded"], "every bridge call is recorded as it happens");
   assert.equal(count(f, "SELECT count(*) AS n FROM attention_items WHERE state='open'"), 1);
   assert.equal(f.store.db.prepare("SELECT state FROM agent_runs WHERE id=?").get(outcome.runId)!.state, "exited");
   const edit = f.store.db.prepare("SELECT state,parent_task_id,input_json FROM tasks WHERE kind='resume:edit'").get()!;
   assert.equal(edit.state, "queued");
   assert.equal(edit.parent_task_id, outcome.taskId);
   assert.equal(JSON.parse(String(edit.input_json)).parentResumeId, outcome.resumeVersionId);
-  // The configured model and the task file travel in argv; the fake spawner received them.
-  const argv = f.spawner.created[0]!.extraArgs!;
-  assert.equal(argv[argv.indexOf("--model") + 1], "openrouter/deepseek/deepseek-v4.1-flash");
-  assert.ok(argv.some(argument => argument.startsWith("@") && argument.endsWith("task.md")));
+  // The request is harness-agnostic and complete: agent, model, instructions, the bridge as an
+  // MCP server with the run's token, and the tool allowlist. No command line, no local file.
+  const request = f.spawner.created[0]!;
+  assert.equal(request.harness, "pi");
+  assert.equal(request.model, "openrouter/deepseek/deepseek-v4.1-flash");
+  assert.match(request.prompt!, /ASSEMBLY pass/, "the persona's instructions travel in the request");
+  assert.match(request.prompt!, /We need Go, Kubernetes/, "so does the posting");
+  assert.match(request.prompt!, /Call get_task first/);
+  assert.deepEqual({ ...request.mcpServers![0], headers: undefined }, { name: "job-finder", transport: "http", url: "http://127.0.0.1:7780/mcp", headers: undefined });
+  assert.match(tokenFrom(request), /^jrt_/);
+  assert.deepEqual(request.tools, ["get_task", "list_templates", "find_bullets", "select_bullet", "order_sections", "render_preview", "finalize_resume"]);
+  assert.equal(JSON.stringify(request).includes("result.json"), false);
+  // The run is over: its token no longer opens the bridge.
+  assert.throws(() => f.bridge.authenticate(tokenFrom(request)), /no longer accepts tool calls/);
   assert.match(f.spawner.created[0]!.label!, new RegExp(`^jobs:${f.applicationId}:tailor:assemble:`));
 });
 
 test("the two passes save both versions and diff the edit against assembly", async (t) => {
-  const f = fixture(t, (_request, index, g) => {
-    const line = index === 1 ? [g.bullets[0]!.prose] : ["Tuned PostgreSQL for high-throughput workloads."];
-    return { result: { structured: structured(g.snapshotId, g.profile.id, g.template.id, line), selectedBullets: assembled(g).selectedBullets,
-      edits: index === 2 ? [{ bulletId: g.bullets[0]!.bulletId, before: g.bullets[0]!.prose, after: line[0]!, reason: "align terminology" }] : [] } };
-  });
+  let assembledText = "";
+  const f = fixture(t, (_request, index, g) => index === 1 ? { result: assembled(g) } : { agent: call => {
+    const resume = call("get_assembled_resume") as { text: string; bullets: { bulletId: string; prose: string }[] };
+    assembledText = resume.text;
+    assert.deepEqual(resume.bullets.map(bullet => bullet.bulletId), [g.bullets[0]!.bulletId]);
+    // An edit to a bullet that is not in the resume is refused, and the agent can try again.
+    assert.throws(() => call("submit_edits", { edits: [{ bulletId: "b-nope", after: "x" }] }), /not in the assembled resume/);
+    call("submit_edits", { edits: [{ bulletId: g.bullets[0]!.bulletId, after: "Tuned PostgreSQL for high-throughput workloads.", reason: "align terminology" }] });
+  } });
   const assembly = await f.start();
   const edit = await f.next();
   assert.equal(assembly.state, "waiting_review", assembly.error);
@@ -153,8 +203,8 @@ test("the two passes save both versions and diff the edit against assembly", asy
   assert.equal(edits.edits[0].reason, "align terminology");
   assert.ok(edits.diff.some((line: { type: string }) => line.type === "add"));
   assert.match(Buffer.from(f.artifacts.read(String(edited["text_artifact_hash"]))).toString("utf8"), /high-throughput/);
-  assert.match(fs.readFileSync(path.join(f.spawner.created[1]!.cwd, "task.md"), "utf8"), /Tuned PostgreSQL\./,
-    "the edit task file carries the assembled resume");
+  assert.match(assembledText, /Tuned PostgreSQL\./, "the edit agent reads the assembled resume through the bridge");
+  assert.equal(count(f, "SELECT count(*) AS n FROM tool_events WHERE run_id=? AND state='rejected'", edit.runId), 1, "the refused call is on record too");
   assert.equal(count(f, "SELECT count(*) AS n FROM attention_items WHERE state='open'"), 2);
   assert.equal(count(f, "SELECT count(*) AS n FROM tasks WHERE state='waiting_review'"), 2);
   assert.equal(count(f, "SELECT count(*) AS n FROM tasks WHERE kind='resume:edit'"), 1, "an accepted edit queues nothing further");
@@ -162,8 +212,8 @@ test("the two passes save both versions and diff the edit against assembly", asy
 
 test("fake agents expose missing, malformed, unsupported, nonzero and lost failures", async (t) => {
   const cases: { name: string; behaviour: (f: Fixture) => Behaviour; error: string }[] = [
-    { name: "missing output", behaviour: () => ({ write: false }), error: "without a result file" },
-    { name: "malformed output", behaviour: () => ({ raw: "not json" }), error: "was not JSON" },
+    { name: "missing output", behaviour: () => ({ write: false }), error: "without submitting a result" },
+    { name: "malformed output", behaviour: () => ({ result: { structured: "nope" } }), error: "needs a structured resume" },
     { name: "changed inputs", behaviour: () => ({ result: { structured: structured("other", "other", "other", ["x"]), selectedBullets: [] } }), error: "changed the run's snapshot" },
     { name: "nonzero exit", behaviour: () => ({ exitCode: 3, write: false }), error: "exited with code 3" },
     { name: "lost session", behaviour: () => ({ state: "lost", write: false }), error: "disappeared" },
@@ -347,7 +397,8 @@ test("changing the spawner does not classify the old host's child as dead", asyn
 });
 
 test("recovery rechecks ownership after waiting for the spawner", async t => {
-  const { f, outcome } = await abandonedRun(t, g => ({ state: "running", result: assembled(g) }));
+  // No result: the run would be retried, but only by a worker that still owns the task.
+  const { f, outcome } = await abandonedRun(t, () => ({ state: "running", write: false }));
   f.spawner.finish(outcome.sessionId!);
   let checks = 0;
   await assert.rejects(() => f.runner.reconcile(outcome.taskId, () => { if (++checks === 2) throw new Error("lease lost"); }), /lease lost/);
@@ -396,6 +447,7 @@ test("the worker claims only while enabled, runs both stages, and a successor re
   const result = { structured: structured(snapshotId, profile.id, template.id, [bullet!.prose]), selectedBullets: [{ bulletId: "b-go", revisionId: bullet!.id, prose: bullet!.prose, tags: [], matched: [], score: 0 }] };
   let hold = false;
   const spawner = new FakeSpawner(() => ({ state: hold ? "running" : "exited", result }));
+  spawner.db = store.db;
   registerSpawnerProvider("worker-fake", () => spawner);
   const settings = (patch: Record<string, unknown>) => { const current = store.current(); store.update(current.revision, { ...current.value, personaDirectory: personasDir, spawner: { ...current.value.spawner, provider: "worker-fake" }, ...patch }); };
   settings({});

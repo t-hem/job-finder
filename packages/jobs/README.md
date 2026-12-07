@@ -5,8 +5,8 @@ remaining release blockers, including incomplete non-submission stage-review gat
 
 Linux-only, optional, and independent of Switchboard. Discovery, evidence capture,
 screening, resume rendering, application preparation and gated submission all run; the
-model-driven tailoring pass does not yet, because its tool bridge is missing (see
-[PERSONAS.md](./PERSONAS.md)). Operating procedures are in
+model-driven tailoring pass runs through the MCP run bridge (see
+[AGENT-BRIDGE.md](./AGENT-BRIDGE.md)) but has not been run against a real model yet. Operating procedures are in
 [JOBS-OPERATIONS.md](../../JOBS-OPERATIONS.md). Initial settings are disabled/paused with
 all review gates enabled. SQLite stores each settings revision; stale saves return 409.
 
@@ -298,13 +298,13 @@ The shared, machine-local persona convention and the jobs-owned invocation/tool 
 are implemented, but **the personas and tools are placeholders**. `GET /api/personas`
 reports the configured directory (`personaDirectory` in settings, default
 `~/.switchboard/personas`), each persona's agent/model/tools/skills, per-persona errors,
-the scoped tool catalogue and the invocation adapters. A malformed persona is reported
+and the scoped tool catalogue. A malformed persona is reported
 without taking the list or the service down. This route never spawns an agent.
 
 **Read [PERSONAS.md](PERSONAS.md) for exactly what must be replaced or built for a real
-run** — real persona prose, a verified model id per machine, and above all the **tool
-bridge** that exposes `src/tools.ts` to an agent process. Until that bridge exists the
-model cannot call the tools, and a prompt-only tool list is not an enforced restriction.
+run**: real persona prose and a verified model id per machine. The tools reach the agent
+through the MCP run bridge ([AGENT-BRIDGE.md](AGENT-BRIDGE.md)), which enforces them on
+the server; the spawner must still be able to configure MCP for its harness.
 Placeholders ship in `packages/jobs/personas/`; the live copies are machine-local under
 `~/.switchboard/personas/` and are never fleet-synced.
 

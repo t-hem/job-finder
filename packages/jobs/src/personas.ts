@@ -15,7 +15,8 @@ const ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 export type PersonaPermissions = Record<string, boolean>;
 export type Persona = {
   id: string; schemaVersion: number; name: string; description: string;
-  agent: string; model: string; tools: string[]; skills: string[];
+  /** Which agent harness runs this persona (e.g. `pi`, `claude`). */
+  harness: string; model: string; tools: string[]; skills: string[];
   permissions: PersonaPermissions; body: string; directory: string;
 };
 export type Skill = { id: string; name: string; description: string; body: string };
@@ -95,7 +96,8 @@ function validatePersona(directory: string, id: string, frontmatter: Frontmatter
   if (!frontmatter.body) throw new AppError("invalid_persona", `${id}: a system-prompt body is required`);
   return {
     id, schemaVersion: PERSONA_SCHEMA_VERSION, name: required("name"), description: required("description"),
-    agent: required("agent"), model: required("model"), tools: stringList(attributes["tools"], "tools"),
+    // `agent` is the field's earlier name; existing persona files keep working.
+    harness: attributes["harness"] === undefined && attributes["agent"] !== undefined ? required("agent") : required("harness"), model: required("model"), tools: stringList(attributes["tools"], "tools"),
     skills, permissions, body: frontmatter.body, directory,
   };
 }
