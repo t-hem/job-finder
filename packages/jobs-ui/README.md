@@ -1,30 +1,24 @@
 # Jobs client
 
-An independently buildable static dashboard and settings editor served by the jobs service.
-`npm --prefix packages/jobs-ui run build` copies its assets into dist. It imports no
-Switchboard code and has no runtime build dependency on the daemon. It shows durable
-attention items, grouped child agents, task/job/application details and review history.
-Approve/deny/request-changes records a version-checked decision without starting work.
-All current workflow settings are editable via the structured JSON editor. The token
-stays in this client's local storage, never a URL. Applicant records are fetched from
-the service and are not persisted in browser storage. Downloads use authentication
-headers and inert blob URLs; server-supplied strings render as text, never HTML.
+A static single-page client served by the jobs service. `npm --prefix packages/jobs-ui run build`
+copies `src/` to `dist/`; there are no dependencies and no build tooling. The token stays in
+this browser's local storage and never goes in a URL. Server-supplied text is always rendered
+as text, never as HTML.
 
-Step 5 adds posting import (URL capture plus manual text) and source management: the
-enabled/disabled state, per-source Discover action and recent discovery runs. Capture
-controls are disabled with the service's stated reason when no browser is configured.
-Importing records evidence only; it never starts an agent or submits an application.
+Pages (hash routes):
 
-Step 6 adds the career library and resume preview: JSON editors for the profile,
-bullet library and base template (saved as new immutable revisions), library
-export/import, and a render form that shows the rendered text, its visible omissions
-and each selected bullet's matched tags. PDF output is not implemented yet.
+- **Pipeline** (`#/`): every application by stage (from `GET /api/pipeline`), with checkboxes
+  and bulk actions per stage: tailor, use latest résumé, approve / lazy pass, send, skip.
+- **Review** (`#/review`): every open review item. Approve or deny one at a time, approve a
+  selection, or use the **lazy pass** to approve everything. Each lazy approval is recorded with
+  the reason "Lazy pass: approved in bulk without individual review" and flagged in history.
+  Approving the newest résumé for a job also selects it for the application.
+- **Application** (`#/app/:id`): résumé versions (select or download), prepare / approve /
+  send / reconcile, manual completion, the captured posting, and one chronological history of
+  everything that happened to it.
+- **Agent run** (`#/run/:id`): tool calls, spawner requests and responses, the instructions
+  sent, and, while a manual run is open, the handoff (prompt, MCP config) with copy buttons.
+- **Sources**, **Library**, **Activity** (decisions, runs, tasks, spawner log) and **Settings**.
 
-Steps 8–12 add candidate screening with skip/requeue reasons, **Application preparation**
-(a prepare form plus a review package showing the posting text, screenshot, source link,
-selected resume with its agent run, the answer set, filled fields and uploads, and what
-changed since the last review), resume selection for an application, manifest approval,
-handoff resolution, an explicit external-action Send control, a **Submissions** list with
-reconciliation for unconfirmed sends, and **Site policies** controls that record
-permit/forbid and automatic-sending revisions. Nothing is sent without an operator action
-while the review gates are on.
+Acceptance: `acceptance/dashboard.mjs` and `acceptance/review.mjs` drive these pages in
+Chromium when `JOBS_BROWSER_EXECUTABLE` is set.

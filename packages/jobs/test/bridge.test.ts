@@ -177,3 +177,33 @@ test("switchboard receives one generic request, and every exchange is logged wit
   f.queue.cancel(String(f.store.db.prepare("SELECT task_id FROM agent_runs WHERE id=?").get(runId)!.task_id), "test");
   await running;
 });
+
+test("the pipeline derives each application's stage from what has happened to it", async t => {
+  const f = fixture(t);
+  const stage = async () => (await f.app.inject({ url: "/api/pipeline", headers: { authorization: `Bearer ${TOKEN}` } })).json();
+  let view = await stage();
+  assert.equal(view.items[0].stage, "ready_to_tailor", "a captured posting can be tailored");
+  assert.deepEqual(view.defaults, { profile: f.profile.id, template: f.template.id });
+  enqueueTailoring(f.queue, f.tailoring, f.store.current().revision);
+  assert.equal((await stage()).items[0].stage, "tailoring");
+  const { running, handoff } = await startStage(f);
+  const token = String(handoff.mcp.headers.Authorization).replace("Bearer ", "");
+  await call(f, token, "select_bullet", { sectionId: "experience", bulletId: "b-go" });
+  await call(f, token, "finalize_resume");
+  await running;
+  view = await stage();
+  // The edit stage is queued straight after assembly, so the job is still tailoring.
+  assert.equal(view.items[0].stage, "tailoring");
+  assert.equal(view.items[0].reviews.length, 1, "the assembled résumé waits for review");
+  assert.equal(view.items[0].reviews[0].kind, "resume");
+  f.queue.cancel(String(view.items[0].tailoring.taskId), "test");
+  view = await stage();
+  assert.equal(view.items[0].stage, "pick_resume");
+  const resumeId = view.items[0].latestResume.id;
+  await f.app.inject({ url: `/api/applications/${view.items[0].id}/resume`, method: "POST", headers: { authorization: `Bearer ${TOKEN}` }, payload: { resumeVersionId: resumeId } });
+  assert.equal((await stage()).items[0].stage, "ready_to_prepare");
+  await f.app.inject({ url: `/api/jobs/${view.items[0].jobId}/skip`, method: "POST", headers: { authorization: `Bearer ${TOKEN}` }, payload: { reason: "test" } });
+  view = await stage();
+  assert.equal(view.items[0].stage, "closed");
+  assert.equal(view.counts.closed, 1);
+});

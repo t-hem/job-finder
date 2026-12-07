@@ -6,6 +6,7 @@ import { libraryRoutes } from "./library-api.js";
 import { personasRoutes } from "./personas-api.js";
 import { runnerRoutes } from "./runner-api.js";
 import { mcpRoutes } from "./mcp.js";
+import { pipelineRoutes } from "./pipeline-api.js";
 import { spawnerProviderRegistered } from "./adapters/spawner.js";
 import { timingSafeEqual } from "node:crypto";
 import Fastify, { type FastifyError } from "fastify";
@@ -74,7 +75,7 @@ export function buildServer(config:ServiceConfig, store:SettingsStore, dir:strin
     if (isReadOnly(dir)) throw new AppError("read_only_archive", "This data directory is a read-only restore", 409);
     return services.bridge;
   });
-  for (const routes of [dashboardRoutes,postingsRoutes,applicationsRoutes,submissionRoutes,recordsRoutes,libraryRoutes,personasRoutes,schedulerRoutes,screeningRoutes,runnerRoutes])
+  for (const routes of [dashboardRoutes,postingsRoutes,applicationsRoutes,submissionRoutes,recordsRoutes,libraryRoutes,personasRoutes,schedulerRoutes,screeningRoutes,runnerRoutes,pipelineRoutes])
     routes(app,services);
   for (const [route,name,type] of [["/","index.html","text/html"],["/app.js","app.js","text/javascript"],["/style.css","style.css","text/css"]] as const) {
     app.get(route,async(_req,reply)=>{

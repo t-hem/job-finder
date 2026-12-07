@@ -31,40 +31,47 @@ try{
  const jobsUrl=`http://127.0.0.1:${app.server.address().port}`;
  browser=await puppeteer.launch({headless:true,executablePath:process.env.JOBS_BROWSER_EXECUTABLE,args:['--no-sandbox','--disable-dev-shm-usage']});
  const errors=[];
+ const toastText=page=>page.$eval('#toast',e=>e.hidden?'':e.textContent);
  async function device(width){const context=await browser.createBrowserContext();const page=await context.newPage();
-  page.on('pageerror',e=>errors.push(e.message));await page.setViewport({width,height:844,isMobile:width<500,hasTouch:width<500});
-  await page.goto(jobsUrl);await page.type('#token',token);await page.click('#connect button');await page.waitForSelector('#dashboard:not([hidden])');return page;}
+  page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>d.accept());
+  await page.setViewport({width,height:844,isMobile:width<500,hasTouch:width<500});
+  await page.goto(`${jobsUrl}/#/review`);await page.waitForSelector('input[type=password]');
+  await page.type('input[type=password]',token);await clickText(page,'button','Connect');
+  await until(async()=>(await page.$eval('h1',e=>e.textContent)).startsWith('Review queue (3)'),'review queue lists every open item');return page;}
  const desktop=await device(1200),phone=await device(390);
- await clickText(desktop,'#attention button','Review approve');await desktop.waitForSelector('#decision:not([hidden])');
- await clickText(phone,'#attention button','Review approve');await phone.waitForSelector('#decision:not([hidden])');
- assert.ok(await phone.$('#record-links button'));
- await clickText(desktop,'#decision button','Approve');
- await until(async()=> (await desktop.$eval('#message',e=>e.textContent)).includes('Decision recorded'),'approval');
- await clickText(phone,'#decision button','Deny');
- await until(async()=> (await phone.$eval('#message',e=>e.textContent)).includes('changed'),'stale review conflict');
- for(const [id,label] of [['deny','Deny'],['request_changes','Request changes']]){
-  await clickText(phone,'#attention button',`Review ${id}`);await phone.waitForSelector('#decision:not([hidden])');
-  await phone.type('#reason','Reviewed on phone');await clickText(phone,'#decision button',label);
-  await until(async()=> (await phone.$eval('#message',e=>e.textContent)).includes('Decision recorded'),'decision');
- }
- assert.equal(store.db.prepare('SELECT count(*) AS n FROM review_decisions').get().n,3);
- assert.equal(queue.get('approve').state,'waiting_review');
+ // Approve one item on the desktop; the phone still shows the old version and is refused.
+ const approveRow=(page,id,label)=>page.evaluate((id,label)=>{const row=[...document.querySelectorAll('tr')].find(r=>r.textContent.includes(`Review ${id}`));
+  const b=[...(row?.querySelectorAll('button')??[])].find(x=>x.textContent===label);b?.click();return !!b;},id,label);
+ assert.ok(await approveRow(desktop,'approve','Approve'));
+ await until(async()=>(await toastText(desktop)).includes('Approved'),'approval');
+ assert.ok(await approveRow(phone,'approve','Deny'));
+ await until(async()=>(await toastText(phone)).includes('changed'),'stale review conflict');
+ assert.ok(await approveRow(phone,'deny','Deny'));
+ await until(async()=>(await toastText(phone)).includes('Denied'),'deny');
+ // A lazy pass approves the rest and says so in the record.
+ await clickText(phone,'button','Lazy pass');
+ await until(async()=>store.db.prepare("SELECT count(*) AS n FROM review_decisions").get().n===3,'lazy pass');
+ assert.equal(store.db.prepare("SELECT reason FROM review_decisions WHERE subject_id='request_changes'").get().reason,'Lazy pass: approved in bulk without individual review');
+ assert.equal(queue.get('approve').state,'waiting_review','a generic approval never dispatches work');
  const download=await fetch(`${jobsUrl}/api/artifacts/${artifact.hash}`,{headers:{Authorization:`Bearer ${token}`}});
  assert.equal(await download.text(),'Exact saved resume fixture');
- await phone.click('#diagnostics-details summary');await phone.click('#diagnostics');await until(async()=> (await phone.$eval('#diagnostics-data',e=>e.textContent)).includes('checkedAt'),'diagnostics');
- // A second device disables work against the same authoritative settings.
- await desktop.bringToFront();await desktop.$eval('#editor',e=>{const s=JSON.parse(e.value);s.enabled=true;s.paused=false;e.value=JSON.stringify(s);});
- await desktop.click('#save');await until(async()=>store.current().value.enabled,'enable preference');
- await phone.bringToFront();await phone.click('#reload');await until(async()=>JSON.parse(await phone.$eval('#editor',e=>e.value)).enabled,'shared settings');
- await phone.$eval('#editor',e=>{const s=JSON.parse(e.value);s.enabled=false;e.value=JSON.stringify(s);});await phone.click('#save');
- await until(async()=>!store.current().value.enabled,'disable preference');
+ // Settings are shared: enable on the desktop, see it on the phone, disable there.
+ const setEnabled=async(page,on)=>{await page.goto(`${jobsUrl}/#/settings`);await page.waitForFunction(()=>document.querySelector('h1')?.textContent==='Settings');
+  await page.evaluate(on=>{const box=[...document.querySelectorAll('label.inline')].find(l=>l.textContent==='Enabled').querySelector('input');if(box.checked!==on)box.click();
+   const p=[...document.querySelectorAll('label.inline')].find(l=>l.textContent==='Paused').querySelector('input');if(p.checked===on)p.click();},on);
+  await clickText(page,'button','Save settings');};
+ await setEnabled(desktop,true);await until(async()=>store.current().value.enabled,'enable preference');
+ await phone.goto(`${jobsUrl}/#/settings`);
+ await until(async()=>phone.evaluate(()=>[...document.querySelectorAll('label.inline')].find(l=>l.textContent==='Enabled')?.querySelector('input').checked),'shared settings');
+ await setEnabled(phone,false);await until(async()=>!store.current().value.enabled,'disable preference');
  queue.enqueue({id:'blocked',kind:'prepare',input:{},settingsRevision:store.current().revision});
  const owner=queue.acquireScheduler('fixture',30000);assert.equal(queue.claim(owner),null);
- await phone.click('#disconnect');await phone.type('#token','wrong-token');await phone.click('#connect button');
- await until(async()=> (await phone.$eval('#message',e=>e.textContent)).includes('valid jobs service token'),'authentication failure');
- assert.equal(await phone.$eval('#dashboard',e=>e.hidden),true);
+ // A wrong token returns to the connect screen.
+ await clickText(phone,'button','Forget token');await phone.waitForSelector('input[type=password]');
+ await phone.type('input[type=password]','wrong-token');await clickText(phone,'button','Connect');
+ await until(async()=>(await phone.$eval('main',e=>e.textContent)).includes('refused'),'authentication failure');
  assert.deepEqual(errors,[]);
- console.log('PASS standalone dashboard review, authentication and settings checks');
+ console.log('PASS standalone dashboard review queue, lazy pass, authentication and settings checks');
 }finally{
  await browser?.close();await app?.close();fs.rmSync(dir,{recursive:true,force:true});
 }

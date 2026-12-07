@@ -1,344 +1,521 @@
-const $=id=>document.getElementById(id);
-let revision;
-let review;
-let adapters=[];
-let captureAvailable=false;
-let libraryState=null;
-let connectionEpoch=0;
-$('token').value=localStorage.getItem('jobs.token')??'';
-const message=text=>{$('message').textContent=text;};
-async function request(route,body,method=body?'PUT':'GET'){
- const epoch=connectionEpoch;
- const response=await fetch(route,{method,headers:{Authorization:`Bearer ${$('token').value}`,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(60000)});
- const value=await response.json();
- if(epoch!==connectionEpoch)throw new Error('Connection changed. Connect again.');
- if(!response.ok)throw new Error([value.error?.message,...(value.error?.fields??[]).map(f=>`${f.path}: ${f.message}`)].filter(Boolean).join('\n'));
- return value;
-}
-async function load(){
- try{
-  const [saved,status]=await Promise.all([request('/api/settings'),request('/api/status')]);
-  revision=saved.revision;$('editor').value=JSON.stringify(saved.value,null,2);
-  $('revision').textContent=`Revision ${revision} · ${saved.updatedAt}`;
-  $('state').textContent=status.scheduler.reason;
-  $('details').textContent=JSON.stringify({dataDirectory:status.dataDirectory,bootstrap:status.bootstrap,capabilities:status.capabilities},null,2);
-  $('settings').hidden=false;localStorage.setItem('jobs.token',$('token').value);message('Settings loaded.');
-  await Promise.all([loadDashboard(),loadSources(),loadLibrary(),loadApplications(),loadSubmissions(),loadPolicies()]);
- }catch(error){message(error.message);}
-}
-$('connect').addEventListener('submit',event=>{event.preventDefault();void load();});
-$('disconnect').onclick=()=>{connectionEpoch++;review=undefined;localStorage.removeItem('jobs.token');$('token').value='';$('settings').hidden=true;$('dashboard').hidden=true;$('record').hidden=true;$('editor').value='';message('Token forgotten.');};
-$('reload').onclick=()=>void load();
-$('save').onclick=async()=>{
- try{await request('/api/settings',{expectedRevision:revision,value:JSON.parse($('editor').value)});await load();message('Settings saved.');}
- catch(error){message(error.message);}
+// Job finder client. Plain modules, no build step. Every server-supplied string is
+// rendered as text (never as HTML), and the token lives only in this browser's storage.
+
+const LAZY_REASON = 'Lazy pass: approved in bulk without individual review';
+const STAGE_LABELS = {
+  new: 'New', ready_to_tailor: 'Ready to tailor', tailoring: 'Tailoring', pick_resume: 'Pick résumé',
+  ready_to_prepare: 'Ready to prepare', approve_application: 'Approve application', ready_to_send: 'Ready to send',
+  needs_you: 'Needs you', submitted: 'Submitted', closed: 'Closed',
 };
-$('export').onclick=()=>{
- try{
-  const value=JSON.parse($('editor').value);const url=URL.createObjectURL(new Blob([JSON.stringify(value,null,2)],{type:'application/json'}));
-  const a=document.createElement('a');a.href=url;a.download='job-settings.json';a.click();URL.revokeObjectURL(url);
- }catch(error){message(error.message);}
-};
-$('import').onchange=async event=>{try{const file=event.target.files[0];if(file){$('editor').value=JSON.stringify(JSON.parse(await file.text()),null,2);message('Imported for review. Save to apply.');}}catch(error){message(error.message);}};
-function button(label,action){const b=document.createElement('button');b.type='button';b.textContent=label;b.onclick=()=>void action().catch(error=>message(error.message));return b;}
-function list(id,rows,label,route){
- const root=$(id);root.replaceChildren();
- if(!rows.length){root.textContent='No records yet.';return;}
- for(const row of rows){const item=document.createElement('p');item.className='record-row';
-  item.append(route(row)?button(label(row),()=>showRecord(route(row),row.title??row.id)):document.createTextNode(label(row)));root.append(item);}
-}
-async function loadDashboard(){
- const [data,status]=await Promise.all([request('/api/dashboard'),request('/api/status')]);
- $('workflow-state').textContent=status.scheduler.reason;
- $('counts').textContent=Object.entries(data.counts).map(([name,count])=>`${count} ${name.replaceAll('_',' ')}`).join(' · ');
- list('attention',data.attention,r=>r.title,r=>`/api/reviews/${encodeURIComponent(r.id)}`);
- list('agents',data.agents,r=>`${r.agent} · ${r.state} · task ${r.task_id} · ${r.model}`,r=>`/api/agents/${encodeURIComponent(r.id)}`);
- list('tasks',data.tasks,r=>`${r.kind} · ${r.state} · attempt ${r.attempt}/${r.max_attempts}`,r=>`/api/tasks/${encodeURIComponent(r.id)}`);
- list('jobs',data.jobs,r=>`${r.title} · ${r.company}`,r=>`/api/jobs/${encodeURIComponent(r.id)}`);
- list('applications',data.applications,r=>r.title,r=>null);
- applicationsList(data.applications??[]);
- fillSelect('prepare-application',(data.applications??[]).map(a=>({value:a.id,label:`${a.title} · ${a.company} · ${a.state}`})));
- list('decisions',data.decisions,r=>`${r.decision} · ${r.subject_type} · ${r.reason??''}`,r=>r.attention_id?`/api/reviews/${encodeURIComponent(r.attention_id)}`:null);
- list('runs',data.searchRuns??[],r=>`${r.source_key} · ${r.adapter_id} · ${r.state}${r.error_json?` · ${JSON.parse(r.error_json).code??''}`:''}`,()=>null);
- screeningList(data.screening??[]);
- fillSelect('render-snapshot',(data.snapshots??[]).map(s=>({value:s.id,label:`${s.company} · ${s.title} · ${s.completeness}`})));
- $('dashboard').hidden=false;
-}
-function screeningList(rows){
- const root=$('screening');root.replaceChildren();
- if(!rows.length){root.textContent='No screening decisions yet.';return;}
- for(const row of rows){const line=document.createElement('p');line.className='record-row';
-  const reasons=(JSON.parse(row.reasons_json??'[]')).map(reason=>reason.code).join(', ');
-  const jobId=encodeURIComponent(row.job_id);
-  line.append(document.createTextNode(`${row.title} · ${row.company} · ${row.decision} · ${reasons} `));
-  line.append(button('Skip',async()=>{const reason=window.prompt('Reason for skipping this posting?');if(!reason)return;await request(`/api/jobs/${jobId}/skip`,{reason},'POST');message('Skipped.');await loadDashboard();}));
-  line.append(button('Requeue',async()=>{await request(`/api/jobs/${jobId}/requeue`,{},'POST');message('Requeued.');await loadDashboard();}));
-  root.append(line);}
-}
-function fillSelect(id,options){const select=$(id);const previous=select.value;select.replaceChildren(...options.map(option=>{const element=document.createElement('option');element.value=option.value;element.textContent=option.label;return element;}));if(options.some(option=>option.value===previous))select.value=previous;}
-async function loadLibrary(){
- const data=await request('/api/library');libraryState=data;
- const profile=data.profiles[data.profiles.length-1]??null;const template=data.templates[0]??null;
- $('library-summary').textContent=`${data.profiles.length} profile(s), ${data.bullets.length} bullet(s), ${data.templates.length} template(s). Rendering produces structured text; PDF output is not implemented yet.`;
- $('profile-editor').value=profile?JSON.stringify(profile.data,null,2):'';
- $('bullets-editor').value=JSON.stringify(data.bullets.map(b=>({bulletId:b.bulletId,prose:b.prose,tags:b.tags,filters:b.filters,evidence:b.evidence})),null,2);
- $('template-editor').value=template?JSON.stringify(template.data,null,2):'';
- fillSelect('render-profile',data.profiles.map(p=>({value:p.id,label:`${p.profileId} rev ${p.revision}`})));
- fillSelect('render-template',data.templates.map(t=>({value:t.id,label:`${t.templateId} rev ${t.revision}`})));
-}
-async function loadSources(){
- const data=await request('/api/sources');adapters=data.adapters;
- captureAvailable=data.capture.available;
- $('capture-submit').disabled=!captureAvailable;
- $('capture-availability').textContent=captureAvailable
-  ?(data.capture.allowPrivateImport?'Browser capture is available. Private/loopback targets are explicitly permitted for this local fixture.':'Browser capture is available. Private and loopback targets are refused.')
-  :'URL capture is unavailable: no browser executable is configured. Use manual text import, which records no screenshot evidence.';
- const select=$('source-adapter');select.replaceChildren(...adapters.map(a=>{const o=document.createElement('option');o.value=a.id;o.textContent=`${a.id} (v${a.version})`;return o;}));
- const root=$('sources');root.replaceChildren();
- if(!data.sources.length){root.textContent='No sources configured.';return;}
- for(const source of data.sources){const row=document.createElement('p');row.className='record-row';
-  row.append(document.createTextNode(`${source.sourceKey} · ${source.adapterId} · ${source.enabled?'enabled':'disabled'} · ${source.config.companyName??''} `));
-  row.append(button('Discover',async()=>{const run=await request(`/api/sources/${encodeURIComponent(source.id)}/discover`,{}, 'POST');message(`Discovery ${run.complete?'completed':'stopped early'}: ${run.discovered} postings, ${run.created} new.`);await Promise.all([loadDashboard(),loadSources()]);}));
-  row.append(button(source.enabled?'Disable':'Enable',async()=>{await request(`/api/sources/${encodeURIComponent(source.id)}`,{adapterId:source.adapterId,sourceKey:source.sourceKey,config:source.config,enabled:!source.enabled});message(source.enabled?'Source disabled.':'Source enabled.');await loadSources();}));
-  root.append(row);}
-}
-async function download(hash){
- const response=await fetch(`/api/artifacts/${hash}`,{headers:{Authorization:`Bearer ${$('token').value}`},signal:AbortSignal.timeout(60000)});
- if(!response.ok)throw new Error('Artifact unavailable or corrupt. No download was produced.');
- const url=URL.createObjectURL(await response.blob());
- const link=document.createElement('a');link.href=url;link.download=hash;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
-}
-async function showRecord(route,title){
- review=undefined;$('decision').hidden=true;message('Loading record…');
- const data=await request(route);review=route.startsWith('/api/reviews/')?data.item:undefined;
- $('record-title').textContent=title;$('record-data').textContent=JSON.stringify(data,null,2);
- $('record-links').replaceChildren();
- const hashes=new Set();
- function links(value){if(!value||typeof value!=='object')return;
-  for(const [key,item] of Object.entries(value)){
-   if(typeof item==='string'&&key.endsWith('hash')&&/^[a-f0-9]{64}$/.test(item)&&key!=='content_hash')hashes.add(item);
-   if(typeof item==='object')links(item);
+
+// ---------- tiny helpers ----------
+
+/** Builds an element. Strings become text nodes; attributes starting with "on" are handlers. */
+function h(tag, attrs = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs ?? {})) {
+    if (value === undefined || value === null || value === false) continue;
+    if (key.startsWith('on')) el.addEventListener(key.slice(2), value);
+    else if (key === 'class') el.className = value;
+    else if (key in el && typeof value !== 'string') el[key] = value;
+    else el.setAttribute(key, value === true ? '' : String(value));
   }
- }
- links(data);
- for(const hash of hashes)$('record-links').append(button(`Download artifact ${hash.slice(0,12)}`,()=>download(hash)));
- const subject=data.item??data.run;
- if(subject?.task_id)$('record-links').append(button('View task',()=>showRecord(`/api/tasks/${encodeURIComponent(subject.task_id)}`,'Task')));
- if(subject?.run_id)$('record-links').append(button('View saved agent run',()=>showRecord(`/api/agents/${encodeURIComponent(subject.run_id)}`,'Agent run')));
- for(const run of data.runs??[])$('record-links').append(button(`View agent ${run.id}`,()=>showRecord(`/api/agents/${encodeURIComponent(run.id)}`,'Agent run')));
- if(data.application)$('record-links').append(button('View job evidence',()=>showRecord(`/api/jobs/${encodeURIComponent(data.application.job_id)}`,'Job evidence')));
- $('decision').hidden=!review||review.state!=='open';$('reason').value='';$('record').hidden=false;$('record').focus();
- message('Record loaded.');
-}
-$('decision').onsubmit=async event=>{
- event.preventDefault();if(!review)return;
- const id=review.id;const buttons=[...$('decision').querySelectorAll('button')];buttons.forEach(b=>b.disabled=true);
- try{await request(`/api/reviews/${encodeURIComponent(id)}/decision`,{expectedVersion:review.version,expectedSettingsRevision:revision,decision:event.submitter.value,reason:$('reason').value},'POST');
-  await loadDashboard();await showRecord(`/api/reviews/${encodeURIComponent(id)}`,'Saved decision');message('Decision recorded. No work was dispatched.');
- }catch(error){message(error.message);}finally{buttons.forEach(b=>b.disabled=false);}
-};
-$('import-url').onsubmit=async event=>{event.preventDefault();
- try{const result=await request('/api/import/url',{url:$('import-url-value').value,company:$('import-company').value,title:$('import-title').value||undefined},'POST');
-  await Promise.all([loadDashboard(),showRecord(`/api/jobs/${encodeURIComponent(result.jobId)}`,'Imported posting')]);
-  message(`Captured (${result.completeness}). ${result.warning??'Text and screenshot saved as evidence.'}`);
- }catch(error){message(error.message);}};
-$('import-manual').onsubmit=async event=>{event.preventDefault();
- try{const result=await request('/api/import/manual',{url:$('manual-url').value,company:$('manual-company').value,title:$('manual-title').value||undefined,descriptionText:$('manual-text').value},'POST');
-  await Promise.all([loadDashboard(),showRecord(`/api/jobs/${encodeURIComponent(result.jobId)}`,'Imported posting')]);
-  message(result.warning);
- }catch(error){message(error.message);}};
-$('source-form').onsubmit=async event=>{event.preventDefault();
- try{const sourceKey=$('source-key').value;const id=$('source-id').value;const adapterId=$('source-adapter').value;
-  const config={sourceKey,companyName:$('source-company').value,boardId:$('source-board').value};
-  await request(`/api/sources/${encodeURIComponent(id)}`,{adapterId,sourceKey,config,enabled:$('source-enabled').checked});
-  message('Source saved. Discovery runs only when enabled.');await loadSources();
- }catch(error){message(error.message);}};
-$('refresh-dashboard').onclick=()=>void Promise.all([loadDashboard(),loadSources(),loadLibrary()]).catch(error=>message(error.message));
-$('save-profile').onclick=async()=>{try{await request('/api/library/profile',{profileId:'primary',data:JSON.parse($('profile-editor').value)},'PUT');message('Profile revision saved.');await loadLibrary();}catch(error){message(error.message);}};
-$('save-bullets').onclick=async()=>{try{const profile=libraryState?.profiles?.at(-1);if(!profile)throw new Error('Save a profile before bullets.');await request('/api/library/bullets',{profileRevisionId:profile.id,bullets:JSON.parse($('bullets-editor').value)},'PUT');message('Bullet revisions saved.');await loadLibrary();}catch(error){message(error.message);}};
-$('save-template').onclick=async()=>{try{await request('/api/library/template',{templateId:'base',data:JSON.parse($('template-editor').value)},'PUT');message('Template revision saved.');await loadLibrary();}catch(error){message(error.message);}};
-$('export-library').onclick=async()=>{try{const data=await request('/api/library/export');const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));const link=document.createElement('a');link.href=url;link.download='career-library.json';link.click();URL.revokeObjectURL(url);}catch(error){message(error.message);}};
-$('import-library').onchange=async event=>{try{const file=event.target.files[0];if(!file)return;const result=await request('/api/library/import',{payload:JSON.parse(await file.text())},'POST');message(`Imported ${result.profiles} profile(s), ${result.bullets} bullet(s), ${result.templates} template(s) as new revisions.`);await loadLibrary();}catch(error){message(error.message);}};
-$('render-form').onsubmit=async event=>{event.preventDefault();
- try{const body={jobSnapshotId:$('render-snapshot').value};if($('render-profile').value)body.profileRevisionId=$('render-profile').value;if($('render-template').value)body.templateRevisionId=$('render-template').value;
-  const result=await request('/api/resumes/render',body,'POST');
-  $('render-note').textContent=`Resume version ${result.resumeVersionId} (${result.created?'created':'reused'}). ${result.structured.missing.length?`Omissions: ${result.structured.missing.join('; ')}`:'No omissions.'}`;
-  $('render-text').textContent=result.text;
-  const root=$('render-bullets');root.replaceChildren();
-  for(const bullet of result.selectedBullets){const line=document.createElement('p');line.className='record-row';line.textContent=`${bullet.bulletId} · matched: ${bullet.matched.length?bullet.matched.join(', '):'no direct tag match'} · ${bullet.prose}`;root.append(line);}
-  message('Resume rendered.');
- }catch(error){message(error.message);}};
-$('diagnostics').onclick=async()=>{try{$('diagnostics-data').textContent=JSON.stringify(await request('/api/diagnostics'),null,2);}catch(error){message(error.message);}};
-// --- Application preparation and review ------------------------------------------------
-let applicationAdapters=[];
-function applicationsList(rows){
- const root=$('applications');root.replaceChildren();
- if(!rows.length){root.textContent='No applications yet.';return;}
- for(const row of rows){const line=document.createElement('p');line.className='record-row';
-  line.append(document.createTextNode(`${row.title} · ${row.company} · ${row.state}${row.block_reason?` · ${row.block_reason}`:''} `));
-  line.append(button('Review package',()=>showPackage(row.id)));
-  line.append(button('Raw record',()=>showRecord(`/api/applications/${encodeURIComponent(row.id)}`,'Application')));
-  root.append(line);}
-}
-async function loadApplications(){
- const data=await request('/api/application-adapters');applicationAdapters=data.adapters;
- fillSelect('prepare-adapter',data.adapters.map(a=>({value:a.id,label:`${a.id} (v${a.version})${a.capabilities.prepare?'':' · manual handoff'}`})));
- $('prepare-note').textContent=data.browser.available
-  ?'Supervised browser configured; it fills and previews but never submits.'
-  :'No browser executable configured: only in-process adapters can prepare.';
-}
-function artifactButton(label,hash){return button(label,()=>download(hash));}
-function sourceLink(text,href){const a=document.createElement('a');a.textContent=text;try{const url=new URL(href);if(['http:','https:'].includes(url.protocol))a.href=url.href;}catch{}a.rel='noreferrer noopener';a.target='_blank';return a;}
-function jsonBlock(label,value){const box=document.createElement('details');const summary=document.createElement('summary');summary.textContent=label;box.append(summary);
- const pre=document.createElement('pre');pre.textContent=JSON.stringify(value,null,2);box.append(pre);return box;}
-async function showPackage(applicationId){
- const pkg=await request(`/api/applications/${encodeURIComponent(applicationId)}/package`);
- const root=$('package');root.replaceChildren();
- const add=(tag,text)=>{const el=document.createElement(tag);if(text!==undefined)el.textContent=text;root.append(el);return el;};
- const application=pkg.application,manifest=pkg.attempt?.manifest??null;
- add('h3',`${pkg.job?.title??'Application'} · ${pkg.job?.company??''} · ${application.state}`);
- if(application.block_reason)add('p','Blocked: '+application.block_reason);
-
- const evidence=add('details');evidence.open=true;const evidenceSummary=document.createElement('summary');
- evidenceSummary.textContent=`Posting evidence · ${pkg.snapshot?`${pkg.snapshot.completeness} captured ${pkg.snapshot.captured_at}`:'none'}`;evidence.append(evidenceSummary);
- if(pkg.snapshot){
-  const link=pkg.job?.original_url??pkg.job?.canonical_url??pkg.snapshot.final_url;
-  if(link){const line=document.createElement('p');line.append(sourceLink('Open the original posting',link));evidence.append(line);}
-  if(pkg.snapshot.screenshot_hash)evidence.append(artifactButton('Download full-page screenshot',pkg.snapshot.screenshot_hash));
-  const text=document.createElement('pre');text.textContent=pkg.snapshot.description_text??'(no text captured)';evidence.append(text);
- } else evidence.append(document.createTextNode('Preparation is blocked until a complete capture exists.'));
-
- const resume=add('details');const resumeSummary=document.createElement('summary');
- resumeSummary.textContent=`Selected resume · ${pkg.resume?`${pkg.resume.phase} version ${pkg.resume.id}`:'none selected'}`;resume.append(resumeSummary);
- if(pkg.resume){
-  resume.append(artifactButton('Download resume text',pkg.resume.text_artifact_hash));
-  resume.append(document.createTextNode(pkg.resume.pdf_artifact_hash?' PDF available.':' PDF output is not implemented; preparation uploads the text artifact.'));
-  if(pkg.agentRun)resume.append(button(`View agent run (${pkg.agentRun.state})`,()=>showRecord(`/api/agents/${encodeURIComponent(pkg.agentRun.id)}`,'Agent run')));
- }
- if(!['submitted','rejected','submission_unknown'].includes(application.state)) {
-  resume.append(document.createTextNode(pkg.resume?'Choose a different resume (requires preparing and approving again):\n':'No resume is selected. Pick one built for this posting:\n'));
-  const select=document.createElement('select');
-  for(const candidate of pkg.availableResumes??[]){const option=document.createElement('option');
-   option.value=candidate.id;option.selected=candidate.id===pkg.resume?.id;option.textContent=`${candidate.phase} · ${String(candidate.id).slice(0,8)} · ${candidate.created_at}`;select.append(option);}
-  resume.append(select);
-  resume.append(button('Use this resume for this application',async()=>{
-   if(!select.value){message('There is no rendered resume for this posting yet; render one first.');return;}
-   await request(`/api/applications/${encodeURIComponent(applicationId)}/resume`,{resumeVersionId:select.value},'POST');
-   message('Resume selected for this application.');await showPackage(applicationId);}));
-  resume.append(document.createTextNode('Rendered resumes for this posting appear here after you render one from the career library.'));
- }
-
- if(manifest){
-  add('p',`Prepared ${manifest.preparedAt} with ${manifest.adapterId} v${manifest.adapterVersion}. Manifest ${String(manifest.manifestHash).slice(0,12)}…`);
-  root.append(jsonBlock('Answer set',manifest.answers??{}));
-  const filled=document.createElement('p');filled.textContent=(manifest.filled??[]).length?`Filled: ${(manifest.filled??[]).map(f=>f.field).join(', ')}`:'Filled: no fields';root.append(filled);
-  const uploads=document.createElement('p');uploads.textContent=(manifest.uploads??[]).length?`Uploads: ${(manifest.uploads??[]).map(u=>`${u.field} → ${u.filename} (${u.artifactHash.slice(0,12)}…)`).join(', ')}`:'Uploads: none';root.append(uploads);
-  root.append(jsonBlock('Form fields seen',manifest.fields??[]));
- } else add('p','No prepared attempt yet. Prepare to create the reviewable manifest.');
-
- const approval=add('details');approval.open=true;const approvalSummary=document.createElement('summary');
- approvalSummary.textContent=pkg.approval?`Approval · ${pkg.approval.current?'current':'invalidated by later changes'}`:'Approval · none recorded yet';approval.append(approvalSummary);
- if(pkg.changesSinceReview){const changes=document.createElement('p');
-  changes.textContent=pkg.changesSinceReview.length?`Changed since review: ${pkg.changesSinceReview.map(c=>c.field).join(', ')}`:'Nothing changed since the approved manifest.';approval.append(changes);
-  approval.append(jsonBlock('Changes since review',pkg.changesSinceReview));}
- if(pkg.attempt&&pkg.attempt.state==='draft'&&manifest){
-  approval.append(button('Approve this exact manifest',async()=>{
-   const reason=window.prompt('Reason for approving this prepared submission?');if(!reason)return;
-   await request(`/api/attempts/${encodeURIComponent(pkg.attempt.id)}/approve`,{expectedManifestHash:manifest.manifestHash,reason},'POST');
-   message('Approved. Nothing was sent; submission is a separate, later decision.');await showPackage(applicationId);await loadDashboard();}));
- } else if(pkg.attempt)approval.append(document.createTextNode(`This attempt is ${pkg.attempt.state}; only a draft can be approved.`));
-
- if(pkg.handoff){
-  const handoff=add('fieldset');const legend=document.createElement('legend');legend.textContent=`Needs you: ${pkg.handoff.code??'handoff'}`;handoff.append(legend);
-  handoff.append(document.createTextNode(`Only an operator can resolve this. Form: ${pkg.handoff.formUrl??'(none)'}`));
-  if(pkg.handoff.formUrl)handoff.append(sourceLink('Open the form',pkg.handoff.formUrl));
-  handoff.append(jsonBlock('Recorded answers',pkg.handoff.answers??{}));
-  const answers=document.createElement('textarea');answers.rows=4;answers.spellcheck=false;answers.value=JSON.stringify(pkg.handoff.answers??{},null,2);
-  const note=document.createElement('input');note.maxLength=2000;note.placeholder='What did you do (login, CAPTCHA, decision)?';note.required=true;
-  handoff.append(document.createTextNode('Answers JSON (merged over the recorded ones)'),answers,document.createTextNode('Resolution note'),note);
-  handoff.append(button('Resolve and prepare again',async()=>{
-   await request(`/api/applications/${encodeURIComponent(applicationId)}/resolve`,{code:pkg.handoff.code,note:note.value,answers:JSON.parse(answers.value)},'POST');
-   message('Handoff resolved; preparation continued on the same application.');await showPackage(applicationId);await loadDashboard();}));
- }
-
- const manual=add('fieldset');const manualLegend=document.createElement('legend');manualLegend.textContent='Report a manual completion';manual.append(manualLegend);
- manual.append(document.createTextNode('If you applied on the site yourself, record what happened. Nothing is sent by this service; your report is stored as evidence.'));
- const detail=document.createElement('input');detail.maxLength=2000;detail.placeholder='Submitted on the employer site';detail.required=true;
- const receipt=document.createElement('textarea');receipt.rows=3;receipt.placeholder='Confirmation text or reference number you were shown (optional)';receipt.maxLength=200000;
- manual.append(document.createTextNode('What happened'),detail,document.createTextNode('Receipt as shown to you'),receipt);
- manual.append(button('Record manual completion',async()=>{
-  await request(`/api/applications/${encodeURIComponent(applicationId)}/manual-completion`,{detail:detail.value,receiptText:receipt.value||undefined},'POST');
-  message('Manual completion recorded with the receipt you supplied.');await showPackage(applicationId);await loadDashboard();}));
-
- root.append(button('Reload package',()=>showPackage(applicationId)));
-
- // Sending: a separate, gated, external action on this exact manifest.
- const send=add('fieldset');const sendLegend=document.createElement('legend');sendLegend.textContent='Sending';send.append(sendLegend);
- const attemptState=pkg.attempt?pkg.attempt.state:'none';
- send.append(document.createTextNode(`Attempt state: ${attemptState}. ${pkg.approval?`Approval ${pkg.approval.current?'matches this manifest':'belongs to an earlier manifest'}.`:'No approval recorded.'}`));
- if(pkg.attempt){
-  if(pkg.attempt.send_started_at)send.append(document.createTextNode(` Send started ${pkg.attempt.send_started_at}.`));
-  if(pkg.attempt.outcome_json){const outcome=JSON.parse(pkg.attempt.outcome_json);
-   send.append(document.createTextNode(` Recorded outcome: ${outcome.outcome}${outcome.externalId?` (${outcome.externalId})`:''}${outcome.observedBy===`operator`?` — reported by the operator, not observed by the service`:''}.`));}
-  if(pkg.attempt.receipt_hash)send.append(artifactButton('Download the confirmation evidence',pkg.attempt.receipt_hash));
-  if(attemptState==='approved'){
-   send.append(button('Send this application now (external action)',async()=>{
-    if(!window.confirm('Send this exact prepared application to the employer site now?'))return;
-    const result=await request(`/api/attempts/${encodeURIComponent(pkg.attempt.id)}/submit`,{},'POST');
-    message(result.blocked?`Not sent: ${result.blocked.code} — ${result.blocked.detail}`
-     :result.state==='submitted'?`Sent and confirmed${result.externalId?` (${result.externalId})`:''}.`
-     :result.state==='rejected'?'The site rejected this application; nothing else was sent.'
-     :'The send could not be confirmed. Reconcile it below before another attempt.');
-    await showPackage(applicationId);await Promise.all([loadDashboard(),loadSubmissions()]);}));
-  } else if(attemptState==='unknown')send.append(document.createTextNode(' This send is unconfirmed. Record what you found under Submissions; nothing is retried automatically.'));
-  else if(attemptState==='draft')send.append(document.createTextNode(' Approve this exact manifest above before it can be sent.'));
- }
- message('Review package loaded.');
-}
-async function loadSubmissions(){
- const data=await request('/api/submissions');const root=$('submissions');root.replaceChildren();
- if(!data.submissions.length){root.textContent='Nothing has been sent yet.';return;}
- for(const row of data.submissions){const box=document.createElement('fieldset');const legend=document.createElement('legend');
-  let outcome={};try{outcome=JSON.parse(row.outcome_json??'{}');}catch{}
-  legend.textContent=`${row.company} · ${row.title} · ${row.state}`;box.append(legend);
-  const line=document.createElement('p');line.textContent=`${row.adapter_id} · started ${row.send_started_at??'—'}${row.finished_at?` · finished ${row.finished_at}`:''}${outcome.externalId?` · reference ${outcome.externalId}`:''}${outcome.observedBy===`operator`?' · operator-reported':''}`;box.append(line);
-  if(row.receipt_hash)box.append(artifactButton('Download confirmation evidence',row.receipt_hash));
-  if(row.state==='unknown'){
-   const note=document.createElement('p');note.textContent='Confirm the real outcome from the site or your email. This is recorded as your report, not as something the service observed.';box.append(note);
-   const detail=document.createElement('input');detail.placeholder='What did you find?';detail.maxLength=2000;
-   const reference=document.createElement('input');reference.placeholder='External reference (optional)';reference.maxLength=200;
-   const receipt=document.createElement('textarea');receipt.rows=3;receipt.placeholder='Confirmation text you were shown (optional)';receipt.maxLength=200000;
-   box.append(document.createTextNode('What you found'),detail,document.createTextNode('Reference'),reference,document.createTextNode('Receipt text'),receipt);
-   const actions=document.createElement('div');actions.className='actions';
-   for(const outcome of ['submitted','rejected'])actions.append(button(`Record as ${outcome}`,async()=>{
-    await request(`/api/attempts/${encodeURIComponent(row.id)}/reconcile`,{outcome,detail:detail.value||`Operator reported ${outcome}`,externalId:reference.value||null,receiptText:receipt.value||undefined},'POST');
-    message('Reconciliation recorded. Nothing was resent.');await Promise.all([loadSubmissions(),loadDashboard()]);}));
-   box.append(actions);
+  for (const child of children.flat(Infinity)) {
+    if (child === null || child === undefined || child === false) continue;
+    el.append(child instanceof Node ? child : document.createTextNode(String(child)));
   }
-  root.append(box);}
+  return el;
 }
-async function loadPolicies(){
- const data=await request('/api/policies');const root=$('policies');root.replaceChildren();
- const latest=new Map();for(const policy of data.policies)if(!latest.has(policy.scopeKey))latest.set(policy.scopeKey,policy);
- if(!latest.size){root.textContent='No site policies yet. Preparing an application creates the first revision.';return;}
- for(const policy of [...latest.values()]){const box=document.createElement('fieldset');const legend=document.createElement('legend');
-  legend.textContent=`${policy.scopeKey} · revision ${policy.revision}`;box.append(legend);
-  box.append(document.createTextNode(`submission ${policy.capabilities.submit?'permitted':'forbidden'} · automatic ${policy.restrictions.autoSubmit?'enabled':'off'}${policy.restrictions.maxPerDay!==undefined?` · max ${policy.restrictions.maxPerDay}/day`:''}`));
-  const actions=document.createElement('div');actions.className='actions';
-  const revise=async(patch,caps,restrictions)=>{
-   const capabilities={...policy.capabilities,...caps||{}};const merged={...policy.restrictions,...restrictions||{}};delete merged.notes;
-   await request('/api/policies',{adapterId:policy.adapterId,siteUrl:policy.siteUrl??'',capabilities,restrictions:merged},'PUT');
-   message(`Policy revision recorded: submission ${capabilities.submit?'permitted':'forbidden'}.`);await loadPolicies();};
-  actions.append(button(policy.capabilities.submit?'Forbid submission':'Permit submission',()=>revise({},policy.capabilities.submit?{submit:false}:{submit:true},policy.capabilities.submit?{autoSubmit:false}:{})));
-  if(policy.capabilities.submit)actions.append(button(policy.restrictions.autoSubmit?'Disable automatic sending':'Allow automatic sending',()=>revise({},{},{autoSubmit:!policy.restrictions.autoSubmit})));
-  box.append(actions);root.append(box);}
+const $ = id => document.getElementById(id);
+const when = value => value ? new Date(value).toLocaleString() : '—';
+const short = id => String(id ?? '').slice(0, 8);
+const pill = (text, kind = '') => h('span', { class: `pill ${kind}` }, text);
+const json = value => h('pre', {}, JSON.stringify(value, null, 2));
+
+let toastTimer;
+function toast(text, error = false) {
+  const el = $('toast');
+  el.textContent = text; el.className = error ? 'error' : ''; el.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.hidden = true; }, error ? 9000 : 4000);
 }
-$('prepare-form').onsubmit=async event=>{event.preventDefault();
- const applicationId=$('prepare-application').value;if(!applicationId){message('Choose an application first.');return;}
- const submit=$('prepare-submit');submit.disabled=true;
- try{
-  const outcome=await request(`/api/applications/${encodeURIComponent(applicationId)}/prepare`,{adapterId:$('prepare-adapter').value,formUrl:$('prepare-url').value,answers:JSON.parse($('prepare-answers').value||'{}')},'POST');
-  message(outcome.state==='draft'?`Prepared and ready for review (attempt ${String(outcome.attemptId).slice(0,8)}).`:outcome.state==='approved'?'These inputs already have an approved preparation. Nothing was sent.':`${outcome.state}: ${outcome.code} — ${outcome.detail}`);
-  await showPackage(applicationId);await loadDashboard();
- }catch(error){message(error.message);}finally{submit.disabled=false;}};
-if($('token').value)void load();
+
+const token = () => localStorage.getItem('jobs.token') ?? '';
+async function api(route, body, method = body === undefined ? 'GET' : 'POST') {
+  const response = await fetch(route, {
+    method, headers: { Authorization: `Bearer ${token()}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+    body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(120000),
+  });
+  const value = response.status === 204 ? null : await response.json().catch(() => null);
+  if (response.status === 401) { showConnect('The service token was refused.'); throw new Error('Not connected'); }
+  if (!response.ok) {
+    const fields = (value?.error?.fields ?? []).map(f => `${f.path}: ${f.message}`);
+    throw new Error([value?.error?.message ?? `Request failed (${response.status})`, ...fields].join('\n'));
+  }
+  return value;
+}
+/** Runs an action, reports its outcome, and re-renders the current page. */
+async function act(label, fn) {
+  try { const result = await fn(); if (label) toast(label); await render(); return result; }
+  catch (error) { if (error.message !== 'Not connected') toast(error.message, true); }
+}
+async function download(hash, name = hash) {
+  const response = await fetch(`/api/artifacts/${hash}`, { headers: { Authorization: `Bearer ${token()}` } });
+  if (!response.ok) return toast('Artifact unavailable.', true);
+  const url = URL.createObjectURL(await response.blob());
+  h('a', { href: url, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+const copyButton = (text, label = 'Copy') => h('button', { onclick: async () => { await navigator.clipboard.writeText(text); toast('Copied.'); } }, label);
+const table = (headers, rows) => rows.length
+  ? h('table', {}, h('thead', {}, h('tr', {}, headers.map(text => h('th', { class: text === '' ? 'check' : '' }, text)))), h('tbody', {}, rows))
+  : h('p', { class: 'empty' }, 'Nothing here.');
+
+// ---------- connection ----------
+
+function showConnect(note = '') {
+  const input = h('input', { type: 'password', autocomplete: 'off', required: true, size: 40, value: token() });
+  $('view').replaceChildren(h('h1', {}, 'Connect'),
+    h('p', { class: 'muted' }, 'Enter the jobs token from your private service.json.'),
+    note ? h('p', {}, note) : null,
+    h('form', { onsubmit: event => { event.preventDefault(); localStorage.setItem('jobs.token', input.value); void render(); } },
+      h('div', { class: 'row' }, input, h('button', { class: 'primary' }, 'Connect'))));
+}
+
+// ---------- router ----------
+
+const routes = [
+  [/^#?\/?$/, pipelinePage], [/^#\/review$/, reviewPage], [/^#\/app\/(.+)$/, applicationPage], [/^#\/run\/(.+)$/, runPage],
+  [/^#\/sources$/, sourcesPage], [/^#\/library$/, libraryPage], [/^#\/activity$/, activityPage], [/^#\/settings$/, settingsPage],
+];
+let rendering = 0;
+async function render() {
+  if (!token()) return showConnect();
+  const hash = location.hash || '#/';
+  for (const link of $('nav').querySelectorAll('a')) link.classList.toggle('active', link.getAttribute('href') === hash || (hash.startsWith('#/app') && link.getAttribute('href') === '#/'));
+  const ticket = ++rendering;
+  for (const [pattern, page] of routes) {
+    const match = hash.match(pattern);
+    if (!match) continue;
+    try {
+      const content = await page(...match.slice(1).map(decodeURIComponent));
+      if (ticket === rendering) $('view').replaceChildren(...[content].flat(Infinity).filter(node => node !== null && node !== undefined && node !== false));
+    } catch (error) { if (error.message !== 'Not connected' && ticket === rendering) $('view').replaceChildren(h('h1', {}, 'Error'), h('pre', {}, error.message)); }
+    void refreshHeader();
+    return;
+  }
+  $('view').replaceChildren(h('h1', {}, 'Not found'));
+}
+async function refreshHeader() {
+  try {
+    const [status, pipeline, dashboard] = await Promise.all([api('/api/status'), api('/api/pipeline'), api('/api/dashboard')]);
+    $('service-state').textContent = status.scheduler?.reason ?? '';
+    const ids = new Set(pipeline.items.flatMap(item => item.reviews.map(review => String(review.id ?? review.attemptId))));
+    const reviews = ids.size + dashboard.attention.filter(row => !ids.has(row.id)).length;
+    $('review-count').textContent = String(reviews); $('review-count').hidden = reviews === 0;
+  } catch { /* the page itself reports errors */ }
+}
+window.addEventListener('hashchange', () => void render());
+
+// ---------- pipeline ----------
+
+let pipelineStage = sessionStorage.getItem('jobs.stage') ?? 'ready_to_tailor';
+
+async function pipelinePage() {
+  const data = await api('/api/pipeline');
+  const items = data.items.filter(item => item.stage === pipelineStage);
+  const selected = new Set();
+  const checkAll = h('input', { type: 'checkbox', onchange: () => {
+    for (const box of document.querySelectorAll('input[data-app]')) { box.checked = checkAll.checked; box.dispatchEvent(new Event('change')); }
+  } });
+  const chosen = () => items.filter(item => selected.has(item.id));
+  const bulk = (label, fn, opts = {}) => h('button', { class: opts.class, onclick: () => {
+    const picked = chosen();
+    if (!picked.length) return toast('Select at least one application.', true);
+    if (opts.confirm && !confirm(opts.confirm(picked.length))) return;
+    void act(null, () => runBulk(label, picked, fn));
+  } }, label);
+
+  const actions = {
+    ready_to_tailor: [bulk('Tailor selected', item => tailor(item, data.defaults), { class: 'primary' })],
+    new: [bulk('Tailor selected', item => tailor(item, data.defaults))],
+    pick_resume: [bulk('Use latest résumé', item => api(`/api/applications/${item.id}/resume`, { resumeVersionId: item.latestResume.id }), { class: 'primary' })],
+    approve_application: [
+      bulk('Approve selected', item => approveAttempt(item, 'Approved from the pipeline'), { class: 'primary' }),
+      bulk('Lazy pass', item => approveAttempt(item, LAZY_REASON), { class: 'lazy' }),
+    ],
+    ready_to_send: [bulk('Send selected', item => api(`/api/attempts/${item.attempt.id}/submit`, {}), {
+      class: 'primary', confirm: n => `Send ${n} application(s) to the employer now? This is an external action.` })],
+  }[pipelineStage] ?? [];
+  const skip = ['closed', 'submitted'].includes(pipelineStage) ? null
+    : bulk('Skip selected', item => api(`/api/jobs/${item.jobId}/skip`, { reason: 'Skipped from the pipeline' }));
+
+  return [
+    h('h1', {}, 'Pipeline'),
+    h('div', { class: 'tabs' }, data.stages.map(stage => h('button', {
+      class: stage === pipelineStage ? 'active' : '',
+      onclick: () => { pipelineStage = stage; sessionStorage.setItem('jobs.stage', stage); void render(); },
+    }, `${STAGE_LABELS[stage]} (${data.counts[stage]})`))),
+    pipelineStage === 'ready_to_prepare' ? h('p', { class: 'muted' }, 'Preparing fills the employer form; open an application to prepare it.') : null,
+    h('div', { class: 'row' }, h('label', { class: 'inline' }, checkAll, 'Select all'), actions, skip),
+    table(['', 'Company', 'Role', 'Screening', 'Status', 'Updated'], items.map(item => {
+      const box = h('input', { type: 'checkbox', 'data-app': item.id, onchange: () => box.checked ? selected.add(item.id) : selected.delete(item.id) });
+      return h('tr', {},
+        h('td', { class: 'check' }, box),
+        h('td', {}, item.company),
+        h('td', {}, h('a', { href: `#/app/${item.id}` }, item.title), item.location ? h('div', { class: 'muted' }, item.location) : null),
+        h('td', {}, item.screening ? [pill(item.screening.decision, item.screening.decision === 'eligible' ? 'good' : item.screening.decision === 'excluded' ? 'bad' : 'warn'), ' ', item.screening.score] : '—'),
+        h('td', {}, statusLine(item)),
+        h('td', { class: 'muted' }, when(item.updatedAt)));
+    })),
+  ];
+}
+function statusLine(item) {
+  if (item.blockReason) return h('span', { class: 'muted' }, item.blockReason);
+  if (item.tailoring && ['queued', 'running', 'blocked', 'failed'].includes(item.tailoring.state)) return `${item.tailoring.kind.replace('resume:', '')}: ${item.tailoring.state}`;
+  if (item.attempt) return `attempt ${item.attempt.state}`;
+  return item.state;
+}
+/** Runs one action per item, carrying on past failures, and reports both. */
+async function runBulk(label, items, fn) {
+  const failures = [];
+  for (const item of items) {
+    try { await fn(item); } catch (error) { failures.push(`${item.company} — ${item.title}: ${error.message}`); }
+  }
+  toast(failures.length ? `${label}: ${items.length - failures.length} done, ${failures.length} failed\n${failures.join('\n')}` : `${label}: ${items.length} done`, failures.length > 0);
+}
+function tailor(item, defaults) {
+  if (!item.snapshotId) throw new Error('No captured posting yet');
+  if (!defaults.profile || !defaults.template) throw new Error('Add a profile and a template in the library first');
+  return api('/api/tailoring', { applicationId: item.id, jobSnapshotId: item.snapshotId, profileRevisionId: defaults.profile, templateRevisionId: defaults.template });
+}
+function approveAttempt(item, reason) {
+  if (!item.attempt?.manifestHash) throw new Error('No prepared attempt to approve');
+  return api(`/api/attempts/${item.attempt.id}/approve`, { expectedManifestHash: item.attempt.manifestHash, reason });
+}
+
+// ---------- review queue ----------
+
+async function reviewPage() {
+  const [data, settings, dashboard] = await Promise.all([api('/api/pipeline'), api('/api/settings'), api('/api/dashboard')]);
+  const fromPipeline = data.items.flatMap(item => item.reviews.map(review => ({ item, review, label: `${item.company} — ${item.title}` })));
+  // Any other open review item still shows up, so nothing waits unseen.
+  const covered = new Set(fromPipeline.map(entry => entry.review.id));
+  const other = dashboard.attention.filter(row => !covered.has(row.id))
+    .map(row => ({ item: null, review: { kind: 'other', id: row.id, version: row.version, title: row.title }, label: row.detail }));
+  const queue = [...fromPipeline, ...other];
+  const selected = new Set();
+  const decide = async ({ item, review }, reason, decision = 'approve') => {
+    if (review.kind === 'application') {
+      if (decision !== 'approve') throw new Error('Skip the job instead of denying a prepared application');
+      return approveAttempt(item, reason);
+    }
+    await api(`/api/reviews/${review.id}/decision`, { expectedVersion: review.version, expectedSettingsRevision: settings.revision, decision, reason });
+    if (review.kind !== 'resume' || decision !== 'approve') return;
+    // Approving a résumé also puts it to use when it is the newest version for this job. An
+    // older one is used only if nothing is selected and the newest is not waiting for review.
+    const newest = item.latestResume?.id;
+    const newestPending = item.reviews.some(r => r.kind === 'resume' && r.resumeId === newest);
+    if (review.resumeId === newest || (!item.selectedResumeId && !newestPending))
+      await api(`/api/applications/${item.id}/resume`, { resumeVersionId: review.resumeId });
+  };
+  const named = entries => entries.map(e => ({ ...e, company: e.label, title: e.review.title }));
+  const rows = queue.map((entry, index) => {
+    const box = h('input', { type: 'checkbox', onchange: () => box.checked ? selected.add(index) : selected.delete(index) });
+    return h('tr', {},
+      h('td', { class: 'check' }, box),
+      h('td', {}, pill({ resume: 'résumé', application: 'application', other: 'other' }[entry.review.kind])),
+      h('td', {}, entry.item ? h('a', { href: `#/app/${entry.item.id}` }, entry.label) : entry.label),
+      h('td', {}, entry.review.title),
+      h('td', {}, h('div', { class: 'row' },
+        h('button', { onclick: () => void act('Approved', () => decide(entry, 'Approved individually')) }, 'Approve'),
+        entry.review.kind === 'application' ? null : h('button', { onclick: () => void act('Denied', () => decide(entry, 'Denied individually', 'deny')) }, 'Deny'))));
+  });
+  return [
+    h('h1', {}, `Review queue (${queue.length})`),
+    h('p', { class: 'muted' }, 'Approving a résumé also selects it for its application. A lazy pass is recorded as such in each application\'s history.'),
+    h('div', { class: 'row' },
+      h('button', { class: 'primary', onclick: () => {
+        const picked = [...selected].map(i => queue[i]);
+        if (!picked.length) return toast('Select at least one item.', true);
+        void act(null, () => runBulk('Approve', named(picked), e => decide(e, 'Approved in bulk after review')));
+      } }, 'Approve selected'),
+      h('button', { class: 'lazy', disabled: queue.length === 0, onclick: () => {
+        if (!confirm(`Approve all ${queue.length} items without reviewing them? Each is recorded as a lazy pass.`)) return;
+        void act(null, () => runBulk('Lazy pass', named(queue), e => decide(e, LAZY_REASON)));
+      } }, `Lazy pass: approve all ${queue.length}`)),
+    table(['', 'Type', 'Application', 'What', ''], rows),
+  ];
+}
+
+// ---------- application ----------
+
+async function applicationPage(id) {
+  const [record, pkg, pipeline, adapters] = await Promise.all([
+    api(`/api/applications/${id}/record`), api(`/api/applications/${id}/package`), api('/api/pipeline'), api('/api/application-adapters'),
+  ]);
+  const item = pipeline.items.find(entry => entry.id === id);
+  const job = record.job;
+  const selectedId = record.application.selected_resume_id;
+  const attempt = pkg.attempt;
+
+  const resumes = [...record.resumes].reverse().map(resume => h('details', { class: 'card', open: resume.id === selectedId || undefined },
+    h('summary', {}, `${resume.phase === 'edit' ? 'Edited' : resume.phase === 'build' ? 'Assembled' : 'Rendered'} résumé · ${when(resume.created_at)} `,
+      resume.id === selectedId ? pill('selected', 'good') : null),
+    h('div', { class: 'row' },
+      resume.id === selectedId ? null : h('button', { onclick: () => void act('Résumé selected', () => api(`/api/applications/${id}/resume`, { resumeVersionId: resume.id })) }, 'Use this résumé'),
+      resume.agent_run_id ? h('a', { href: `#/run/${resume.agent_run_id}` }, 'Agent run') : null,
+      h('button', { onclick: () => void download(resume.text_artifact_hash, `resume-${short(resume.id)}.txt`) }, 'Download')),
+    h('pre', {}, resume.text)));
+
+  const answers = h('textarea', { rows: 6, spellcheck: false }, JSON.stringify(attempt?.manifest?.answers ?? {}, null, 2));
+  const adapter = h('select', {}, adapters.adapters.map(a => h('option', { value: a.id, selected: a.id === attempt?.adapter_id || undefined }, a.id)));
+  const formUrl = h('input', { type: 'url', size: 60, value: attempt?.manifest?.formUrl ?? job?.canonical_url ?? '' });
+
+  return [
+    h('p', {}, h('a', { href: '#/' }, '← Pipeline')),
+    h('h1', {}, `${job?.company} — ${job?.title}`),
+    h('div', { class: 'row' }, item ? pill(STAGE_LABELS[item.stage]) : null, pill(record.application.state),
+      job?.canonical_url ? h('a', { href: job.canonical_url, target: '_blank', rel: 'noopener noreferrer' }, 'Posting') : null,
+      record.application.block_reason ? h('span', { class: 'muted' }, record.application.block_reason) : null),
+    h('div', { class: 'row' },
+      item?.snapshotId && !['closed', 'submitted'].includes(item.stage) ? h('button', { onclick: () => void act('Tailoring queued', () => tailor(item, pipeline.defaults)) }, 'Tailor résumé') : null,
+      !['closed', 'submitted'].includes(item?.stage) ? h('button', { onclick: () => void act('Skipped', () => api(`/api/jobs/${record.job.id}/skip`, { reason: prompt('Reason for skipping?') || 'Skipped' })) }, 'Skip') : null),
+
+    h('h2', {}, 'Résumés'), resumes.length ? resumes : h('p', { class: 'empty' }, 'No résumé yet.'),
+
+    h('h2', {}, 'Application'),
+    attempt ? h('div', { class: 'card' },
+      h('div', { class: 'row' }, 'Latest attempt: ', pill(attempt.state, attempt.state === 'submitted' ? 'good' : attempt.state === 'unknown' ? 'bad' : ''), h('span', { class: 'muted' }, when(attempt.created_at))),
+      pkg.changesSinceReview ? h('details', {}, h('summary', {}, 'Changes since last approval'), json(pkg.changesSinceReview)) : null,
+      h('details', {}, h('summary', {}, 'Filled fields, uploads and answers'), json(attempt.manifest)),
+      h('div', { class: 'row' },
+        attempt.state === 'draft' ? [
+          h('button', { class: 'primary', onclick: () => void act('Approved', () => approveAttempt(item, 'Approved individually')) }, 'Approve'),
+          h('button', { class: 'lazy', onclick: () => void act('Approved (lazy pass)', () => approveAttempt(item, LAZY_REASON)) }, 'Lazy pass'),
+        ] : null,
+        attempt.state === 'approved' ? h('button', { class: 'primary', onclick: () => {
+          if (confirm('Send this application to the employer now?')) void act('Sent', () => api(`/api/attempts/${attempt.id}/submit`, {}));
+        } }, 'Send application') : null,
+        attempt.state === 'unknown' ? reconcileControls(attempt.id) : null))
+      : h('p', { class: 'empty' }, 'Not prepared yet.'),
+    pkg.handoff ? h('div', { class: 'card' }, h('h3', {}, 'Needs your input'), json(pkg.handoff),
+      h('button', { onclick: () => void act('Resolved', () => api(`/api/applications/${id}/resolve`, { note: prompt('What did you do?') || 'Resolved', answers: parseAnswers(answers.value) })) }, 'Mark resolved and continue')) : null,
+    selectedId && !['submitted', 'closed'].includes(item?.stage) ? h('details', { class: 'card', open: item?.stage === 'ready_to_prepare' || undefined },
+      h('summary', {}, attempt ? 'Prepare again' : 'Prepare application'),
+      h('p', { class: 'muted' }, 'Fills the employer form with the selected résumé and these answers, then stops. Nothing is sent.'),
+      h('label', {}, 'Form adapter ', adapter), h('label', {}, 'Application form URL ', formUrl),
+      h('label', {}, 'Answers (JSON: field name → value)', answers),
+      h('button', { class: 'primary', onclick: () => void act('Prepared', () => api(`/api/applications/${id}/prepare`, {
+        adapterId: adapter.value, ...(formUrl.value ? { formUrl: formUrl.value } : {}), answers: parseAnswers(answers.value) })) }, 'Prepare')) : null,
+    !['submitted', 'closed'].includes(item?.stage) ? h('details', {}, h('summary', {}, 'I applied by hand'), manualCompletion(id)) : null,
+
+    h('h2', {}, 'Posting'),
+    record.snapshots?.length ? h('details', {}, h('summary', {}, `Captured ${when(record.snapshots.at(-1).captured_at)} (${record.snapshots.at(-1).completeness})`),
+      record.snapshots.at(-1).screenshot_hash ? h('button', { onclick: () => void download(record.snapshots.at(-1).screenshot_hash, 'posting.png') }, 'Download screenshot') : null,
+      h('pre', {}, record.snapshots.at(-1).description_text)) : h('p', { class: 'empty' }, 'Not captured.'),
+
+    h('h2', {}, 'History'), timeline(record),
+    h('details', {}, h('summary', {}, 'Full record (JSON)'), json(record)),
+  ];
+}
+function parseAnswers(text) {
+  try { const value = JSON.parse(text || '{}'); if (value && typeof value === 'object' && !Array.isArray(value)) return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, String(v)])); }
+  catch { /* fall through */ }
+  throw new Error('Answers must be a JSON object of field name → value');
+}
+function reconcileControls(attemptId) {
+  const detail = h('input', { size: 40, placeholder: 'What you found (e.g. confirmation email)' });
+  const go = outcome => void act('Recorded', () => api(`/api/attempts/${attemptId}/reconcile`, { outcome, detail: detail.value || outcome }));
+  return [h('span', {}, 'The send outcome is unknown. '), detail, h('button', { onclick: () => go('submitted') }, 'It was submitted'), h('button', { onclick: () => go('rejected') }, 'It was not')];
+}
+function manualCompletion(id) {
+  const detail = h('input', { size: 50, placeholder: 'Where and how you applied' });
+  const receipt = h('textarea', { rows: 3, placeholder: 'Confirmation text (optional)' });
+  return h('div', {}, detail, receipt, h('button', { onclick: () => void act('Recorded', () => api(`/api/applications/${id}/manual-completion`, { detail: detail.value || 'Applied manually', ...(receipt.value ? { receiptText: receipt.value } : {}) })) }, 'Record manual application'));
+}
+/** One chronological list of everything that happened to this application. */
+function timeline(record) {
+  const entries = [
+    ...(record.screening ?? []).map(row => [row.created_at, `Screened: ${row.decision} (score ${row.score}, by ${row.actor})`]),
+    ...(record.snapshots ?? []).map(row => [row.captured_at, `Posting captured (${row.completeness})`]),
+    ...(record.tasks ?? []).map(row => [row.created_at, `Task ${row.kind} created; now ${row.state}`]),
+    ...(record.agentRuns ?? []).map(row => [row.created_at, h('span', {}, `Agent run (${row.agent}, ${row.model}) — ${row.state} `, h('a', { href: `#/run/${row.id}` }, 'details'))]),
+    ...(record.resumes ?? []).map(row => [row.created_at, `Résumé version saved (${row.phase})`]),
+    ...(record.attempts ?? []).map(row => [row.created_at, `Application prepared; attempt now ${row.state}`]),
+    ...(record.decisions ?? []).map(row => [row.created_at, h('span', {}, `Decision: ${row.decision} on ${row.subject_type} — `, row.reason === LAZY_REASON ? pill('lazy pass', 'lazy') : row.reason)]),
+    ...(record.events ?? []).map(row => [row.occurred_at, `Event: ${row.kind}`]),
+  ].sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+  return h('ul', { class: 'timeline' }, entries.map(([at, text]) => h('li', {}, h('span', { class: 'muted' }, when(at)), ' — ', text)));
+}
+
+// ---------- agent run ----------
+
+async function runPage(id) {
+  const data = await api(`/api/runs/${id}`);
+  const run = data.run;
+  const open = ['prepared', 'starting', 'running'].includes(run.state) && run.result_json === null;
+  const handoff = open ? await api(`/api/runs/${id}/handoff`).catch(() => null) : null;
+  return [
+    h('h1', {}, `Agent run ${short(id)}`),
+    h('div', { class: 'row' }, pill(run.state, run.state === 'exited' ? 'good' : ['lost', 'cancelled'].includes(run.state) ? 'bad' : 'warn'),
+      `${run.agent} · ${run.model} · via ${run.spawner_provider}`, h('span', { class: 'muted' }, `started ${when(run.created_at)}, deadline ${when(run.deadline_at)}`)),
+    data.resumes.length ? h('p', {}, 'Produced: ', data.resumes.map(r => `${r.phase} résumé ${short(r.id)}`).join(', ')) : null,
+    handoff ? h('div', { class: 'card' },
+      h('h3', {}, 'Run this by hand'),
+      h('p', { class: 'muted' }, 'Paste into any agent with MCP support. The run finishes when the agent submits.'),
+      h('div', { class: 'row' }, 'Prompt', copyButton(handoff.prompt)), h('pre', {}, handoff.prompt),
+      h('div', { class: 'row' }, 'Claude Code setup', copyButton(handoff.setup.claudeCode)), h('pre', {}, handoff.setup.claudeCode),
+      h('div', { class: 'row' }, 'MCP config', copyButton(JSON.stringify({ mcpServers: { 'job-finder-run': { type: 'http', url: handoff.mcp.url, headers: handoff.mcp.headers } } }, null, 2))),
+    ) : null,
+    h('h2', {}, `Tool calls (${data.tools.length})`),
+    table(['#', 'Tool', 'State', 'Request', 'Result', 'When'], data.tools.map(t => h('tr', {},
+      h('td', {}, t.sequence), h('td', {}, t.tool_id), h('td', {}, pill(t.state, t.state === 'succeeded' ? 'good' : 'bad')),
+      h('td', {}, h('details', {}, h('summary', {}, 'show'), h('pre', {}, t.request_json))),
+      h('td', {}, h('details', {}, h('summary', {}, 'show'), h('pre', {}, t.result_json))), h('td', { class: 'muted' }, when(t.occurred_at))))),
+    h('h2', {}, `Spawner requests (${data.exchanges.length})`), exchangesTable(data.exchanges),
+    h('details', {}, h('summary', {}, 'Full instructions sent'), h('pre', {}, run.prompt_text)),
+    run.outcome_json ? h('details', {}, h('summary', {}, 'Outcome'), h('pre', {}, run.outcome_json)) : null,
+  ];
+}
+function exchangesTable(rows) {
+  return table(['When', 'Request', 'Status', 'Body sent', 'Response'], rows.map(x => h('tr', {},
+    h('td', { class: 'muted' }, when(x.started_at)), h('td', {}, `${x.method} ${x.url}`),
+    h('td', {}, x.error ? pill(x.error, 'bad') : pill(String(x.status), x.status < 400 ? 'good' : 'bad'), ` ${x.duration_ms} ms`),
+    h('td', {}, x.request_json ? h('details', {}, h('summary', {}, 'show'), h('pre', {}, x.request_json)) : '—'),
+    h('td', {}, x.response_text ? h('details', {}, h('summary', {}, 'show'), h('pre', {}, x.response_text)) : '—'))));
+}
+
+// ---------- sources ----------
+
+async function sourcesPage() {
+  const [sources, dashboard, policies, status] = await Promise.all([api('/api/sources'), api('/api/dashboard'), api('/api/policies'), api('/api/status')]);
+  const field = (label, attrs = {}) => { const input = h('input', { required: true, ...attrs }); return [h('label', {}, label, ' ', input), input]; };
+  const [idLabel, idInput] = field('Source id', { pattern: '[a-z0-9][a-z0-9._-]*', placeholder: 'acme-greenhouse' });
+  const [keyLabel, keyInput] = field('Source key');
+  const [companyLabel, companyInput] = field('Company');
+  const [boardLabel, boardInput] = field('Board / company identifier');
+  const adapter = h('select', {}, sources.adapters.map(a => h('option', { value: a.id }, a.id)));
+  const enabled = h('input', { type: 'checkbox' });
+
+  const [urlLabel, urlInput] = field('Posting URL', { type: 'url', size: 60 });
+  const [importCompanyLabel, importCompany] = field('Company');
+  const manualText = h('textarea', { rows: 6, placeholder: 'Paste the posting text (if not capturing the page)' });
+  const capture = status.capabilities?.capture;
+
+  return [
+    h('h1', {}, 'Sources'),
+    table(['Source', 'Adapter', 'Enabled', ''], (sources.sources ?? []).map(source => h('tr', {},
+      h('td', {}, source.id, h('div', { class: 'muted' }, source.sourceKey)), h('td', {}, source.adapterId),
+      h('td', {}, source.enabled ? pill('on', 'good') : pill('off')),
+      h('td', {}, h('div', { class: 'row' },
+        h('button', { onclick: () => void act(source.enabled ? 'Disabled' : 'Enabled', () => api(`/api/sources/${encodeURIComponent(source.id)}`, { adapterId: source.adapterId, sourceKey: source.sourceKey, config: source.config, enabled: !source.enabled }, 'PUT')) }, source.enabled ? 'Disable' : 'Enable'),
+        h('button', { disabled: !source.enabled, onclick: () => void act('Discovery finished', () => api(`/api/sources/${encodeURIComponent(source.id)}/discover`, {})) }, 'Discover now')))))),
+    h('details', { class: 'card' }, h('summary', {}, 'Add a source'),
+      h('form', { onsubmit: event => { event.preventDefault(); void act('Source saved', () => api(`/api/sources/${encodeURIComponent(idInput.value)}`, {
+        adapterId: adapter.value, sourceKey: keyInput.value, enabled: enabled.checked,
+        config: { sourceKey: keyInput.value, companyName: companyInput.value, boardId: boardInput.value } }, 'PUT')); } },
+        idLabel, h('label', {}, 'Adapter ', adapter), keyLabel, companyLabel, boardLabel, h('label', { class: 'inline' }, enabled, 'Enabled'),
+        h('div', { class: 'row' }, h('button', { class: 'primary' }, 'Save source')))),
+    h('h2', {}, 'Add a posting by hand'),
+    h('div', { class: 'card' }, urlLabel, importCompanyLabel, manualText,
+      h('div', { class: 'row' },
+        h('button', { disabled: !capture, title: capture ? '' : 'No browser configured', onclick: () => void act('Posting captured', () => api('/api/import/url', { url: urlInput.value, company: importCompany.value })) }, 'Capture page'),
+        h('button', { onclick: () => void act('Posting recorded', () => api('/api/import/manual', { url: urlInput.value, company: importCompany.value, descriptionText: manualText.value })) }, 'Save pasted text'))),
+    h('h2', {}, 'Recent discovery runs'),
+    table(['Source', 'State', 'Started', 'Finished'], dashboard.searchRuns.map(r => h('tr', {},
+      h('td', {}, r.source_key), h('td', {}, r.error_json ? pill(r.state, 'bad') : r.state), h('td', { class: 'muted' }, when(r.created_at)), h('td', { class: 'muted' }, when(r.finished_at))))),
+    h('h2', {}, 'Site policies'),
+    h('p', { class: 'muted' }, 'Whether the app may submit on a site. Sends are refused unless the site policy permits them.'),
+    table(['Site', 'Adapter', 'Submit allowed', 'Revision'], (policies.policies ?? []).map(p => h('tr', {},
+      h('td', {}, p.siteUrl ?? p.site_url), h('td', {}, p.adapterId ?? p.adapter_id),
+      h('td', {}, (p.capabilities?.submit ?? JSON.parse(p.capabilities_json ?? '{}').submit) ? pill('yes', 'good') : pill('no')), h('td', {}, p.revision)))),
+  ];
+}
+
+// ---------- library ----------
+
+async function libraryPage() {
+  const data = await api('/api/library');
+  const profile = data.profiles.at(-1), template = data.templates.at(-1);
+  const editor = (value, rows = 12) => h('textarea', { rows, spellcheck: false }, JSON.stringify(value, null, 2));
+  const profileEditor = editor(profile?.data ?? { contact: { name: '', email: '' }, summary: '', facts: [], suggestions: [] });
+  const bulletsEditor = editor(data.bullets.map(b => ({ bulletId: b.bulletId, prose: b.prose, tags: b.tags })), 16);
+  const templateEditor = editor(template?.data ?? { name: 'Base', sections: [] });
+  const parse = editorEl => { try { return JSON.parse(editorEl.value); } catch { throw new Error('That is not valid JSON'); } };
+  return [
+    h('h1', {}, 'Library'),
+    h('p', { class: 'muted' }, `${data.profiles.length} profile revision(s), ${data.bullets.length} bullet(s), ${data.templates.length} template revision(s). Every save is a new revision; tailoring uses the latest.`),
+    h('h2', {}, 'Profile'), profileEditor,
+    h('div', { class: 'row' }, h('button', { class: 'primary', onclick: () => void act('Profile saved', () => api('/api/library/profile', { profileId: profile?.profileId ?? 'primary', data: parse(profileEditor), carryBullets: true }, 'PUT')) }, 'Save profile')),
+    h('h2', {}, 'Bullets'), bulletsEditor,
+    h('div', { class: 'row' }, h('button', { class: 'primary', disabled: !profile, onclick: () => void act('Bullets saved', () => api('/api/library/bullets', { profileRevisionId: data.profiles.at(-1).id, bullets: parse(bulletsEditor) }, 'PUT')) }, 'Save bullets')),
+    h('h2', {}, 'Template'), templateEditor,
+    h('div', { class: 'row' }, h('button', { class: 'primary', onclick: () => void act('Template saved', () => api('/api/library/template', { templateId: template?.templateId ?? 'base', data: parse(templateEditor) }, 'PUT')) }, 'Save template')),
+    h('h2', {}, 'Backup'),
+    h('div', { class: 'row' },
+      h('button', { onclick: async () => { const value = await api('/api/library/export'); const url = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2)], { type: 'application/json' })); h('a', { href: url, download: 'library.json' }).click(); } }, 'Export library'),
+      h('label', { class: 'inline' }, 'Import ', h('input', { type: 'file', accept: 'application/json', onchange: event => {
+        const file = event.target.files[0]; if (!file) return;
+        void act('Library imported', async () => api('/api/library/import', JSON.parse(await file.text())));
+      } }))),
+  ];
+}
+
+// ---------- activity ----------
+
+async function activityPage() {
+  const [dashboard, exchanges] = await Promise.all([api('/api/dashboard'), api('/api/spawner/exchanges?limit=50')]);
+  return [
+    h('h1', {}, 'Activity'),
+    h('h2', {}, 'Decisions'),
+    table(['When', 'Decision', 'On', 'Reason'], dashboard.decisions.map(d => h('tr', {},
+      h('td', { class: 'muted' }, when(d.created_at)), h('td', {}, pill(d.decision, d.decision === 'approve' ? 'good' : 'bad')),
+      h('td', {}, d.subject_type), h('td', {}, d.reason === LAZY_REASON ? pill('lazy pass', 'lazy') : d.reason)))),
+    h('h2', {}, 'Agent runs'),
+    table(['Started', 'State', 'Harness / model', 'Via'], dashboard.agents.map(r => h('tr', {},
+      h('td', {}, h('a', { href: `#/run/${r.id}` }, when(r.created_at))), h('td', {}, r.state), h('td', {}, `${r.agent} · ${r.model}`), h('td', {}, r.spawner_provider)))),
+    h('h2', {}, 'Tasks'),
+    table(['Updated', 'Kind', 'State', 'Attempt'], dashboard.tasks.map(t => h('tr', {},
+      h('td', { class: 'muted' }, when(t.updated_at)), h('td', {}, t.kind), h('td', {}, t.state), h('td', {}, `${t.attempt}/${t.max_attempts}`)))),
+    h('h2', {}, 'Spawner requests'), exchangesTable(exchanges.exchanges),
+  ];
+}
+
+// ---------- settings ----------
+
+async function settingsPage() {
+  const [saved, status, personas] = await Promise.all([api('/api/settings'), api('/api/status'), api('/api/personas')]);
+  const value = structuredClone(saved.value);
+  const check = (obj, key, label) => h('label', { class: 'inline' }, h('input', { type: 'checkbox', checked: Boolean(obj[key]), onchange: e => { obj[key] = e.target.checked; } }), label);
+  const text = (obj, key, label, attrs = {}) => h('label', {}, label, ' ', h('input', { size: 50, value: obj[key] ?? '', ...attrs, onchange: e => {
+    const v = e.target.value.trim(); if (v === '') delete obj[key]; else obj[key] = attrs.type === 'number' ? Number(v) : v; } }));
+  const raw = h('textarea', { rows: 18, spellcheck: false }, JSON.stringify(saved.value, null, 2));
+  const save = body => act('Settings saved', () => api('/api/settings', { expectedRevision: saved.revision, value: body }, 'PUT'));
+  return [
+    h('h1', {}, 'Settings'),
+    h('p', { class: 'muted' }, `Revision ${saved.revision}. ${status.scheduler?.reason ?? ''}`),
+    h('h2', {}, 'Running'),
+    h('div', { class: 'row' }, check(value, 'enabled', 'Enabled'), check(value, 'paused', 'Paused')),
+    h('label', {}, 'Mode ', h('select', { onchange: e => { value.mode = e.target.value; } }, ['draft', 'review', 'automatic'].map(m => h('option', { value: m, selected: value.mode === m || undefined }, m)))),
+    h('h2', {}, 'Review gates'),
+    h('p', { class: 'muted' }, 'Only the submission gate is enforced today; the others are recorded but do not pause work yet.'),
+    h('div', { class: 'row' }, Object.keys(value.reviewGates).map(key => check(value.reviewGates, key, key))),
+    h('h2', {}, 'Agent runs'),
+    h('label', {}, 'Provider ', h('select', { onchange: e => { value.spawner.provider = e.target.value; } },
+      ['switchboard', 'manual'].concat(value.spawner.provider && !['switchboard', 'manual'].includes(value.spawner.provider) ? [value.spawner.provider] : [])
+        .map(p => h('option', { value: p, selected: value.spawner.provider === p || undefined }, p)))),
+    text(value.spawner, 'baseUrl', 'Spawner URL', { type: 'url' }),
+    text(value.spawner, 'bridgeUrl', 'MCP address agents use (blank = this service)', { type: 'url', placeholder: 'http://127.0.0.1:7780/mcp' }),
+    text(value.spawner, 'agentCwd', 'Agent working directory (blank = run directory)'),
+    text(value.spawner, 'timeoutMinutes', 'Run timeout, minutes (blank = default)', { type: 'number', min: 1 }),
+    text(value, 'personaDirectory', 'Persona directory'),
+    h('p', { class: 'muted' }, `Personas: ${personas.personas.map(p => `${p.id} (${p.harness} · ${p.model})`).join(', ') || 'none'}${personas.errors?.length ? ` · ${personas.errors.length} with errors` : ''}`),
+    h('div', { class: 'row' }, h('button', { class: 'primary', onclick: () => void save(value) }, 'Save settings')),
+    h('details', {}, h('summary', {}, 'Edit raw JSON'), raw,
+      h('button', { onclick: () => { let body; try { body = JSON.parse(raw.value); } catch { return toast('That is not valid JSON', true); } void save(body); } }, 'Save JSON')),
+    h('details', {}, h('summary', {}, 'Service details'), json({ dataDirectory: status.dataDirectory, bootstrap: status.bootstrap, capabilities: status.capabilities })),
+    h('div', { class: 'row' }, h('button', { onclick: () => { localStorage.removeItem('jobs.token'); showConnect('Token forgotten.'); } }, 'Forget token')),
+  ];
+}
+
+void render();

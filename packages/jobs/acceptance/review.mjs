@@ -112,15 +112,12 @@ try{
  assert.equal(attemptSubmit.status,409,'without a configured browser the send is refused, never faked');
  assert.equal(attemptSubmit.body.error.code,'browser_unavailable');
 
- // The served client ships the review screen.
- const page=await (await fetch(`${base}/`)).text();
- assert.ok(page.includes('Application preparation'),'the UI ships the preparation section');
+ // The served client ships the application screen and its actions.
  const script=await (await fetch(`${base}/app.js`)).text();
- for(const marker of ['showPackage','manual-completion','expectedManifestHash','loadSubmissions','/reconcile','loadPolicies'])assert.ok(script.includes(marker),`app.js ships ${marker}`);
- assert.ok(page.includes('Site policies')&&page.includes('Submissions'),'the UI ships the submission and policy sections');
+ for(const marker of ['/prepare','/manual-completion','expectedManifestHash','/reconcile','/api/policies','/api/pipeline'])assert.ok(script.includes(marker),`app.js ships ${marker}`);
 
- // With a browser available, prove the screen actually works: it connects, fills the
- // application list and offers the preparation controls without a script error.
+ // With a browser available, prove the screen actually works: the pipeline lists the
+ // application and its page shows the record without a script error.
  if(process.env.JOBS_BROWSER_EXECUTABLE){
   const {SupervisedBrowser,browserPaths}=await import('../dist/browser.js');
   const browser=new SupervisedBrowser({executablePath:process.env.JOBS_BROWSER_EXECUTABLE,...browserPaths(root)});
@@ -128,17 +125,15 @@ try{
    const pageHandle=await (await browser.ensure()).newPage();
    const errors=[];pageHandle.on('pageerror',error=>errors.push(String(error.message)));
    await pageHandle.goto(base,{waitUntil:'load'});
-   await pageHandle.evaluate(tokenValue=>localStorage.setItem('jobs.token',tokenValue),token);
-   await pageHandle.goto(base,{waitUntil:'load'});
-   await until(async()=>await pageHandle.evaluate(()=>document.querySelector('#prepare-application')?.options.length>0),'the review screen connects and lists the application');
-   const state=await pageHandle.evaluate(()=>({hidden:document.getElementById('dashboard').hidden,
-    options:[...document.querySelectorAll('#prepare-application option')].map(o=>o.textContent),
-    adapters:[...document.querySelectorAll('#prepare-adapter option')].map(o=>o.value),
-    message:document.getElementById('message').textContent}));
-   assert.equal(state.hidden,false,`the dashboard opened (message: ${state.message})`);
-   assert.ok(state.options.some(label=>label.includes('Engineer')),'the application is listed for preparation');
-   assert.ok(state.adapters.includes('fixture'),'the adapter registry is offered');
-   assert.deepEqual(errors,[],'the review screen runs without a script error');
+   const stage=(await api(base,'/api/pipeline')).body.items.find(item=>item.id===applicationId).stage;
+   await pageHandle.evaluate((tokenValue,stage)=>{localStorage.setItem('jobs.token',tokenValue);sessionStorage.setItem('jobs.stage',stage);},token,stage);
+   await pageHandle.goto(`${base}/#/`,{waitUntil:'load'});await pageHandle.reload({waitUntil:'load'});
+   await until(async()=>await pageHandle.evaluate(()=>[...document.querySelectorAll('td a')].some(a=>a.textContent.includes('Engineer'))),
+     `the pipeline lists the application under ${stage}`).catch(async error=>{console.log(await pageHandle.evaluate(()=>document.body.innerText.slice(0,800)));throw error;});
+   await pageHandle.goto(`${base}/#/app/${applicationId}`,{waitUntil:'load'});
+   await until(async()=>await pageHandle.evaluate(()=>document.querySelector('h1')?.textContent.includes('Engineer')&&document.body.textContent.includes('History')),'the application page shows its record');
+   assert.ok(await pageHandle.evaluate(()=>document.body.textContent.includes('Submitted on the employer site')||document.body.textContent.includes('submitted')),'the manual completion is visible');
+   assert.deepEqual(errors,[],'the application screen runs without a script error');
    await pageHandle.close();
   }finally{await browser.close();}
  }
