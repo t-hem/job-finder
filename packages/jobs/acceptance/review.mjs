@@ -85,13 +85,13 @@ try{
  assert.ok(oldAttempt.approval.attemptId!==changed.body.attemptId);
 
  // A blocking question becomes a handoff; resolving it continues the same application.
- const blocked=await api(base,`/api/applications/${applicationId}/prepare`,{adapterId:'fixture',formUrl:'https://forms.example/apply',answers:{name:'Ada Lovelace',email:'ada@example.test'},adapterOptions:{captcha:true}});
+ const blocked=await api(base,`/api/applications/${applicationId}/prepare`,{adapterId:'fixture',formUrl:'https://forms.example/apply',answers:{name:'Ada Lovelace',email:'ada@example.test',phone:'555'},adapterOptions:{captcha:true}});
  assert.equal(blocked.body.state,'needs_input');
  assert.equal(blocked.body.code,'captcha');
  pkg=(await api(base,`/api/applications/${applicationId}/package`)).body;
  assert.equal(pkg.handoff.code,'captcha');
  assert.ok(pkg.handoff.formUrl&&pkg.handoff.answers&&pkg.handoff.resumeVersionId,'the handoff carries URL, answers and resume');
- const resolved=await api(base,`/api/applications/${applicationId}/resolve`,{code:'captcha',note:'Solved the challenge by hand',answers:{name:'Ada Lovelace',email:'ada@example.test'}});
+ const resolved=await api(base,`/api/applications/${applicationId}/resolve`,{code:'captcha',note:'Solved the challenge by hand',answers:{name:'Ada Lovelace',email:'ada@example.test',phone:'555'}});
  assert.equal(resolved.body.resolved,true);
  assert.equal(resolved.body.outcome.state,'draft','resolution continues preparation on the same application');
  assert.equal((await api(base,`/api/applications/${applicationId}/package`)).body.handoff,null);
