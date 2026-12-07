@@ -1,0 +1,17 @@
+{
+  "name": "job-finder",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "jobs:check-runtime": "node packages/jobs/scripts/check-runtime.cjs",
+    "jobs:setup": "npm --prefix packages/jobs ci",
+    "jobs:build": "npm --prefix packages/jobs run build && npm --prefix packages/jobs-ui run build",
+    "jobs:test": "npm --prefix packages/jobs test",
+    "jobs:typecheck": "npm --prefix packages/jobs run typecheck",
+    "jobs:start": "npm --prefix packages/jobs start",
+    "build": "npm run jobs:build",
+    "test": "npm run jobs:test",
+    "typecheck": "npm run jobs:typecheck",
+    "start": "npm run jobs:start"
+  }
+}
