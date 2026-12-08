@@ -14,7 +14,9 @@ import { LAZY_REASON } from "./reviews.js";
 
 /** The fields whose change invalidates a prior review; anything here must be re-reviewed. */
 const REVIEWED_FIELDS = ["snapshotContentHash", "resumeTextHash", "settingsRevision", "adapterId", "adapterVersion", "formUrl", "answers", "filled", "uploads"] as const;
-export type HandoffContext = { applicationId: string; adapterId?: string; formUrl: string; answers: Record<string, string>; snapshotId?: string; resumeVersionId?: string; code?: string };
+export type HandoffContext = { applicationId: string; adapterId?: string; formUrl: string; answers: Record<string, string>; snapshotId?: string; resumeVersionId?: string; code?: string;
+  /** For `unanswered_questions`: the answer-bank questions it is waiting on. */ questionIds?: number[];
+  /** The adapter options the application was prepared with. */ adapterOptions?: Record<string, unknown> | null };
 
 /** Editing a completed application or an unresolved send can authorize a duplicate. */
 export function assertApplicationEditable(db: DatabaseSync, id: string): Record<string, unknown> {

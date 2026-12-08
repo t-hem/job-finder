@@ -32,6 +32,13 @@ const formPage = (action, extra = '') => `<!doctype html><html><body><h1>Apply</
   <label for="email">Email</label><input id="email" name="email" type="email" required>
   <label for="workAuth">Work authorization</label>
   <select id="workAuth" name="workAuth" required><option value="">Select</option><option value="yes">Yes</option><option value="no">No</option></select>
+  <fieldset><legend>Will you require sponsorship?</legend>
+    <label><input type="radio" name="sponsorship" value="yes" required> Yes</label>
+    <label><input type="radio" name="sponsorship" value="no"> No</label></fieldset>
+  <fieldset><legend>Languages</legend>
+    <label><input type="checkbox" name="langs" value="en"> English</label>
+    <label><input type="checkbox" name="langs" value="fr"> French</label>
+    <label><input type="checkbox" name="langs" value="es"> Spanish</label></fieldset>
   <label for="coverLetter">Cover letter</label><textarea id="coverLetter" name="coverLetter"></textarea>
   <label for="resume">Resume</label><input id="resume" name="resume" type="file" required accept=".pdf,.txt">
   <button type="button" data-apply-action="preview">Review application</button>
@@ -43,7 +50,7 @@ document.title = ${JSON.stringify(action)};
 document.querySelector("[data-apply-action='preview']").addEventListener('click', async () => {
   const form = document.getElementById('apply');
   const fields = {};
-  for (const [key, value] of new FormData(form)) if (typeof value === 'string') fields[key] = value;
+  for (const [key, value] of new FormData(form)) if (typeof value === 'string') fields[key] = key in fields ? [fields[key], value].flat() : value;
   const file = form.querySelector("input[type=file]").files[0] ?? null;
   const payload = { fields, file: file ? { name: file.name, size: file.size, sha256: hex(await crypto.subtle.digest('SHA-256', await file.arrayBuffer())) } : null };
   const response = await fetch('/prepare', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
@@ -104,6 +111,22 @@ const answers = { name: 'Ada Lovelace', email: 'ada@example.test', workAuth: 'ye
 const run = (extra = {}) => ({ applicationId, adapterId: 'fixture-form', formUrl: `${origin}/apply`, answers, settingsRevision: 1, allowPrivate: true, ...extra });
 
 try {
+  // Questions the answer bank has never seen make the application wait: a radio group and a
+  // checkbox group each arrive as one question, with their options.
+  const { QuestionBank } = await import('../dist/questions.js');
+  const waiting = await preparation.prepare(run());
+  assert.equal(waiting.code, 'unanswered_questions', JSON.stringify(waiting));
+  assert.match(waiting.detail, /Will you require sponsorship/);
+  const bank = new QuestionBank(store.db);
+  const sponsorship = bank.list().find(question => question.question === 'Will you require sponsorship?');
+  assert.deepEqual([sponsorship.answerType, sponsorship.options, sponsorship.seenIn.field], ['radio', ['yes', 'no'], 'sponsorship']);
+  const langs = bank.list().find(question => question.question === 'Languages');
+  assert.deepEqual([langs.answerType, langs.options], ['checkboxes', ['en', 'fr', 'es']]);
+  assert.equal(bank.list().length, 2, 'the fields answered for this application are not asked');
+  assert.equal((await (await fetch(`${origin}/__record`)).json()).prepareCalls, 0, 'nothing is filled while it waits');
+  bank.answer(sponsorship.id, 'no');
+  bank.answer(langs.id, ['en', 'es']);
+
   // A real browser fills the real form; the server sees the exact fields and file hash.
   const first = await preparation.prepare(run());
   assert.equal(first.state, 'draft', first.detail);
@@ -114,6 +137,11 @@ try {
   assert.equal(seen.fields.name, 'Ada Lovelace');
   assert.equal(seen.fields.workAuth, 'yes');
   assert.equal(seen.fields.coverLetter, 'Hello');
+  assert.equal(seen.fields.sponsorship, 'no', 'the radio answer came from the bank');
+  assert.deepEqual(seen.fields.langs, ['en', 'es'], 'the checkbox group answer came from the bank');
+  const observed = Object.fromEntries(first.manifest.filled.map(entry => [entry.field, entry.value]));
+  assert.equal(observed.sponsorship, 'no');
+  assert.equal(observed.langs, JSON.stringify(['en', 'es']), 'the page reports the group as one value');
   assert.equal(seen.file.name, `resume-${applicationId.slice(0, 8)}.txt`, 'the site sees a meaningful filename, not a digest');
   assert.equal(seen.file.sha256, resumeHash, 'the server saw the exact resume bytes');
   assert.equal(seen.file.size, Buffer.byteLength(resumeText));

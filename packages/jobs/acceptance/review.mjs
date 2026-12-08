@@ -90,7 +90,9 @@ try{
  pkg=(await api(base,`/api/applications/${applicationId}/package`)).body;
  assert.equal(pkg.handoff.code,'captcha');
  assert.ok(pkg.handoff.formUrl&&pkg.handoff.answers&&pkg.handoff.resumeVersionId,'the handoff carries URL, answers and resume');
- const resolved=await api(base,`/api/applications/${applicationId}/resolve`,{code:'captcha',note:'Solved the challenge by hand',answers:{name:'Ada Lovelace',email:'ada@example.test',phone:'555'}});
+ assert.deepEqual(pkg.handoff.adapterOptions,{captcha:true},'the handoff keeps the adapter options it was prepared with');
+ // Continuing reuses those options unless new ones are given; here the fixture page no longer has the challenge.
+ const resolved=await api(base,`/api/applications/${applicationId}/resolve`,{code:'captcha',note:'Solved the challenge by hand',answers:{name:'Ada Lovelace',email:'ada@example.test',phone:'555'},adapterOptions:{}});
  assert.equal(resolved.body.resolved,true);
  assert.equal(resolved.body.outcome.state,'draft','resolution continues preparation on the same application');
  assert.equal((await api(base,`/api/applications/${applicationId}/package`)).body.handoff,null);

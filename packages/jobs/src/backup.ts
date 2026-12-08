@@ -47,7 +47,7 @@ export function restoreBackup(source:string,destination:string):void{
   const target=path.resolve(destination);if(fs.existsSync(target))throw new Error("Restore requires a new, nonexistent data directory");
   const archive=path.resolve(source),database=path.join(archive,"jobs.sqlite");
   const raw=JSON.parse(fs.readFileSync(path.join(archive,"manifest.json"),"utf8")) as Partial<Manifest>;
-  if(raw.formatVersion!==2||(raw.schemaVersion!==SCHEMA_VERSION && raw.schemaVersion!==9)||
+  if(raw.formatVersion!==2||(raw.schemaVersion!==SCHEMA_VERSION && raw.schemaVersion!==9 && raw.schemaVersion!==10)||
       typeof raw.databaseHash!=="string"||digest(fs.readFileSync(database))!==raw.databaseHash)throw new Error("Unsupported or corrupt backup manifest/database");
   const snapshot=new DatabaseSync(database,{readOnly:true});
   try{

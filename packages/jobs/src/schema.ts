@@ -10,6 +10,16 @@
 export const pendingSubmissions = `CREATE TABLE stage_submissions(
   session_id TEXT PRIMARY KEY REFERENCES agent_sessions(id), request_json TEXT CHECK(request_json IS NULL OR json_valid(request_json)), retry_at INTEGER NOT NULL
 );`;
+export const questionsTable = `CREATE TABLE questions (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ question TEXT NOT NULL CHECK(length(question)>0),
+ answer_type TEXT NOT NULL,
+ options_json TEXT NOT NULL CHECK(json_valid(options_json) AND json_type(options_json)='array'),
+ match_key TEXT NOT NULL UNIQUE,
+ answer_json TEXT CHECK(answer_json IS NULL OR json_valid(answer_json)),
+ seen_in_json TEXT CHECK(seen_in_json IS NULL OR json_valid(seen_in_json)),
+ created_at TEXT NOT NULL, updated_at TEXT NOT NULL, answered_at TEXT
+);`;
 export const schema = `
 CREATE TABLE settings_revisions (
  revision INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL,
@@ -154,6 +164,7 @@ CREATE TABLE application_attempts (
  outcome_json TEXT CHECK(outcome_json IS NULL OR json_valid(outcome_json)),
  receipt_hash BLOB REFERENCES receipts(hash), receipt_screenshot_hash BLOB REFERENCES screenshots(hash), created_at TEXT NOT NULL
 );
+${questionsTable}
 CREATE TABLE review_decisions (
  id TEXT PRIMARY KEY NOT NULL, subject_type TEXT NOT NULL, subject_id TEXT NOT NULL, subject_version TEXT NOT NULL,
  decision TEXT NOT NULL CHECK(decision IN('approve','deny','request_changes')), reason TEXT,

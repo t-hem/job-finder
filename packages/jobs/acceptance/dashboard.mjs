@@ -9,6 +9,7 @@ import {SettingsStore} from '../dist/store.js';
 import {Postings} from '../dist/postings.js';
 import {Reviews} from '../dist/reviews.js';
 import {ResumeTexts} from '../dist/texts.js';
+import {QuestionBank} from '../dist/questions.js';
 
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jobs-dashboard-'));
 const token='dashboard-fixture-token';
@@ -28,6 +29,15 @@ try{
   apps[id]=String(store.db.prepare('SELECT id FROM applications WHERE job_id=?').get(jobId).id);
   reviews.open({applicationId:apps[id],subjectType:'resume',subjectId:id,subjectVersion:'v1',title:`Review ${id}`,detail:'Compare saved facts',context:{text:'Exact draft'},settingsRevision:1});
  }
+ // Questions forms have asked, one per kind of answer, none answered yet.
+ const bank=new QuestionBank(store.db);
+ const q={
+  text:bank.add({question:'Preferred name',answerType:'text'}).question,
+  radio:bank.add({question:'Will you require sponsorship?',answerType:'radio',options:['Yes','No']}).question,
+  boxes:bank.add({question:'Languages',answerType:'checkboxes',options:['English','French','Spanish']}).question,
+  select:bank.add({question:'Country',answerType:'select',options:['Canada','United States']}).question,
+  yesNo:bank.add({question:'I agree to the privacy notice',answerType:'checkbox'}).question,
+ };
  app=buildServer({port:0,token,allowedOrigins:[]},store,dir);
  await app.listen({port:0,host:'127.0.0.1'});
  const jobsUrl=`http://127.0.0.1:${app.server.address().port}`;
@@ -64,6 +74,23 @@ try{
  assert.equal(store.db.prepare("SELECT decision FROM review_decisions WHERE subject_id='deny'").get().decision,'deny');
  const download=await fetch(`${jobsUrl}/api/resume-texts/${resumeHash}`,{headers:{Authorization:`Bearer ${token}`}});
  assert.equal(await download.text(),'Exact saved resume fixture');
+ // The answer bank: the badge counts what needs an answer, and each kind of answer is edited
+ // with its own control.
+ await desktop.goto(`${jobsUrl}/#/answers`);
+ await until(async()=>desktop.evaluate(()=>document.querySelector('h1')?.textContent==='Answers'&&document.querySelectorAll('table.answers tbody tr').length===5),'answers page');
+ await until(async()=>desktop.$eval('#answer-count',e=>!e.hidden&&e.textContent==='5'),'answer badge');
+ const answerRow=(text,fn)=>desktop.evaluate((text,fn)=>{const row=[...document.querySelectorAll('table.answers tbody tr')].find(r=>r.querySelector('td').textContent.startsWith(text));
+  new Function('row',fn)(row);[...row.querySelectorAll('button')].find(b=>b.textContent==='Save').click();},text,fn);
+ const saved=async(id,expected)=>until(async()=>JSON.stringify(bank.get(id).answer)===JSON.stringify(expected),`answer ${id}`);
+ await answerRow('Preferred name',"const i=row.querySelector('input');i.value='Ada';");await saved(q.text.id,'Ada');
+ await answerRow('Will you require sponsorship?',"row.querySelector('input[value=No]').click();");await saved(q.radio.id,'No');
+ await answerRow('Languages',"row.querySelector('input[value=English]').click();row.querySelector('input[value=Spanish]').click();");await saved(q.boxes.id,['English','Spanish']);
+ await answerRow('Country',"const s=row.querySelector('select');s.value='Canada';");await saved(q.select.id,'Canada');
+ await answerRow('I agree',"const s=row.querySelector('select');s.value='true';");await saved(q.yesNo.id,'true');
+ await until(async()=>desktop.evaluate(()=>document.querySelectorAll('table.answers tbody tr').length===0&&document.body.textContent.includes('Every question has an answer')),'nothing left to answer');
+ await until(async()=>desktop.$eval('#answer-count',e=>e.hidden),'badge clears');
+ await clickText(desktop,'.tabs button','All (5)');
+ await until(async()=>desktop.evaluate(()=>document.querySelectorAll('table.answers tbody tr').length===5),'all answers listed');
  // Settings are shared: enable on the desktop, see it on the phone, disable there.
  const setEnabled=async(page,on)=>{await page.goto(`${jobsUrl}/#/settings`);await page.waitForFunction(()=>document.querySelector('h1')?.textContent==='Settings');
   await page.evaluate(on=>{const box=[...document.querySelectorAll('label.inline')].find(l=>l.textContent==='Enabled').querySelector('input');if(box.checked!==on)box.click();
@@ -78,7 +105,7 @@ try{
  await phone.type('input[type=password]','wrong-token');await clickText(phone,'button','Connect');
  await until(async()=>(await phone.$eval('main',e=>e.textContent)).includes('refused'),'authentication failure');
  assert.deepEqual(errors,[]);
- console.log('PASS standalone dashboard applications list, stale refusal, deny, lazy pass, authentication and settings checks');
+ console.log('PASS standalone dashboard applications list, stale refusal, deny, lazy pass, answer bank, authentication and settings checks');
 }finally{
  await browser?.close();await app?.close();fs.rmSync(dir,{recursive:true,force:true});
 }

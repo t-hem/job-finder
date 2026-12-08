@@ -43,4 +43,8 @@ tr.needs-you td:first-child { box-shadow: inset 3px 0 #c2410c; }
 tr.current td { background: #1c2230; }
 .card.attention { border-color: #c2410c; }
 code { font-size: 12px; }
+.answers td.answer { min-width: 260px; }
+.answers td.answer select, .answers td.answer input[type=text] { width: 100%; box-sizing: border-box; }
+.answers .options label { margin: 2px 0; }
+tr.unanswered td:first-child { box-shadow: inset 3px 0 #c2410c; }
 .screenshot img { max-width: 100%; max-height: 40rem; overflow: auto; border: 1px solid #2c333e; border-radius: 5px; margin: 8px 0; }

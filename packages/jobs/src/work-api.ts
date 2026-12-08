@@ -168,7 +168,15 @@ function build(db: DatabaseSync, engine: StageEngine, settings: Settings, id: st
   // Each thing that cannot move without you, in words.
   const waiting: { kind: string; detail: string; reviewId?: string; version?: number; stageRunId?: string; attemptId?: string; manifestHash?: string }[] = [];
   if (!closed) {
-    for (const review of reviews) waiting.push({ kind: String(review["subject_type"]), detail: String(review["title"]), reviewId: String(review["id"]), version: Number(review["version"]) });
+    for (const review of reviews) {
+      // Waiting on answers is not something to approve: it is done on the Answers page, and the
+      // application carries on by itself once they are in.
+      if (review["subject_type"] === "application-handoff" && String(review["subject_version"]).startsWith("unanswered_questions:")) {
+        waiting.push({ kind: "questions", detail: String(review["detail"]) });
+        continue;
+      }
+      waiting.push({ kind: String(review["subject_type"]), detail: String(review["title"]), reviewId: String(review["id"]), version: Number(review["version"]) });
+    }
     if (attempt?.["state"] === "draft") waiting.push({ kind: "application-approval", detail: "Approve the filled application", attemptId: String(attempt["id"]),
       manifestHash: String((JSON.parse(String(attempt["manifest_json"])) as Row)["manifestHash"]) });
     if (attempt?.["state"] === "approved") waiting.push({ kind: "send", detail: "Approved and ready to send", attemptId: String(attempt["id"]) });

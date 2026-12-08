@@ -27,7 +27,7 @@ function preRelease(file:string,version:number) {
 }
 test('a new database gets the whole schema; pre-release layouts are refused untouched', t => {
   const {root,store}=fixture(t);
-  assert.equal(store.db.prepare("PRAGMA user_version").get()!.user_version,10);
+  assert.equal(store.db.prepare("PRAGMA user_version").get()!.user_version,11);
   assert.equal(store.current().revision,1);
   assert.throws(()=>store.db.exec("UPDATE settings_revisions SET actor='changed'"),/immutable/);
   for(const version of [1,8]){
@@ -43,9 +43,28 @@ test("version 9 upgrades in place and keeps its settings", t=>{
   const {root}=fixture(t),file=path.join(root,"upgrade.sqlite");
   let store=new SettingsStore(file);
   const before=store.current();
-  store.db.exec("DROP TABLE stage_submissions; PRAGMA user_version=9");
+  store.db.exec("DROP TABLE questions; DROP TABLE stage_submissions; PRAGMA user_version=9");
   store.close();store=new SettingsStore(file);
   try{assert.deepEqual(store.current(),before);assert.equal(store.db.prepare("SELECT count(*) AS n FROM stage_submissions").get()!.n,0);}finally{store.close();}
+});
+test("both version 10 layouts upgrade without rebuilding the existing table", t=>{
+  const {root}=fixture(t);
+  for(const existing of ["questions","stage_submissions"]){
+    const file=path.join(root,existing+".sqlite");
+    const old=new SettingsStore(file);
+    const missing=existing==="questions"?"stage_submissions":"questions";
+    // A marker index also proves that the original table survived the upgrade intact.
+    old.db.exec(`CREATE INDEX migration_marker ON ${existing}(${existing==="questions"?"question":"retry_at"});
+      DROP TABLE ${missing}; PRAGMA user_version=10`);
+    old.close();
+    const upgraded=new SettingsStore(file);
+    try {
+      assert.equal(upgraded.db.prepare("PRAGMA user_version").get()!.user_version,11);
+      for(const name of [existing,missing,"migration_marker"]){
+        assert.ok(upgraded.db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(name));
+      }
+    } finally {upgraded.close();}
+  }
 });
 test('foreign keys, deduplication, immutable evidence, and complete preflight constraints', t => {
   const {store}=fixture(t); const db=store.db;

@@ -8,6 +8,7 @@ import { Library } from "../src/library.js";
 import { Postings } from "../src/postings.js";
 import { PreparationService } from "../src/preparation.js";
 import { releaseUpload, resumeUpload } from "../src/evidence.js";
+import { QuestionBank } from "../src/questions.js";
 import { createApplicationAdapter, applicationAdapterIds, FixtureApplicationAdapter, registerApplicationAdapter, type FormField } from "../src/adapters/application.js";
 import type { HttpClient } from "../src/net.js";
 import { ResumeTexts, hashKey } from "../src/texts.js";
@@ -139,9 +140,29 @@ test("missing evidence, a stale capture and a missing resume block before any fi
   assert.equal(store.db.prepare("SELECT count(*) AS n FROM application_attempts").get()!.n, 0);
 });
 
-test("an unsupported required field blocks and never presents a partial form as ready", async (t) => {
+test("a required question with no answer waits for one in the bank, then fills from it", async (t) => {
   const { store, preparation, applicationId } = fixture(t);
   const outcome = await preparation.prepare(run(applicationId, {}, { name: "Ada" }));
+  assert.equal(outcome.state, "needs_input");
+  assert.equal(outcome.code, "unanswered_questions");
+  assert.match(outcome.detail ?? "", /Work authorization/);
+  assert.equal(store.db.prepare("SELECT count(*) AS n FROM application_attempts").get()!.n, 0, "a waiting preparation writes no attempt");
+  // The form's questions are in the bank now: the one answered for this application is not
+  // answered in the bank, and work authorization waits as a dropdown with its options.
+  const bank = new QuestionBank(store.db);
+  const waiting = bank.list().find(question => question.question === "Work authorization")!;
+  assert.deepEqual([waiting.answerType, waiting.options, waiting.answer], ["select", ["yes", "no"], null]);
+  assert.equal(bank.list().length, 1, "name was answered for this application, and the résumé upload is not a question");
+  assert.throws(() => bank.answer(waiting.id, "maybe"), /Choose one of/);
+  bank.answer(waiting.id, "yes");
+  const ready = await preparation.prepare(run(applicationId, {}, { name: "Ada" }));
+  assert.equal(ready.state, "draft", ready.detail);
+  assert.equal((ready.manifest as { answers: Record<string, string> }).answers["workAuth"], "yes", "filled from the bank");
+});
+
+test("an answer the form cannot take blocks and never presents a partial form as ready", async (t) => {
+  const { store, preparation, applicationId } = fixture(t);
+  const outcome = await preparation.prepare(run(applicationId, {}, { name: "Ada", workAuth: "maybe" }));
   assert.equal(outcome.state, "blocked");
   assert.equal(outcome.code, "unsupported_required_fields");
   assert.match(outcome.detail ?? "", /workAuth/);

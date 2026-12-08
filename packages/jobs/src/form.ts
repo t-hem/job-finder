@@ -83,9 +83,23 @@ export class PuppeteerFormSession implements FormSession {
           const accept = type === "file" ? (el.getAttribute("accept") ?? "").split(",").map(v => v.trim()).filter(Boolean) : [];
           return { name: el.getAttribute("name") ?? "", label: labelOf(el), type,
             required: el.getAttribute("required") !== null || el.getAttribute("aria-required") === "true",
-            options: options.length ? options : undefined, accept: accept.length ? accept : undefined };
+            options: options.length ? options : undefined, accept: accept.length ? accept : undefined,
+            groupLabel: (() => { const set = el.closest("fieldset"); const legend = set ? reader(Array.from(set.querySelectorAll("legend"))[0] ?? null) : null;
+              return legend?.textContent?.trim() || ""; })(), value: el.getAttribute("value") ?? "on" };
         }).filter(field => field.name);
-      return { fields, captcha: g.document.querySelector(selectors.captcha) !== null, automationForbidden: g.document.querySelector(selectors.forbidden) !== null };
+      // Radio buttons, and checkboxes sharing a name, are one question with options.
+      const grouped: typeof fields = [];
+      const seen = new Map<string, (typeof fields)[number]>();
+      for (const field of fields) {
+        const groupable = field.type === "radio" || field.type === "checkbox";
+        const several = groupable && fields.filter(other => other.name === field.name && other.type === field.type).length > 1;
+        if (!(field.type === "radio" || several)) { grouped.push(field); continue; }
+        const existing = seen.get(field.name);
+        if (existing) { existing.options!.push(field.value); existing.required ||= field.required; continue; }
+        const group = { ...field, type: field.type === "radio" ? "radio" : "checkboxes", label: field.groupLabel || field.name, options: [field.value] };
+        seen.set(field.name, group); grouped.push(group);
+      }
+      return { fields: grouped.map(({ groupLabel: _g, value: _v, ...field }) => field), captcha: g.document.querySelector(selectors.captcha) !== null, automationForbidden: g.document.querySelector(selectors.forbidden) !== null };
     }, { captcha: CAPTCHA_SELECTOR, forbidden: FORBIDDEN_SELECTOR });
     return { formUrl: url, finalUrl: page.url(), pageUrl: page.url(), fields: found.fields as FormField[], captcha: found.captcha, automationForbidden: found.automationForbidden };
   }
@@ -94,14 +108,25 @@ export class PuppeteerFormSession implements FormSession {
     const page = this.requirePage();
     const ok = await page.evaluate((selector: string, val: string) => {
       const g = globalThis as unknown as FormGlobals;
-      const el = g.document.querySelector(selector) as unknown as ControlLike | null;
+      const all = Array.from(g.document.querySelectorAll(selector)) as unknown as ControlLike[];
+      const el = all[0];
       if (!el) return false;
       const tagName = el.tagName.toLowerCase(), type = (el.getAttribute("type") ?? "").toLowerCase();
-      if (tagName === "input" && (type === "checkbox" || type === "radio")) el.checked = val === "true"; // the adapter normalizes checkbox answers to "true"/"false"
-      else el.value = val;
       // Frameworks listen for these events; setting `.value` alone is invisible to them.
-      el.dispatchEvent(new g.Event("input", { bubbles: true }));
-      el.dispatchEvent(new g.Event("change", { bubbles: true }));
+      const notify = (target: ControlLike) => { target.dispatchEvent(new g.Event("input", { bubbles: true })); target.dispatchEvent(new g.Event("change", { bubbles: true })); };
+      if (tagName === "input" && type === "radio") {
+        const choice = all.find(option => (option.getAttribute("value") ?? "on") === val);
+        if (!choice) return false;
+        choice.checked = true; notify(choice); return true;
+      }
+      if (tagName === "input" && type === "checkbox" && all.length > 1) {
+        const chosen = JSON.parse(val) as string[]; // a checkbox group's answer is a JSON list of values
+        for (const option of all) { option.checked = chosen.includes(option.getAttribute("value") ?? "on"); notify(option); }
+        return true;
+      }
+      if (tagName === "input" && type === "checkbox") el.checked = val === "true"; // the adapter normalizes checkbox answers to "true"/"false"
+      else el.value = val;
+      notify(el);
       return true;
     }, nameSelector(field), value);
     if (!ok) throw new SourceError("field_missing", `The form no longer has a field named ${field}`, true);
@@ -119,7 +144,9 @@ export class PuppeteerFormSession implements FormSession {
       const g = globalThis as unknown as FormGlobals;
       const reader = (element: unknown): ControlLike => element as ControlLike;
       const filled: { field: string; value: string }[] = [], uploads: { field: string; fileName: string; sizeBytes: number }[] = [];
-      for (const el of Array.from(g.document.querySelectorAll("input[name], select[name], textarea[name]")).map(reader)) {
+      const controls = Array.from(g.document.querySelectorAll("input[name], select[name], textarea[name]")).map(reader);
+      const done = new Set<string>();
+      for (const el of controls) {
         const name = el.getAttribute("name") ?? ""; if (!name) continue;
         const tagName = el.tagName.toLowerCase(), type = (el.getAttribute("type") ?? "").toLowerCase();
         if (tagName === "input" && type === "file") {
@@ -128,6 +155,16 @@ export class PuppeteerFormSession implements FormSession {
           continue;
         }
         if (tagName === "input" && type === "hidden") continue;
+        // A radio or checkbox group reports once: the chosen value, or the list of checked values.
+        const group = controls.filter(other => other.getAttribute("name") === name && (other.getAttribute("type") ?? "").toLowerCase() === type);
+        if (tagName === "input" && (type === "radio" || (type === "checkbox" && group.length > 1))) {
+          if (done.has(name)) continue;
+          done.add(name);
+          const checked = group.filter(option => option.checked).map(option => option.getAttribute("value") ?? "on");
+          if (type === "radio") { if (checked.length) filled.push({ field: name, value: checked[0]! }); }
+          else filled.push({ field: name, value: JSON.stringify(checked) });
+          continue;
+        }
         const value = tagName === "input" && (type === "checkbox" || type === "radio") ? (el.checked ? "true" : "false") : el.value;
         if (value !== "" || type === "checkbox") filled.push({ field: name, value });
       }

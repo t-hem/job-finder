@@ -1,13 +1,13 @@
 import { DatabaseSync } from "node:sqlite";
 import { defaultSettings } from "./settings.js";
-import { schema, immutableTables, pendingSubmissions } from "./schema.js";
+import { schema, immutableTables, pendingSubmissions, questionsTable } from "./schema.js";
 
 /**
  * One schema, created whole on a new database. Pre-release databases (versions 1–5, built
  * from the old task/agent-run model) are refused rather than migrated: start a fresh data
  * directory and re-import the library.
  */
-export const SCHEMA_VERSION = 10;
+export const SCHEMA_VERSION = 11;
 /**
  * Runs `action` atomically. Nested calls join the enclosing transaction, so composite
  * workflow steps (accept a result, open its review, queue the next stage) commit together.
@@ -30,9 +30,14 @@ export function openDatabase(file:string): DatabaseSync {
       // Re-read under the write lock: another process may have just created it.
       const lockedVersion=Number(db.prepare("PRAGMA user_version").get()!["user_version"]);
       if(lockedVersion===SCHEMA_VERSION)return;
-      if(lockedVersion===9){
-        db.exec(pendingSubmissions);
-        db.exec("INSERT INTO stage_submissions SELECT id,NULL,0 FROM agent_sessions WHERE provider='switchboard' AND state='requested' AND external_id IS NULL");
+      if(lockedVersion===9 || lockedVersion===10){
+        // Two releases used version 10, one with questions and one with pending submissions.
+        const tableExists=db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?");
+        if(!tableExists.get("questions"))db.exec(questionsTable);
+        if(!tableExists.get("stage_submissions")){
+          db.exec(pendingSubmissions);
+          db.exec("INSERT INTO stage_submissions SELECT id,NULL,0 FROM agent_sessions WHERE provider='switchboard' AND state='requested' AND external_id IS NULL");
+        }
         db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`);
         return;
       }
