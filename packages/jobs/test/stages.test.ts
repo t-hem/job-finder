@@ -378,3 +378,23 @@ test("the spawner gets one generic request per session, and every exchange is lo
 test("line diff marks added and removed prose", () => {
   assert.deepEqual(lineDiff("a\nb", "a\nc"), [{ type: "same", text: "a" }, { type: "remove", text: "b" }, { type: "add", text: "c" }]);
 });
+
+test("an uncertain task retries the identical envelope and a held task cannot auto-resume",async t=>{
+  const f=fixture(t,{spawner:{autoResume:true,idleMinutes:1}});
+  const handle=f.engine.deps.spawner()!;
+  let accepted=false;
+  Object.assign(handle.spawner,{receipt:async()=>accepted?{id:"ext-2",status:"held"}:null});
+  f.spawner.onCreate=()=>{if(f.spawner.created.length===1)throw Error("lost connection");accepted=true;};
+  const id=await f.tailor();
+  await f.engine.dispatch();
+  assert.equal(f.stage(id).state,"dispatched");
+  const pending=f.store.db.prepare("SELECT * FROM stage_submissions").get()!;
+  assert.ok(!String(pending.request_json).includes(tokenOf(f.spawner.created[0]!)));
+  f.advance(61000);
+  await f.engine.dispatch();
+  assert.deepEqual(f.spawner.created[1],f.spawner.created[0]);
+  f.advance(61000);await f.engine.dispatch();
+  assert.equal(f.spawner.created.length,2);
+  const sessions=f.store.db.prepare("SELECT external_id FROM agent_sessions WHERE stage_run_id=?").all(id);
+  assert.equal(sessions.length,1);assert.equal(sessions[0]!.external_id,"ext-2");
+});

@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { AppError } from "./errors.js";
 import { event } from "./events.js";
@@ -12,7 +12,7 @@ import { reviewPolicy, type Applications } from "./applications.js";
 import type { SettingsStore } from "./store.js";
 import type { ReviewPolicy, Settings } from "./settings.js";
 import { snapshotPersona } from "./personas.js";
-import type { AgentSpawner } from "./adapters/spawner.js";
+import type { AgentSpawner, SpawnerCreateRequest } from "./adapters/spawner.js";
 
 /**
  * The stage lifecycle. A stage run is one unit of agent work for one application, with its
@@ -115,7 +115,11 @@ export class StageEngine {
    * Opens a new session for a stage and revokes any earlier one, all in one transaction. The
    * plaintext token is returned once and never stored.
    */
-  #openSession(stageRunId: string, provider: string, instance: string, reason: string): { session: Row; token: string; replaced: Row[]; run: Row } {
+  #submissionToken(id:string):string {
+    return "jrt_"+createHmac("sha256",this.deps.submissionSecret).update("stage-submission:"+id).digest("base64url");
+  }
+
+  #openSession(stageRunId: string, provider: string, instance: string, reason: string, recoverable=false): { session: Row; token: string; replaced: Row[]; run: Row } {
     const { db } = this.deps;
     return transaction(db, () => {
       const run = this.get(stageRunId);
@@ -125,7 +129,7 @@ export class StageEngine {
       const time = this.iso();
       db.prepare("UPDATE agent_sessions SET state='replaced',closed_at=? WHERE stage_run_id=? AND state IN('requested','open')").run(time, stageRunId);
       const sequence = Number((db.prepare("SELECT coalesce(max(sequence),0)+1 AS n FROM agent_sessions WHERE stage_run_id=?").get(stageRunId) as Row)["n"]);
-      const token = `jrt_${randomBytes(32).toString("base64url")}`, id = randomUUID();
+      const id=randomUUID(), token=recoverable?this.#submissionToken(id):`jrt_${randomBytes(32).toString("base64url")}`;
       db.prepare(`INSERT INTO agent_sessions(id,stage_run_id,sequence,provider,instance,token_hash,state,reason,created_at,last_activity_at)
         VALUES(?,?,?,?,?,?,'requested',?,?,?)`).run(id, stageRunId, sequence, provider, instance, hashToken(token), reason, time, this.now());
       event(db, "stage.session_requested", "application", String(run["application_id"]), { stageRunId, sessionId: id, sequence, provider, reason, replaced: replaced.map(row => row["id"]) }, this.now());
@@ -141,32 +145,36 @@ export class StageEngine {
   async spawn(stageRunId: string, reason: "dispatch" | "resume" | "auto-resume"): Promise<{ sessionId: string; externalId: string }> {
     const handle = this.deps.spawner();
     if (!handle?.spawner.create) throw new AppError("spawner_unavailable", handle ? `The ${handle.provider} provider does not start sessions; hand this stage off instead` : "A spawner token is not configured in service.json", 409);
-    const { session, token, replaced, run } = this.#openSession(stageRunId, handle.provider, handle.instance, reason);
+    const {db}=this.deps;
+    const {session,run,replaced,request}=transaction(db,()=>{
+      const {session,run,replaced,token}=this.#openSession(stageRunId,handle.provider,handle.instance,reason,!!handle.spawner.receipt);
+      const sessionId=String(session.id),stage=String(run.stage) as StageName;
+      const request:SpawnerCreateRequest={
+        harness:String(run.harness), model:String(run.model), label:`jobs:${run.application_id}:${stage}:${sessionId}`,
+        prompt:`${run.instructions}\n\n${openingPrompt(stage,stageRunId,Number(session.sequence)>1)}`,
+        mcpServers:[{name:BRIDGE_SERVER_NAME,transport:"http",url:this.deps.bridgeUrl(),headers:{Authorization:"Bearer "+token}}],
+        tools:this.deps.toolNames(stage,JSON.parse(String(run.tools_json))),idempotencyKey:sessionId
+      };
+      if(handle.spawner.receipt){
+        // The public envelope and local session become durable before HTTP. The bearer
+        // can be reconstructed only with this service's secret and the session ID.
+        const snapshot={...request,mcpServers:request.mcpServers!.map(({headers,...server})=>server)};
+        db.prepare("INSERT INTO stage_submissions VALUES(?,?,?)").run(sessionId,JSON.stringify(snapshot),this.now()+30000);
+        db.prepare("UPDATE stage_runs SET state='dispatched',last_activity_at=?,updated_at=? WHERE id=?").run(this.now(),this.iso(),stageRunId);
+      }
+      return {session,run,replaced,request};
+    });
     this.stopSessions(replaced);
-    const sessionId = String(session["id"]), stage = String(run["stage"]) as StageName;
-    const settings = this.settings().value;
-    try {
-      // Everything the agent needs is in the request; the spawner turns it into harness config.
-      const created = await handle.spawner.create({
-        harness: String(run["harness"]), model: String(run["model"]),
-        label: `jobs:${String(run["application_id"])}:${stage}:${sessionId}`,
-        prompt: `${String(run["instructions"])}\n\n${openingPrompt(stage, stageRunId, Number(session["sequence"]) > 1)}`,
-        mcpServers: [{ name: BRIDGE_SERVER_NAME, transport: "http", url: this.deps.bridgeUrl(), headers: { Authorization: `Bearer ${token}` } }],
-        tools: this.deps.toolNames(stage, JSON.parse(String(run["tools_json"])) as string[]),
-        idempotencyKey: sessionId,
-      });
-      const kept = transaction(this.deps.db, () => {
-        // The stage may have finished, or the session been replaced, while the request was out.
-        const opened = Number(this.deps.db.prepare("UPDATE agent_sessions SET state='open',external_id=? WHERE id=? AND state='requested'").run(created.id, sessionId).changes);
-        if (opened) this.deps.db.prepare(`UPDATE stage_runs SET state='dispatched',dispatch_failures=0,last_activity_at=max(coalesce(last_activity_at,0),?),updated_at=?
-          WHERE id=? AND state IN('pending','dispatched')`).run(this.now(), this.iso(), stageRunId);
-        else this.deps.db.prepare("UPDATE agent_sessions SET external_id=? WHERE id=? AND external_id IS NULL").run(created.id, sessionId);
-        return opened === 1;
-      });
-      if (!kept) this.stopSessions([{ ...session, external_id: created.id }]);
-      event(this.deps.db, "stage.session_started", "application", String(run["application_id"]), { stageRunId, sessionId, externalId: created.id, reason }, this.now());
-      return { sessionId, externalId: created.id };
-    } catch (error) {
+    const sessionId=String(session.id);
+    try{
+      const created=await handle.spawner.create(request);
+      this.#acknowledge(session,created.id);
+      return {sessionId,externalId:created.id};
+    } catch(error){
+      if(handle.spawner.receipt){
+        db.prepare("UPDATE agent_sessions SET error=? WHERE id=? AND state='requested'").run(error instanceof Error?error.message:"Submission uncertain",sessionId);
+        throw error;
+      }
       const message = error instanceof Error ? error.message : String(error);
       transaction(this.deps.db, () => {
         this.deps.db.prepare("UPDATE agent_sessions SET state='failed',error=?,closed_at=? WHERE id=? AND state='requested'").run(message, this.iso(), sessionId);
@@ -177,6 +185,45 @@ export class StageEngine {
         event(this.deps.db, "stage.session_failed", "application", String(run["application_id"]), { stageRunId, sessionId, error: message }, this.now());
       });
       throw error;
+    }
+  }
+
+  #acknowledge(session:Row,taskId:string){
+    const {db}=this.deps, id=String(session.id),stage=String(session.stage_run_id);
+    const active=transaction(db,()=>{
+      const current=this.#session(id)!;
+      if(current.external_id && current.external_id!==taskId)throw new AppError("spawner_protocol","Submission returned a different task ID",502);
+      const opened=db.prepare("UPDATE agent_sessions SET state='open',external_id=?,error=NULL WHERE id=? AND state='requested'").run(taskId,id).changes;
+      if(opened){
+        db.prepare("UPDATE stage_runs SET state='dispatched',dispatch_failures=0,last_activity_at=max(coalesce(last_activity_at,0),?),updated_at=? WHERE id=? AND state IN('pending','dispatched')").run(this.now(),this.iso(),stage);
+        event(db,"stage.session_started","application",String(this.get(stage)!.application_id),{stageRunId:stage,sessionId:id,externalId:taskId,reason:session.reason},this.now());
+      }else if(!current.external_id) db.prepare("UPDATE agent_sessions SET external_id=? WHERE id=?").run(taskId,id);
+      const kept=!!opened||current.state==="open";
+      if(kept)db.prepare("DELETE FROM stage_submissions WHERE session_id=?").run(id);
+      return kept;
+    });
+    if(!active)this.stopSessions([{...session,external_id:taskId}]);
+  }
+
+  async #recover(handle:SpawnerHandle){
+    const {db}=this.deps, {spawner}=handle;
+    if(!spawner.receipt || !spawner.create)return;
+    const due=db.prepare(`SELECT s.*,p.request_json FROM stage_submissions p JOIN agent_sessions s ON s.id=p.session_id
+      WHERE s.provider=? AND s.instance=? AND p.retry_at<=? ORDER BY p.retry_at LIMIT 8`).all(handle.provider,handle.instance,this.now());
+    for(const session of due){
+      const id=String(session.id);
+      if(!db.prepare("UPDATE stage_submissions SET retry_at=? WHERE session_id=? AND retry_at<=?").run(this.now()+60000,id,this.now()).changes)continue;
+      try{
+        const receipt=await spawner.receipt(id);
+        if(receipt){this.#acknowledge(session,receipt.id);continue;}
+        if(this.#session(id)?.state!=="requested")continue;
+        if(!session.request_json)throw new Error("Legacy submission has no replay envelope; inspect before resuming");
+        const token=this.#submissionToken(id);
+        if(hashToken(token)!==session.token_hash)throw new Error("Restore the original service credential to replay this submission");
+        const request=JSON.parse(String(session.request_json)) as SpawnerCreateRequest;
+        request.mcpServers=request.mcpServers!.map(server=>({...server,headers:{Authorization:"Bearer "+token}}));
+        this.#acknowledge(session,(await spawner.create(request)).id);
+      }catch(error){db.prepare("UPDATE agent_sessions SET error=? WHERE id=? AND state='requested'").run(error instanceof Error?error.message:"Recovery pending",id);}
     }
   }
 
@@ -221,8 +268,8 @@ export class StageEngine {
   stopSessions(sessions: Row[]): void {
     const handle = this.deps.spawner();
     for (const session of sessions) {
-      if (!session["external_id"] || session["provider"] === "manual" || !handle?.spawner.stop || session["provider"] !== handle.provider) continue;
-      void handle.spawner.stop(String(session["external_id"])).catch(() => undefined);
+      if (!session["external_id"] || session["provider"] === "manual" || !handle?.spawner.stop || session["provider"] !== handle.provider || session["instance"] !== handle.instance) continue;
+      void handle.spawner.stop(String(session["external_id"])).then(()=>this.deps.db.prepare("DELETE FROM stage_submissions WHERE session_id=?").run(String(session.id))).catch(() => undefined);
     }
   }
 
@@ -236,12 +283,14 @@ export class StageEngine {
   async dispatch(): Promise<{ started: string[]; resumed: string[]; failed: string[] }> {
     const { db } = this.deps, settings = this.settings().value;
     const outcome = { started: [] as string[], resumed: [] as string[], failed: [] as string[] };
-    if (!settings.enabled || settings.paused || !this.deps.spawner()?.spawner.create) return outcome;
+    const handle=this.deps.spawner();
+    if (!settings.enabled || settings.paused || !handle?.spawner.create) return outcome;
+    await this.#recover(handle);
     const idleBefore = this.now() - settings.spawner.idleMinutes * 60_000;
     const busy = Number((db.prepare("SELECT count(*) AS n FROM stage_runs WHERE state='dispatched' AND coalesce(last_activity_at,0)>=?").get(idleBefore) as Row)["n"]);
     let slots = settings.spawner.maxConcurrent - busy;
     if (slots <= 0) return outcome;
-    const due = db.prepare("SELECT id FROM stage_runs WHERE state='pending' AND available_at<=? ORDER BY available_at,created_at LIMIT ?").all(this.now(), slots) as Row[];
+    const due = db.prepare("SELECT id FROM stage_runs WHERE state='pending' AND NOT EXISTS (SELECT 1 FROM agent_sessions s JOIN stage_submissions p ON s.id=p.session_id WHERE s.stage_run_id=stage_runs.id AND s.state='requested') AND available_at<=? ORDER BY available_at,created_at LIMIT ?").all(this.now(), slots) as Row[];
     for (const row of due) {
       try { await this.spawn(String(row["id"]), "dispatch"); outcome.started.push(String(row["id"])); }
       catch { outcome.failed.push(String(row["id"])); }
@@ -251,6 +300,13 @@ export class StageEngine {
     const idle = db.prepare(`SELECT id FROM stage_runs WHERE state='dispatched' AND coalesce(last_activity_at,0)<? AND auto_resumes<? ORDER BY last_activity_at LIMIT ?`)
       .all(idleBefore, MAX_AUTO_RESUMES, slots) as Row[];
     for (const row of idle) {
+      const session=db.prepare("SELECT * FROM agent_sessions WHERE stage_run_id=? ORDER BY sequence DESC LIMIT 1").get(String(row.id));
+      if(handle.spawner.receipt && session?.provider===handle.provider){
+        if(session.instance!==handle.instance || !session.external_id)continue;
+        const receipt=await handle.spawner.receipt(String(session.id)).catch(()=>null);
+        if(receipt?.id!==session.external_id || !["awaiting_result","cancelled"].includes(receipt.status))continue;
+        if(this.get(String(row.id))?.state!=="dispatched" || this.#session(String(session.id))?.state!=="open")continue;
+      }
       db.prepare("UPDATE stage_runs SET auto_resumes=auto_resumes+1 WHERE id=?").run(String(row["id"]));
       try { await this.spawn(String(row["id"]), "auto-resume"); outcome.resumed.push(String(row["id"])); }
       catch { outcome.failed.push(String(row["id"])); }

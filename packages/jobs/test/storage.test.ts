@@ -27,7 +27,7 @@ function preRelease(file:string,version:number) {
 }
 test('a new database gets the whole schema; pre-release layouts are refused untouched', t => {
   const {root,store}=fixture(t);
-  assert.equal(store.db.prepare("PRAGMA user_version").get()!.user_version,9);
+  assert.equal(store.db.prepare("PRAGMA user_version").get()!.user_version,10);
   assert.equal(store.current().revision,1);
   assert.throws(()=>store.db.exec("UPDATE settings_revisions SET actor='changed'"),/immutable/);
   for(const version of [1,8]){
@@ -38,6 +38,14 @@ test('a new database gets the whole schema; pre-release layouts are refused unto
     assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE name='stage_runs'").get(),undefined);
     db.close();
   }
+});
+test("version 9 upgrades in place and keeps its settings", t=>{
+  const {root}=fixture(t),file=path.join(root,"upgrade.sqlite");
+  let store=new SettingsStore(file);
+  const before=store.current();
+  store.db.exec("DROP TABLE stage_submissions; PRAGMA user_version=9");
+  store.close();store=new SettingsStore(file);
+  try{assert.deepEqual(store.current(),before);assert.equal(store.db.prepare("SELECT count(*) AS n FROM stage_submissions").get()!.n,0);}finally{store.close();}
 });
 test('foreign keys, deduplication, immutable evidence, and complete preflight constraints', t => {
   const {store}=fixture(t); const db=store.db;
