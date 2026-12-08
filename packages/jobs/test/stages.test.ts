@@ -138,7 +138,7 @@ test("a stage handed off by paste is worked entirely over MCP, and finishing it 
   assert.match(String(byStage["assemble"]!.producedBy), /^agent pi\/.+\(session 1, pasted\)$/);
   assert.match(String(byStage["assemble"]!.result), /assembled from 1 bullet/);
   assert.equal(byStage["assemble"]!.artifacts[0]!.kind, "resume");
-  assert.match(byStage["assemble"]!.artifacts[0]!.path, /^artifacts\/[0-9a-f]{64}$/);
+  assert.match(byStage["assemble"]!.artifacts[0]!.path, /^resume_texts\/[0-9a-f]{64}$/);
   assert.equal(byStage["edit"]!.enteredBy, "previous stage");
   assert.equal(byStage["resume_review"]!.producedBy, "auto");
   assert.equal(byStage["resume_review"]!.outcome, "approved");

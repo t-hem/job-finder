@@ -57,9 +57,9 @@ async function act(label, fn) {
   try { const result = await fn(); if (label) toast(label); await render(); return result; }
   catch (error) { if (error.message !== 'Not connected') toast(error.message, true); }
 }
-/** Screenshots come from the database; every other stored file from the artifact store. */
-const fileRoute = (hash, kind) => kind === 'screenshot' ? `/api/screenshots/${hash}` : kind === 'receipt' ? `/api/receipts/${hash}` : `/api/artifacts/${hash}`;
-async function download(hash, name = hash, kind = 'artifact') {
+/** Every stored file comes from its own database table. */
+const fileRoute = (hash, kind) => ({ screenshot: `/api/screenshots/${hash}`, receipt: `/api/receipts/${hash}`, resume: `/api/resume-texts/${hash}` })[kind];
+async function download(hash, name, kind) {
   const response = await fetch(fileRoute(hash, kind), { headers: { Authorization: `Bearer ${token()}` } });
   if (!response.ok) return toast('Artifact unavailable.', true);
   const url = URL.createObjectURL(await response.blob());
@@ -215,7 +215,7 @@ async function applicationPage(id) {
     h('td', {}, row.outcome ? pill(row.outcome, outcomeKind(row.outcome)) : pill('in progress', 'warn')),
     h('td', {}, row.producedBy === 'lazy pass' ? pill('lazy pass', 'lazy') : row.producedBy ?? '—'),
     h('td', {}, row.result ?? '', row.resultData ? h('details', {}, h('summary', {}, 'data'), json(row.resultData)) : null),
-    h('td', {}, row.artifacts.map(a => h('div', {}, h('a', { href: '#', onclick: e => { e.preventDefault(); void download(a.hash, `${a.kind}-${short(a.hash)}${a.kind === 'screenshot' ? '.webp' : a.kind === 'receipt' ? '.txt' : ''}`, a.kind); } }, a.kind), ' ', h('code', { class: 'muted' }, a.path)))))));
+    h('td', {}, row.artifacts.map(a => h('div', {}, h('a', { href: '#', onclick: e => { e.preventDefault(); void download(a.hash, `${a.kind}-${short(a.hash)}${a.kind === 'screenshot' ? '.webp' : '.txt'}`, a.kind); } }, a.kind), ' ', h('code', { class: 'muted' }, a.path)))))));
 
   const agent = item.agent;
   const resumes = record.resumes.slice().reverse().map(resume => h('details', { class: 'card', open: resume.id === item.selectedResumeId || undefined },
@@ -224,7 +224,7 @@ async function applicationPage(id) {
     h('div', { class: 'row' },
       resume.id === item.selectedResumeId || !open ? null : h('button', { onclick: () => void act('Résumé selected', () => api(`/api/applications/${id}/resume`, { resumeVersionId: resume.id })) }, 'Use this résumé'),
       resume.stage_run_id ? h('a', { href: `#/stage/${resume.stage_run_id}` }, 'Stage') : null,
-      h('button', { onclick: () => void download(resume.text_artifact_hash, `resume-${short(resume.id)}.txt`) }, 'Download')),
+      h('button', { onclick: () => void download(resume.text_hash, `resume-${short(resume.id)}.txt`, 'resume') }, 'Download')),
     h('pre', {}, resume.text)));
 
   const answers = h('textarea', { rows: 6, spellcheck: false }, JSON.stringify(attempt?.manifest?.answers ?? {}, null, 2));

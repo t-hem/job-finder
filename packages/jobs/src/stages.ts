@@ -7,7 +7,7 @@ import type { Library } from "./library.js";
 import { renderText, type ResumeRenderer } from "./resume.js";
 import { validateAgentResult, type AgentResult } from "./agent-result.js";
 import { AUTO_REASON, type Reviews } from "./reviews.js";
-import { artifact, enterStage, finishStage, passStage } from "./history.js";
+import { resumeArtifact, enterStage, finishStage, passStage } from "./history.js";
 import { reviewPolicy, type Applications } from "./applications.js";
 import type { SettingsStore } from "./store.js";
 import type { ReviewPolicy, Settings } from "./settings.js";
@@ -294,7 +294,7 @@ export class StageEngine {
     finishStage(db, { applicationId: input.applicationId, stageRunId, outcome: "done",
       producedBy: `agent ${String(run["harness"])}/${String(run["model"])}${session ? ` (session ${String(session["sequence"])}${session["provider"] === "manual" ? ", pasted" : ""})` : ""}`,
       result: stage === "assemble" ? `Résumé assembled from ${result.selectedBullets.length} bullet(s)` : `${edits.length} prose edit(s)`,
-      resultData: { resumeVersionId: persisted.resumeVersionId, edits }, artifacts: [artifact("resume", persisted.textArtifactHash)], at: this.now() });
+      resultData: { resumeVersionId: persisted.resumeVersionId, edits }, artifacts: [resumeArtifact(persisted.textHash)], at: this.now() });
     event(db, "stage.done", "application", input.applicationId, { stageRunId, stage, resumeVersionId: persisted.resumeVersionId }, this.now());
     const definition = STAGES[stage];
     if (definition.review) this.#review(current, definition.review, persisted, edits);
@@ -302,20 +302,20 @@ export class StageEngine {
     return { resumeVersionId: persisted.resumeVersionId, closed };
   }
 
-  #review(run: Row, kind: "resume", persisted: { resumeVersionId: string; textArtifactHash: string; text: string }, edits: unknown[]): void {
+  #review(run: Row, kind: "resume", persisted: { resumeVersionId: string; textHash: string; text: string }, edits: unknown[]): void {
     const applicationId = String(run["application_id"]);
     const { revision } = this.settings();
     const context = { text: persisted.text, edits };
     if (this.policy(applicationId, kind) === "auto") {
-      this.deps.reviews.approveAutomatically({ applicationId, subjectType: kind, subjectId: persisted.resumeVersionId, subjectVersion: persisted.textArtifactHash, context, settingsRevision: revision });
+      this.deps.reviews.approveAutomatically({ applicationId, subjectType: kind, subjectId: persisted.resumeVersionId, subjectVersion: persisted.textHash, context, settingsRevision: revision });
       passStage(this.deps.db, { applicationId, stage: "resume_review", by: String(run["stage"]), at: this.now() },
-        { producedBy: "auto", outcome: "approved", result: AUTO_REASON, artifacts: [artifact("resume", persisted.textArtifactHash)] });
+        { producedBy: "auto", outcome: "approved", result: AUTO_REASON, artifacts: [resumeArtifact(persisted.textHash)] });
       this.useResume(applicationId, persisted.resumeVersionId, "auto");
       return;
     }
     enterStage(this.deps.db, { applicationId, stage: "resume_review", by: String(run["stage"]), detail: "Waiting for your review", at: this.now() });
-    this.deps.reviews.open({ applicationId, stageRunId: String(run["id"]), artifactHash: persisted.textArtifactHash, subjectType: kind,
-      subjectId: persisted.resumeVersionId, subjectVersion: persisted.textArtifactHash, title: "Review résumé",
+    this.deps.reviews.open({ applicationId, stageRunId: String(run["id"]), subjectType: kind,
+      subjectId: persisted.resumeVersionId, subjectVersion: persisted.textHash, title: "Review résumé",
       detail: `The edit stage proposed ${edits.length} change(s). Approving uses this résumé for the application.`, context, settingsRevision: revision });
   }
 

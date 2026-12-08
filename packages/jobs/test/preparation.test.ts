@@ -4,13 +4,13 @@ import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { SettingsStore } from "../src/store.js";
-import { ArtifactStore } from "../src/artifacts.js";
 import { Library } from "../src/library.js";
 import { Postings } from "../src/postings.js";
 import { PreparationService } from "../src/preparation.js";
 import { resumeUpload } from "../src/evidence.js";
 import { createApplicationAdapter, applicationAdapterIds, FixtureApplicationAdapter, registerApplicationAdapter, type FormField } from "../src/adapters/application.js";
 import type { HttpClient } from "../src/net.js";
+import { ResumeTexts, hashKey } from "../src/texts.js";
 
 const offline: HttpClient = { async get() { throw new Error("fixture adapter must not use the network"); } };
 const NOW = 1_800_000_000_000;
@@ -24,8 +24,7 @@ function fixture(t: TestContext, options: { maxCaptureAgeMs?: number; withSnapsh
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jobs-prep-"));
   const store = new SettingsStore(path.join(dir, "jobs.sqlite"));
   t.after(() => { store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
-  const artifacts = new ArtifactStore(store.db, dir);
-  const postings = new Postings(store.db, artifacts, () => NOW);
+  const postings = new Postings(store.db, () => NOW);
   const library = new Library(store.db, () => NOW);
   const { jobId } = postings.ingest({ adapterId: "fixture", company: "Acme", title: "Engineer", originalUrl: "https://acme.example/1", descriptionText: "Body", provenance: "browser" });
   let snapshotId: string | null = null;
@@ -35,24 +34,23 @@ function fixture(t: TestContext, options: { maxCaptureAgeMs?: number; withSnapsh
   const template = library.addTemplate({ templateId: "base", data: { name: "Base", sections: [{ id: "summary", title: "Summary", type: "facts", factKeys: ["summary"], optional: true }] } });
   const application = store.db.prepare("SELECT id FROM applications WHERE job_id=?").get(jobId) as { id: string };
   if (options.withResume !== false && snapshotId) {
-    const hash = artifacts.put(Buffer.from("resume text", "utf8"), "text/plain", "resume-text").hash;
+    const hash = new ResumeTexts(store.db).put("resume text");
     const resumeId = "resume-1";
-    store.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,stage_run_id,phase,source_json,selected_bullets_json,edits_json,text_artifact_hash,pdf_artifact_hash,created_at)
-      VALUES(?,?,?,?,NULL,NULL,'render','{}','[]','{}',?,NULL,?)`).run(resumeId, snapshotId, profile.id, template.id, hash, new Date(NOW).toISOString());
+    store.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,stage_run_id,phase,source_json,selected_bullets_json,edits_json,text_hash,created_at)
+      VALUES(?,?,?,?,NULL,NULL,'render','{}','[]','{}',?,?)`).run(resumeId, snapshotId, profile.id, template.id, hashKey(hash), new Date(NOW).toISOString());
     store.db.prepare("UPDATE applications SET selected_resume_id=? WHERE id=?").run(resumeId, application.id);
   }
-  const preparation = new PreparationService({ store, db: store.db, artifacts, http: offline, now: () => NOW, maxCaptureAgeMs: options.maxCaptureAgeMs, createSession: options.createSession });
-  return { store, artifacts, preparation, jobId, applicationId: application.id, snapshotId };
+  const preparation = new PreparationService({ store, db: store.db, dir, http: offline, now: () => NOW, maxCaptureAgeMs: options.maxCaptureAgeMs, createSession: options.createSession });
+  return { store, dir, preparation, jobId, applicationId: application.id, snapshotId };
 }
 const run = (id: string, options: Record<string, unknown> = {}, answers: Record<string, string> = {}) =>
   ({ applicationId: id, adapterId: "fixture", adapterOptions: { fields: uniFields, ...options }, formUrl: "https://forms.example/apply", answers, settingsRevision: 1, allowPrivate: false });
 
 test("staging a new resume cannot replace bytes held by an in-flight browser", t => {
   const f = fixture(t);
-  const first = f.artifacts.put(Buffer.from("first resume"), "text/plain", "resume");
-  const second = f.artifacts.put(Buffer.from("second resume"), "text/plain", "resume");
-  const a = resumeUpload(f.artifacts, f.applicationId, first.hash);
-  const b = resumeUpload(f.artifacts, f.applicationId, second.hash);
+  const texts = new ResumeTexts(f.store.db);
+  const a = resumeUpload(f.store.db, f.dir, f.applicationId, texts.put("first resume"));
+  const b = resumeUpload(f.store.db, f.dir, f.applicationId, texts.put("second resume"));
   assert.notEqual(a.localPath, b.localPath);
   assert.equal(fs.readFileSync(a.localPath, "utf8"), "first resume");
   assert.equal(fs.readFileSync(b.localPath, "utf8"), "second resume");
@@ -73,7 +71,7 @@ test("a clean preparation records a draft manifest and reuses it on repeat", asy
   const manifest = first.manifest as Record<string, unknown>;
   assert.equal(manifest["snapshotId"], snapshotId);
   assert.match(String(manifest["manifestHash"]), /^[a-f0-9]{64}$/);
-  assert.equal(manifest["uploads"][0].artifactHash, store.db.prepare("SELECT text_artifact_hash FROM resume_versions WHERE id='resume-1'").get()!.text_artifact_hash);
+  assert.equal(manifest["uploads"][0].artifactHash, store.db.prepare("SELECT lower(hex(text_hash)) AS h FROM resume_versions WHERE id='resume-1'").get()!.h);
   assert.equal(store.db.prepare("SELECT state FROM applications WHERE id=?").get(applicationId)!.state, "review_required");
   assert.equal(store.db.prepare("SELECT count(*) AS n FROM application_attempts").get()!.n, 1);
   assert.equal(store.db.prepare("SELECT count(*) AS n FROM source_policies").get()!.n, 1);

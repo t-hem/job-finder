@@ -4,7 +4,6 @@ import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { SettingsStore } from "../src/store.js";
-import { ArtifactStore } from "../src/artifacts.js";
 import { Postings } from "../src/postings.js";
 import { Sources } from "../src/sources.js";
 import { Screening } from "../src/screening.js";
@@ -77,8 +76,7 @@ function fixture(t: TestContext) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jobs-filtering-"));
   const store = new SettingsStore(path.join(dir, "jobs.sqlite"));
   t.after(() => { store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
-  const artifacts = new ArtifactStore(store.db, dir);
-  const postings = new Postings(store.db, artifacts, () => 1_800_000_000_000);
+  const postings = new Postings(store.db, () => 1_800_000_000_000);
   const sources = new Sources(store.db, () => 1_800_000_000_000);
   sources.upsert({ id: "acme", adapterId: "fixture", sourceKey: "acme", enabled: true,
     config: { companyName: "Acme", boardId: "acme", filters: { keywords: ["kubernetes"], locations: ["Remote"] } } });

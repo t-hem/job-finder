@@ -5,9 +5,8 @@ import { transaction } from "./database.js";
 import type { ReviewPolicy, Settings } from "./settings.js";
 import { event } from "./events.js";
 import { AppError } from "./errors.js";
-import { type ArtifactStore } from "./artifacts.js";
 import { enterStage, finishStage, receiptArtifact } from "./history.js";
-import { Receipts, receiptKey } from "./receipts.js";
+import { Receipts, hashKey } from "./texts.js";
 import { hexKeys } from "./screenshots.js";
 import { LAZY_REASON } from "./reviews.js";
 
@@ -35,7 +34,7 @@ export function assertApplicationEditable(db: DatabaseSync, id: string): Record<
  */
 export class Applications {
   private readonly now: () => number;
-  constructor(private readonly deps: { db: DatabaseSync; artifacts: ArtifactStore; now?: () => number }) { this.now = deps.now ?? Date.now; }
+  constructor(private readonly deps: { db: DatabaseSync; now?: () => number }) { this.now = deps.now ?? Date.now; }
 
   #attempt(attemptId: string): Record<string, unknown> {
     const attempt = this.deps.db.prepare("SELECT * FROM application_attempts WHERE id=?").get(attemptId) as Record<string, unknown> | undefined;
@@ -143,7 +142,7 @@ export class Applications {
       db.prepare("UPDATE application_attempts SET state='cancelled' WHERE application_id=? AND state IN('draft','approved')").run(applicationId);
       db.prepare(`INSERT INTO application_attempts(id,application_id,idempotency_key,adapter_id,state,snapshot_id,resume_id,settings_revision,policy_id,manifest_json,preflight_at,send_started_at,finished_at,outcome_json,receipt_hash,created_at)
         VALUES(?,?,?,'manual','submitted',?,?,?,?,?,?,?,?,?,?,?)`).run(attemptId, applicationId, idempotencyKey, String(snapshot["id"]), resumeId, input.settingsRevision, policyId,
-        JSON.stringify(manifest), time, time, time, JSON.stringify({ outcome: "submitted", method: "manual", detail: input.detail }), receipt ? receiptKey(receipt.hash) : null, time);
+        JSON.stringify(manifest), time, time, time, JSON.stringify({ outcome: "submitted", method: "manual", detail: input.detail }), receipt ? hashKey(receipt.hash) : null, time);
       db.prepare("UPDATE applications SET state='submitted', block_reason=NULL, updated_at=? WHERE id=?").run(time, applicationId);
       finishStage(db, { applicationId, producedBy: "you", outcome: "done", result: `Applied by hand: ${input.detail}`, artifacts: receipt ? [receiptArtifact(receipt.hash)] : [], at: this.now() });
       enterStage(db, { applicationId, stage: "submitted", by: "you", detail: input.detail, at: this.now() });
@@ -163,7 +162,8 @@ export class Applications {
       (SELECT a.source_id FROM job_aliases a WHERE a.job_id=j.id ORDER BY a.rowid LIMIT 1) AS source_id
       FROM jobs j WHERE j.id=?`).get(String(application["job_id"]));
     const snapshot = db.prepare("SELECT id,purpose,completeness,content_hash,lower(hex(screenshot_hash)) AS screenshot_hash,description_text,fetched_url,final_url,captured_at,failure_detail FROM job_snapshots WHERE job_id=? ORDER BY captured_at DESC, rowid DESC LIMIT 1").get(String(application["job_id"]));
-    const resume = application["selected_resume_id"] === null ? null : db.prepare("SELECT * FROM resume_versions WHERE id=?").get(String(application["selected_resume_id"]));
+    const resumeRow = application["selected_resume_id"] === null ? undefined : db.prepare("SELECT * FROM resume_versions WHERE id=?").get(String(application["selected_resume_id"])) as Record<string, unknown> | undefined;
+    const resume = resumeRow ? hexKeys(resumeRow) : null;
     const stageRun = resume ? db.prepare("SELECT id,stage,state,harness,model,created_at,finished_at FROM stage_runs WHERE id=?").get(String((resume as Record<string, unknown>)["stage_run_id"] ?? "")) ?? null : null;
     const attemptRow = db.prepare("SELECT * FROM application_attempts WHERE application_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1").get(applicationId) as Record<string, unknown> | undefined;
     const attempt = attemptRow ? { ...hexKeys(attemptRow), manifest: JSON.parse(String(attemptRow["manifest_json"])) as Record<string, unknown> } : null;
@@ -179,7 +179,7 @@ export class Applications {
         current: String(decision["subject_id"]) === String(attemptRow?.["id"]) && attemptRow?.["state"] === "approved" }
       : null;
     // Every resume built for this job's captures, so the operator can choose one.
-    const availableResumes = db.prepare(`SELECT r.id,r.phase,r.created_at,r.parent_resume_id,r.stage_run_id,r.text_artifact_hash,r.pdf_artifact_hash
+    const availableResumes = db.prepare(`SELECT r.id,r.phase,r.created_at,r.parent_resume_id,r.stage_run_id,lower(hex(r.text_hash)) AS text_hash
       FROM resume_versions r JOIN job_snapshots s ON s.id=r.job_snapshot_id WHERE s.job_id=? ORDER BY r.created_at DESC, r.rowid DESC LIMIT 50`).all(String(application["job_id"]));
     return {
       application, job: job ?? null, snapshot: snapshot ?? null, resume: resume ?? null, availableResumes, stageRun, attempt, approval,

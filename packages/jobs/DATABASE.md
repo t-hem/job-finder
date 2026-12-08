@@ -102,74 +102,37 @@ Never modify a shipped migration to reinterpret existing rows.
   SQL inserts enforce the entire application state machine.
 - All evidence/history tables reject updates/deletes. Mutable projection/state columns
   have narrowly pinned immutable inputs. Run session identity can be assigned once;
-  replacement execution requires a new attempt/run. No retention deletion or automatic
-  artifact garbage collector is implemented. Backups retain historical rows.
+  replacement execution requires a new attempt/run. No retention deletion is implemented. Backups retain historical rows.
 - No credentials in these columns. Redact tokens, cookies, headers and passwords at
   ingestion/tool boundaries before persisting otherwise detailed context. Audit is
   local single-user history, not a tamper-proof record against the machine owner.
 
-## Artifact publication and crash boundaries
+## Stored files live in the database
 
-`src/artifacts.ts` stores exact bytes under `JOBS_DIR/artifacts/<sha256>` and unfinished
-writes under `JOBS_DIR/staging/<uuid>`. The manifest stores MIME type, size, relative
-path, creation time and original purpose. Identical bytes share a manifest row: first
-metadata wins, while referencing domain rows explain each subsequent use.
+Nothing is written as a loose file. Screenshots (WebP), résumé texts and send receipts each
+have a table of their own (`screenshots`, `resume_texts`, `receipts`), keyed by the 32-byte
+SHA-256 of their content, with no other columns besides the content and `created_at`. The
+large columns therefore never sit in a table that is scanned for other reasons. Rows are
+immutable; storing the same content twice is a no-op; a read checks the content against
+its key. Because the row and every reference to it are written in one SQLite transaction,
+there is no window where a reference exists without its content.
 
-Publication writes a new private staging file, flushes it, hard-links it atomically to
-the digest filename without replacing existing bytes, verifies the target and flushes
-the artifact directory, then inserts the DB row. Only afterward may a workflow commit
-a foreign-key reference. If the caller owns a DB transaction, the manifest insert is
-part of it. Failure before commit can leave staging or unreferenced final files; it
-cannot commit a reference before the bytes have been published. Inspection lists those
-files; it never deletes them or assumes they are safe to collect while a writer runs.
+The only files under the data directory besides the database are `service.json`, the
+supervised browser's profile, and `uploads/`, where a verified copy of a résumé text is
+written under the application's own name because a browser can only upload a file.
 
-Reads verify registered path, regular file type, size and hash. Missing/corrupt bytes
-raise a blocking error; callers must not present that evidence as finalized. SQL
-integrity checks cannot detect missing files, so backup/restore checks both. These are
-Linux local-filesystem durability rules, not a guarantee against disk failure or a
-privileged external process modifying files.
-
-## Queue ownership, recovery and submission uncertainty
-
-`src/queue.ts` holds these primitives and `src/worker.ts` drives them. The worker's order on
-each start is: acquire the scheduler lease (a new generation), recover — block every task a
-previous owner was running, fencing its lease — then reconcile those tasks' recorded spawner
-children, and only then dispatch eligible queued work. Nothing a dead worker was running is
-dispatched again before its child has been checked.
-
-1. Acquire the `main` scheduler lease transactionally. Each replacement increments its
-   generation. Even the same owner must explicitly renew rather than reacquire a live
-   lease. Owner IDs identify process instances, not a reusable host name.
-2. Claim checks current master enable/pause settings inside the same transaction,
-   increments attempt and fence, and records owner/generation/expiry. All heartbeat,
-   result and failure writes require both a live scheduler and the exact task fence.
-3. Expired or replaced running work becomes `blocked` for preparation or `unknown` for
-   submission. Expiration does not prove the child stopped. Stale outputs cannot finish
-   the task. Retry is explicit, bounded by `max_attempts` (including the first attempt),
-   preparation-only, and refuses any child not confirmed exited/cancelled.
-4. Cancellation invalidates the fence but retains run history. It is an intent, not
-   proof of child termination; the future spawner worker must reconcile cleanup.
-5. `markSubmitting` records the send intent before external effects. An interrupted
-   send becomes unknown, never an automatic resend. It is a necessary storage boundary,
-   not approval: evidence, human review, adapter/site capability and caps still need
-   checks in the submission workflow. This stage exposes no submission endpoint.
-
-Queue state changes and their audit events commit together. Enqueuing the same ID with
-changed immutable inputs is a conflict. The current live settings may stop work even
-though the task retains the earlier settings revision that defined its original intent.
 Lease clocks use this machine's wall clock; a clock change can delay expiry or trigger
 conservative reconciliation. Fences remain necessary even on one machine.
 
 ## Backup, restore and inspection
 
-`src/backup.ts` uses SQLite's online backup API for a consistent snapshot, then copies
-only that snapshot's immutable artifact set. A manifest records schema version, exact
-DB SHA-256 and every referenced artifact hash/size. Files/directories are flushed before
-publication into a new archive directory. Concurrent future artifacts are excluded;
-none of the snapshot's artifacts may be deleted during the operation.
+`src/backup.ts` uses SQLite's online backup API for a consistent snapshot. Everything lives
+in the database, so the archive is that file plus a manifest recording the schema version
+and the file's exact SHA-256. Both are flushed before publication into a new archive
+directory.
 
-Restore requires a **new directory**, verifies DB integrity/FKs and the exact manifest
-and file bytes, then appends disabled/paused settings with actor `restore`. It fences
+Restore requires a **new directory**, verifies DB integrity/FKs and the database against
+its manifest hash, then appends disabled/paused settings with actor `restore`. It fences
 pending work and marks preparation blocked/submission unknown, clears the scheduler
 lock, and appends an audit event. Completed history and run identities remain available
 for reconciliation. It does not kill, recreate or assume the death of real child agents.
@@ -184,8 +147,8 @@ create a database, or migrate it. SQLite may manage its ordinary WAL read sideca
 ## Verified storage behavior
 
 `test/storage.test.ts` covers fresh and shipped-v1 migrations, transactional migration
-failure, FK/dedup/immutable/preflight constraints, exact-byte artifacts, corrupt/missing
-files, real SIGKILL before publication/after publication and before/after DB commit,
+failure, FK/dedup/immutable/preflight constraints, stored texts checked against their
+hashes,
 three independent competing scheduler processes, pause checks, stale fencing, bounded
 retry, unresolved children, cancellation, interrupted sends, audit rollback and backup/
 restore. `test/scaffold.test.ts` covers unchanged refusal of future schema versions.
@@ -193,7 +156,7 @@ The subprocess fixture uses disposable data and starts no model or external serv
 
 <!-- generated-schema -->
 
-## Schema 8: generated column and constraint reference
+## Schema 9: generated column and constraint reference
 
 Generated by `node packages/jobs/scripts/document-schema.mjs` after building jobs.
 The source is `src/schema.ts`; pre-release layouts are refused, not migrated.
@@ -309,32 +272,6 @@ CREATE TABLE applications (
 
 </details>
 
-### artifacts
-
-Immutable content-addressed file manifest. The digest is also the filename; metadata is committed only after file publication and directory flush.
-
-| Column | Type | Nullable | Default | Key/reference |
-|---|---|---|---|---|
-| `hash` | TEXT | no | — | primary key |
-| `mime_type` | TEXT | no | — | — |
-| `size_bytes` | INTEGER | no | — | — |
-| `relative_path` | TEXT | no | — | — |
-| `created_at` | TEXT | no | — | — |
-| `purpose` | TEXT | no | — | — |
-
-<details><summary>Exact SQL, including checks and unique constraints</summary>
-
-```sql
-CREATE TABLE artifacts (
- hash TEXT PRIMARY KEY NOT NULL CHECK(length(hash)=64 AND hash NOT GLOB '*[^0-9a-f]*'),
- mime_type TEXT NOT NULL, size_bytes INTEGER NOT NULL CHECK(size_bytes>=0),
- relative_path TEXT NOT NULL UNIQUE CHECK(relative_path='artifacts/'||hash),
- created_at TEXT NOT NULL, purpose TEXT NOT NULL
-);
-```
-
-</details>
-
 ### attention_items
 
 Durable review inbox: something waiting on you, tied to its application and the stage that raised it. Immutable subject/version/context bind the decision to exact saved inputs. Mutable state/version records resolution or supersession; deleting history is forbidden.
@@ -344,7 +281,6 @@ Durable review inbox: something waiting on you, tied to its application and the 
 | `id` | TEXT | no | — | primary key |
 | `application_id` | TEXT | yes | — | applications.id |
 | `stage_run_id` | TEXT | yes | — | stage_runs.id |
-| `artifact_hash` | TEXT | yes | — | artifacts.hash |
 | `subject_type` | TEXT | no | — | — |
 | `subject_id` | TEXT | no | — | — |
 | `subject_version` | TEXT | no | — | — |
@@ -363,7 +299,6 @@ Durable review inbox: something waiting on you, tied to its application and the 
 ```sql
 CREATE TABLE attention_items (
  id TEXT PRIMARY KEY NOT NULL, application_id TEXT REFERENCES applications(id), stage_run_id TEXT REFERENCES stage_runs(id),
- artifact_hash TEXT REFERENCES artifacts(hash),
  subject_type TEXT NOT NULL, subject_id TEXT NOT NULL, subject_version TEXT NOT NULL,
  title TEXT NOT NULL, detail TEXT NOT NULL, context_json TEXT NOT NULL CHECK(json_valid(context_json)),
  settings_revision INTEGER NOT NULL REFERENCES settings_revisions(revision),
@@ -569,6 +504,28 @@ CREATE TABLE receipts (
 
 </details>
 
+### resume_texts
+
+The exact text of every résumé built for an application, the text a site receives. hash is the 32-byte SHA-256 of the UTF-8 text (the key), text is the résumé, created_at when first stored. resume_versions.text_hash points here. Rows are immutable; elsewhere a résumé text is named by its hash as 64 hex characters.
+
+| Column | Type | Nullable | Default | Key/reference |
+|---|---|---|---|---|
+| `hash` | BLOB | no | — | primary key |
+| `text` | TEXT | no | — | — |
+| `created_at` | TEXT | no | — | — |
+
+<details><summary>Exact SQL, including checks and unique constraints</summary>
+
+```sql
+CREATE TABLE resume_texts (
+ hash BLOB PRIMARY KEY NOT NULL CHECK(typeof(hash)='blob' AND length(hash)=32),
+ text TEXT NOT NULL CHECK(typeof(text)='text' AND length(text)>0),
+ created_at TEXT NOT NULL
+) WITHOUT ROWID;
+```
+
+</details>
+
 ### resume_versions
 
 Immutable build/edit/render outputs. Parent links preserve both model passes. Exact text is required; a later PDF render creates a new version instead of mutating earlier output. selected_bullets_json retains IDs, revisions and ordering; edits_json records prose changes.
@@ -585,8 +542,7 @@ Immutable build/edit/render outputs. Parent links preserve both model passes. Ex
 | `source_json` | TEXT | no | — | — |
 | `selected_bullets_json` | TEXT | no | — | — |
 | `edits_json` | TEXT | no | — | — |
-| `text_artifact_hash` | TEXT | no | — | artifacts.hash |
-| `pdf_artifact_hash` | TEXT | yes | — | artifacts.hash |
+| `text_hash` | BLOB | no | — | resume_texts.hash |
 | `created_at` | TEXT | no | — | — |
 
 <details><summary>Exact SQL, including checks and unique constraints</summary>
@@ -600,7 +556,7 @@ CREATE TABLE resume_versions (
  source_json TEXT NOT NULL CHECK(json_valid(source_json)),
  selected_bullets_json TEXT NOT NULL CHECK(json_valid(selected_bullets_json)),
  edits_json TEXT NOT NULL CHECK(json_valid(edits_json)),
- text_artifact_hash TEXT NOT NULL REFERENCES artifacts(hash), pdf_artifact_hash TEXT REFERENCES artifacts(hash), created_at TEXT NOT NULL
+ text_hash BLOB NOT NULL REFERENCES resume_texts(hash), created_at TEXT NOT NULL
 );
 ```
 
@@ -1003,12 +959,10 @@ CREATE TABLE tool_events (
 ### Database-enforced immutable inputs
 
 ```sql
-CREATE TRIGGER artifacts_immutable_delete BEFORE DELETE ON artifacts BEGIN SELECT RAISE(ABORT,'immutable record'); END;
-CREATE TRIGGER artifacts_immutable_update BEFORE UPDATE ON artifacts BEGIN SELECT RAISE(ABORT,'immutable record'); END;
 CREATE TRIGGER attempt_input_immutable BEFORE UPDATE OF id,application_id,idempotency_key,adapter_id,snapshot_id,resume_id,settings_revision,policy_id,manifest_json,preflight_at,created_at ON application_attempts
  BEGIN SELECT RAISE(ABORT,'immutable attempt input'); END;
 CREATE TRIGGER attempt_no_delete BEFORE DELETE ON application_attempts BEGIN SELECT RAISE(ABORT,'retain application history'); END;
-CREATE TRIGGER attention_input_immutable BEFORE UPDATE OF id,application_id,stage_run_id,artifact_hash,subject_type,subject_id,subject_version,title,detail,context_json,settings_revision,created_at ON attention_items
+CREATE TRIGGER attention_input_immutable BEFORE UPDATE OF id,application_id,stage_run_id,subject_type,subject_id,subject_version,title,detail,context_json,settings_revision,created_at ON attention_items
  BEGIN SELECT RAISE(ABORT,'immutable review input'); END;
 CREATE TRIGGER attention_no_delete BEFORE DELETE ON attention_items BEGIN SELECT RAISE(ABORT,'retain review history'); END;
 CREATE TRIGGER bullet_revisions_immutable_delete BEFORE DELETE ON bullet_revisions BEGIN SELECT RAISE(ABORT,'immutable record'); END;
@@ -1021,6 +975,8 @@ CREATE TRIGGER profile_revisions_immutable_delete BEFORE DELETE ON profile_revis
 CREATE TRIGGER profile_revisions_immutable_update BEFORE UPDATE ON profile_revisions BEGIN SELECT RAISE(ABORT,'immutable record'); END;
 CREATE TRIGGER receipts_immutable_delete BEFORE DELETE ON receipts BEGIN SELECT RAISE(ABORT,'immutable record'); END;
 CREATE TRIGGER receipts_immutable_update BEFORE UPDATE ON receipts BEGIN SELECT RAISE(ABORT,'immutable record'); END;
+CREATE TRIGGER resume_texts_immutable_delete BEFORE DELETE ON resume_texts BEGIN SELECT RAISE(ABORT,'immutable record'); END;
+CREATE TRIGGER resume_texts_immutable_update BEFORE UPDATE ON resume_texts BEGIN SELECT RAISE(ABORT,'immutable record'); END;
 CREATE TRIGGER resume_versions_immutable_delete BEFORE DELETE ON resume_versions BEGIN SELECT RAISE(ABORT,'immutable record'); END;
 CREATE TRIGGER resume_versions_immutable_update BEFORE UPDATE ON resume_versions BEGIN SELECT RAISE(ABORT,'immutable record'); END;
 CREATE TRIGGER review_decisions_immutable_delete BEFORE DELETE ON review_decisions BEGIN SELECT RAISE(ABORT,'immutable record'); END;

@@ -3,7 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { transaction } from "./database.js";
 import { event } from "./events.js";
 import { AppError } from "./errors.js";
-import { ArtifactStore } from "./artifacts.js";
+import { hashKey, ResumeTexts } from "./texts.js";
 import { containsTerm } from "./terms.js";
 import { Library, type BulletRevision, type ProfileRevision, type TemplateRevision } from "./library.js";
 
@@ -18,7 +18,7 @@ export type StructuredResume = {
   /** Required facts or bullet slots the profile could not fill. Visible, never invented. */
   missing: string[];
 };
-export type RenderedResume = { resumeVersionId: string; textArtifactHash: string; text: string; structured: StructuredResume; selectedBullets: SelectedBullet[]; created: boolean };
+export type RenderedResume = { resumeVersionId: string; textHash: string; text: string; structured: StructuredResume; selectedBullets: SelectedBullet[]; created: boolean };
 
 const jobTextOf = (job: { title: string; descriptionText: string }): string => `${job.title}\n${job.descriptionText}`.toLowerCase();
 
@@ -103,7 +103,8 @@ export function renderText(structured: StructuredResume): string {
 
 /** Renders validated library data into structured source plus a text artifact. PDF is deferred. */
 export class ResumeRenderer {
-  constructor(readonly db: DatabaseSync, readonly artifacts: ArtifactStore, readonly library: Library, readonly now: () => number = Date.now) {}
+  readonly texts: ResumeTexts;
+  constructor(readonly db: DatabaseSync, readonly library: Library, readonly now: () => number = Date.now) { this.texts = new ResumeTexts(db, now); }
 
   /** Builds structured content for explicit bullet revisions (used by the assembly tools). */
   buildFor(input: { jobSnapshotId: string; profileRevisionId: string; templateRevisionId: string;
@@ -144,31 +145,31 @@ export class ResumeRenderer {
     const phase = input.phase ?? "render";
     return transaction(this.db, () => {
       const sourceJson = JSON.stringify(structured), selectedJson = JSON.stringify(selectedBullets);
-      const existing = this.db.prepare(`SELECT id,text_artifact_hash FROM resume_versions
+      const existing = this.db.prepare(`SELECT id,lower(hex(text_hash)) AS text_hash FROM resume_versions
         WHERE job_snapshot_id=? AND profile_revision_id=? AND template_revision_id=? AND phase=? AND source_json=? AND selected_bullets_json=?`)
         .get(input.jobSnapshotId, input.profileId, input.templateId, phase, sourceJson, selectedJson) as Record<string, unknown> | undefined;
       if (existing) {
-        const hash = String(existing["text_artifact_hash"]);
-        return { resumeVersionId: String(existing["id"]), textArtifactHash: hash, text: Buffer.from(this.artifacts.read(hash)).toString("utf8"), structured, selectedBullets, created: false };
+        const hash = String(existing["text_hash"]);
+        return { resumeVersionId: String(existing["id"]), textHash: hash, text: this.texts.read(hash), structured, selectedBullets, created: false };
       }
-      const textArtifactHash = this.artifacts.put(Buffer.from(text, "utf8"), "text/plain; charset=utf-8", "resume-text").hash;
+      const textHash = this.texts.put(text);
       const id = randomUUID();
       this.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,stage_run_id,
-        phase,source_json,selected_bullets_json,edits_json,text_artifact_hash,pdf_artifact_hash,created_at)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL,?)`).run(id, input.jobSnapshotId, input.profileId, input.templateId,
+        phase,source_json,selected_bullets_json,edits_json,text_hash,created_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, input.jobSnapshotId, input.profileId, input.templateId,
         input.parentResumeId ?? null, input.stageRunId ?? null, phase, sourceJson, selectedJson,
-        JSON.stringify(input.edits ?? {}), textArtifactHash, new Date(this.now()).toISOString());
+        JSON.stringify(input.edits ?? {}), hashKey(textHash), new Date(this.now()).toISOString());
       event(this.db, "resume.rendered", "resume", id, { jobSnapshotId: input.jobSnapshotId, profileRevisionId: input.profileId, templateRevisionId: input.templateId, phase, missing: structured.missing }, this.now());
-      return { resumeVersionId: id, textArtifactHash, text, structured, selectedBullets, created: true };
+      return { resumeVersionId: id, textHash, text, structured, selectedBullets, created: true };
     });
   }
 
   get(id: string): RenderedResume | null {
     const row = this.db.prepare("SELECT * FROM resume_versions WHERE id=?").get(id) as Record<string, unknown> | undefined;
     if (!row) return null;
-    const hash = String(row["text_artifact_hash"]);
+    const hash = Buffer.from(row["text_hash"] as Uint8Array).toString("hex");
     return {
-      resumeVersionId: id, textArtifactHash: hash, text: Buffer.from(this.artifacts.read(hash)).toString("utf8"),
+      resumeVersionId: id, textHash: hash, text: this.texts.read(hash),
       structured: JSON.parse(String(row["source_json"])) as StructuredResume,
       selectedBullets: JSON.parse(String(row["selected_bullets_json"])) as SelectedBullet[],
       created: false,

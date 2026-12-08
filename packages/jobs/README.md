@@ -59,7 +59,7 @@ are conveniences only. `npm ci`, `npm run build` and `npm test` remain core-only
 There are no imports from host/web source into jobs, or from jobs into host/web.
 
 The standalone client has dashboard lists, a durable review inbox, saved task/agent/
-job/application details, decision history, authenticated artifact downloads and data
+job/application details, decision history, authenticated downloads and data
 diagnostics. All current workflow settings can be edited/imported/exported in the
 structured JSON editor. Worker/search/submission controls are visibly unavailable.
 Machine bootstrap secrets remain private local files, not round-tripped through UI.
@@ -107,7 +107,8 @@ stages are `GET /api/stages/:id`, plus `POST …/resume`, `…/handoff`, `…/re
 `reason`. Decisions require an open item and unchanged settings. Workflow code alone creates
 review items. Approving a résumé puts it to use for its application. Saved decisions and reviewed inputs survive restart.
 
-`GET /api/artifacts/:hash` verifies the stored bytes and forces an inert download.
+`GET /api/screenshots/:hash`, `GET /api/resume-texts/:hash` and `GET /api/receipts/:hash` read a stored
+screenshot, résumé text or receipt from its database table, check it against its hash and force an inert download.
 `GET /api/diagnostics` caches full integrity inspection for 60 seconds and returns
 `checkedAt` (UTC ISO) and `cacheTtlMs`. Cache misses still scan synchronously; this is
 a repeated-request mitigation, not a background scanner for large stores.
@@ -143,7 +144,7 @@ Imports never create an application attempt and never submit anything:
 - `POST /api/import/manual` records operator-pasted text as a `partial` snapshot with
   no screenshot and an explicit `manual` provenance note.
 - `POST /api/import/url` renders the posting in the configured browser, stores the
-  exact text plus a full-page PNG artifact, and records `complete` only when the text
+  exact text plus a full-page WebP screenshot (stored in the database), and records `complete` only when the text
   is substantive and no `data-capture-incomplete` marker is present. Missing browser →
   409 `browser_unavailable`; refused target → 400 `url_not_permitted`; exhausted
   retries → 503 `capture_failed`.
@@ -196,8 +197,8 @@ explicit and **`submit` is separate** — the fixture reports `submit:false`, so
 cannot claim or perform submission. `manual` honestly declares it has no automation.
 
 `PreparationService.prepare()` runs preflight before anything is filled: a complete posting
-capture must exist and be fresh, a resume version must be selected and its artifact must
-verify by size/hash, and required fields that cannot be filled block as
+capture must exist and be fresh, a resume version must be selected and its text must
+verify against its hash, and required fields that cannot be filled block as
 `unsupported_required_fields` (a partial form is never "ready"). CAPTCHA, forbidden
 automation and a manual-only adapter become durable `application-handoff` inbox items
 carrying the form URL, answers and resume — never a fill attempt. A successful preview
@@ -277,13 +278,12 @@ library material is stored as immutable revisions:
   each profile's current bullets) between databases and only ever append.
 - `POST /api/resumes/render` (`jobSnapshotId`, optional profile/template revision)
   selects bullets deterministically by whole-term tag overlap with the job, fills the template's
-  slots, stores a text artifact and writes a `resume_versions` row referencing the exact
+  slots, stores the text in `resume_texts` and writes a `resume_versions` row referencing the exact
   snapshot/profile/template revisions. Missing required facts and unfilled slots appear
   in `missing` and as an explicit omissions line. An identical re-render reuses the
   existing version; `GET /api/resumes/:id` reads one back.
 
-**PDF is deliberately deferred.** `resume_versions.pdf_artifact_hash` exists but stays
-`NULL`; `/api/status` reports `pdf: false`. Rendering produces structured source plus
+**PDF is deliberately deferred.** `/api/status` reports `pdf: false`. Rendering produces structured source plus
 exact text only, and the renderer accepts validated data — the model never writes
 arbitrary markup. Persona-driven first-pass assembly and full tailoring are step 7.
 
@@ -371,12 +371,12 @@ node packages/jobs/dist/data-cli.js restore /absolute/archive-directory /absolut
 node packages/jobs/scripts/document-schema.mjs # regenerate column reference after jobs:build
 ```
 
-Inspection reports SQLite/FK errors, missing/corrupt artifacts, unfinished staging files
-and unreferenced published files; errors return a nonzero exit status. It never cleans
+Inspection reports SQLite/FK errors and any stored screenshot, résumé text or receipt that no
+longer matches its hash; errors return a nonzero exit status. It never cleans
 up evidence automatically. Inspection/backup require an existing current-schema database and
 do not generate credentials or migrate old data. Normal service startup performs tested
 migrations. Backups can run while the service is open; do not copy a live SQLite file
-alone. Restore verifies hashes and starts disabled/paused with pending work blocked or
+alone. Restore verifies the database against its hash and starts disabled/paused with pending work blocked or
 unknown until explicit reconciliation. Credentials are excluded; never start both copies
 as active schedulers against the same agents.
 

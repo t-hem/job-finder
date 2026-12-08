@@ -4,8 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { SettingsStore } from "../src/store.js";
-import { ArtifactStore } from "../src/artifacts.js";
 import { Library } from "../src/library.js";
+import { ResumeTexts } from "../src/texts.js";
 import { ResumeRenderer, renderText, selectBullets } from "../src/resume.js";
 import { Postings } from "../src/postings.js";
 import { AppError } from "../src/errors.js";
@@ -38,16 +38,15 @@ function fixture(t: TestContext) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jobs-library-"));
   const store = new SettingsStore(path.join(dir, "jobs.sqlite"));
   t.after(() => { store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
-  const artifacts = new ArtifactStore(store.db, dir);
   const library = new Library(store.db, () => 1_800_000_000_000);
-  const renderer = new ResumeRenderer(store.db, artifacts, library, () => 1_800_000_000_000);
-  const postings = new Postings(store.db, artifacts, () => 1_800_000_000_000);
+  const renderer = new ResumeRenderer(store.db, library, () => 1_800_000_000_000);
+  const postings = new Postings(store.db, () => 1_800_000_000_000);
   const { jobId } = postings.ingest({ adapterId: "fixture", company: "Acme", title: "Platform Engineer",
     originalUrl: "https://acme.example/1", descriptionText: "We need Go, Kubernetes and PostgreSQL experience. Kafka is a plus.", provenance: "browser" });
   const snapshot = postings.recordSnapshot({ jobId, purpose: "discovery", fetchedUrl: "u", finalUrl: "u",
     descriptionText: "We need Go, Kubernetes and PostgreSQL experience. Kafka is a plus.", screenshot: Buffer.from("RIFF\u0000\u0000\u0000\u0000WEBPfixture"),
     captureVersion: "browser:1", capture: { method: "browser" }, completeness: "complete" });
-  return { dir, store, artifacts, library, renderer, jobId, snapshotId: snapshot.snapshotId };
+  return { dir, store, library, renderer, jobId, snapshotId: snapshot.snapshotId };
 }
 
 test("library versions facts, bullets and templates and rejects invalid material", (t) => {
@@ -90,7 +89,7 @@ test("a new profile revision keeps the current bullets unless told to start empt
 });
 
 test("a render produces structured source and a text artifact with no invented content", (t) => {
-  const { library, renderer, artifacts, snapshotId, jobId } = fixture(t);
+  const { library, renderer, store, snapshotId, jobId } = fixture(t);
   const profile = library.addProfile({ profileId: "primary", data: profileData });
   library.addBullets({ profileRevisionId: profile.id, bullets });
   const template = library.addTemplate({ templateId: "base", data: templateData });
@@ -107,7 +106,7 @@ test("a render produces structured source and a text artifact with no invented c
   assert.deepEqual(rendered.structured.sections.find(section => section.id === "skills")!.lines, ["Go", "Kubernetes", "PostgreSQL"],
     "only confirmed skill facts are printed; bullet tags such as kafka or support are matching metadata");
 
-  const text = Buffer.from(artifacts.read(rendered.textArtifactHash)).toString("utf8");
+  const text = new ResumeTexts(store.db).read(rendered.textHash);
   assert.match(text, /Ada Lovelace/);
   assert.match(text, /EXPERIENCE/);
   assert.match(text, /Omissions: Education: education/);

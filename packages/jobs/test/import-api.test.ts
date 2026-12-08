@@ -62,8 +62,7 @@ test("URL import stores verified text and screenshot evidence and marks the post
   assert.equal(body.completeness, "complete");
   assert.ok(body.screenshotHash);
   assert.equal(store.db.prepare("SELECT state FROM applications WHERE job_id=?").get(body.jobId)!.state, "captured");
-  // The screenshot is a row in the screenshots table (hash key, WebP bytes), not a file.
-  assert.equal(store.db.prepare("SELECT count(*) AS n FROM artifacts WHERE purpose='screenshot'").get()!.n, 0);
+  // The screenshot is a row in the screenshots table (hash key, WebP bytes).
   const row = store.db.prepare("SELECT length(hash) AS keyBytes, created_at FROM screenshots WHERE hash=?").get(Buffer.from(body.screenshotHash, "hex"))!;
   assert.equal(row.keyBytes, 32);
   const download = await app.inject({ url: `/api/screenshots/${body.screenshotHash}`, headers });
@@ -126,7 +125,6 @@ test("enabled discovery ingests postings once and records partial scans as block
   assert.equal(second.json().created, 0);
   assert.equal(store.db.prepare("SELECT count(*) AS n FROM jobs").get()!.n, 2);
   assert.equal(store.db.prepare("SELECT state FROM search_runs ORDER BY created_at DESC LIMIT 1").get()!.state, "completed");
-  assert.equal(store.db.prepare("SELECT count(*) AS n FROM artifacts").get()!.n, 0, "raw source responses are not kept");
 
   await app.inject({ url: "/api/sources/partial", method: "PUT", headers, payload: { adapterId: "fixture", sourceKey: "partial", enabled: true,
     config: { companyName: "Partial Co", boardId: "partial", fixture: { partial: true, postings: [{ id: "p1", url: "https://partial.example/1", title: "Ops", body: "Body" }] } } } });

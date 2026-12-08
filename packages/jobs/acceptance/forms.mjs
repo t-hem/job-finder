@@ -15,7 +15,7 @@ if (!chrome) { console.log('SKIP: set JOBS_BROWSER_EXECUTABLE to run the browser
 const { SupervisedBrowser, browserPaths, readOwnership } = await import('../dist/browser.js');
 const { PuppeteerFormSession } = await import('../dist/form.js');
 const { SettingsStore } = await import('../dist/store.js');
-const { ArtifactStore } = await import('../dist/artifacts.js');
+const { ResumeTexts, hashKey } = await import('../dist/texts.js');
 const { Postings } = await import('../dist/postings.js');
 const { Library } = await import('../dist/library.js');
 const { PreparationService } = await import('../dist/preparation.js');
@@ -81,25 +81,24 @@ const origin = `http://127.0.0.1:${server.address().port}`;
 // --- Disposable jobs state ---------------------------------------------------------------
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jobs-forms-'));
 const store = new SettingsStore(path.join(dir, 'jobs.sqlite'));
-const artifacts = new ArtifactStore(store.db, dir);
-const postings = new Postings(store.db, artifacts, now);
+const postings = new Postings(store.db, now);
 const library = new Library(store.db, now);
 const { jobId } = postings.ingest({ adapterId: 'fixture', company: 'Acme', title: 'Engineer', originalUrl: 'https://acme.example/1', descriptionText: 'Body', provenance: 'browser' });
 const snapshotId = postings.recordSnapshot({ jobId, purpose: 'discovery', fetchedUrl: 'u', finalUrl: 'u', descriptionText: 'Body',
   screenshot: Buffer.from('RIFF\u0000\u0000\u0000\u0000WEBPfixture'), captureVersion: 'browser:1', capture: {}, completeness: 'complete' }).snapshotId;
 const profile = library.addProfile({ profileId: 'primary', data: { contact: { name: 'Ada' }, facts: [], suggestions: [] } });
 const template = library.addTemplate({ templateId: 'base', data: { name: 'Base', sections: [{ id: 'summary', title: 'Summary', type: 'facts', factKeys: ['summary'], optional: true }] } });
-const resumeHash = artifacts.put(Buffer.from(resumeText, 'utf8'), 'text/plain', 'resume-text').hash;
+const resumeHash = new ResumeTexts(store.db).put(resumeText);
 const resumeId = 'resume-1';
-store.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,stage_run_id,phase,source_json,selected_bullets_json,edits_json,text_artifact_hash,pdf_artifact_hash,created_at)
-  VALUES(?,?,?,?,NULL,NULL,'render','{}','[]','{}',?,NULL,?)`).run(resumeId, snapshotId, profile.id, template.id, resumeHash, new Date().toISOString());
+store.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,stage_run_id,phase,source_json,selected_bullets_json,edits_json,text_hash,created_at)
+  VALUES(?,?,?,?,NULL,NULL,'render','{}','[]','{}',?,?)`).run(resumeId, snapshotId, profile.id, template.id, hashKey(resumeHash), new Date().toISOString());
 const applicationId = String(store.db.prepare('SELECT id FROM applications WHERE job_id=?').get(jobId).id);
 store.db.prepare('UPDATE applications SET selected_resume_id=? WHERE id=?').run(resumeId, applicationId);
 
 // --- Supervised browser ------------------------------------------------------------------
 const paths = browserPaths(dir);
 const browser = new SupervisedBrowser({ executablePath: chrome, ...paths });
-const preparation = new PreparationService({ store, db: store.db, artifacts, http: new FetchHttpClient({ allowPrivate: true }), now,
+const preparation = new PreparationService({ store, db: store.db, dir, http: new FetchHttpClient({ allowPrivate: true }), now,
   createSession: () => new PuppeteerFormSession(browser) });
 const answers = { name: 'Ada Lovelace', email: 'ada@example.test', workAuth: 'yes', coverLetter: 'Hello' };
 const run = (extra = {}) => ({ applicationId, adapterId: 'fixture-form', formUrl: `${origin}/apply`, answers, settingsRevision: 1, allowPrivate: true, ...extra });

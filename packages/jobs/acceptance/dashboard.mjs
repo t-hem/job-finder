@@ -8,7 +8,7 @@ import {buildServer} from '../dist/server.js';
 import {SettingsStore} from '../dist/store.js';
 import {Postings} from '../dist/postings.js';
 import {Reviews} from '../dist/reviews.js';
-import {ArtifactStore} from '../dist/artifacts.js';
+import {ResumeTexts} from '../dist/texts.js';
 
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'jobs-dashboard-'));
 const token='dashboard-fixture-token';
@@ -20,13 +20,13 @@ async function clickText(page,selector,text){await page.bringToFront();const fou
 },selector,text);assert.ok(found,`Control ${text}`);}
 try{
  const store=new SettingsStore(path.join(dir,'jobs.sqlite')),reviews=new Reviews(store.db);
- const artifacts=new ArtifactStore(store.db,dir),postings=new Postings(store.db,artifacts);
- const artifact=artifacts.put(Buffer.from('Exact saved resume fixture'),'text/plain','resume');
+ const postings=new Postings(store.db);
+ const resumeHash=new ResumeTexts(store.db).put('Exact saved resume fixture');
  const apps={};
  for(const id of ['approve','deny','lazy']){
   const {jobId}=postings.ingest({adapterId:'fixture',company:`Co ${id}`,title:`Role ${id}`,originalUrl:`https://example.test/${id}`,descriptionText:'Body',provenance:'browser'});
   apps[id]=String(store.db.prepare('SELECT id FROM applications WHERE job_id=?').get(jobId).id);
-  reviews.open({applicationId:apps[id],subjectType:'resume',subjectId:id,subjectVersion:'v1',title:`Review ${id}`,detail:'Compare saved facts',context:{text:'Exact draft'},artifactHash:artifact.hash,settingsRevision:1});
+  reviews.open({applicationId:apps[id],subjectType:'resume',subjectId:id,subjectVersion:'v1',title:`Review ${id}`,detail:'Compare saved facts',context:{text:'Exact draft'},settingsRevision:1});
  }
  app=buildServer({port:0,token,allowedOrigins:[]},store,dir);
  await app.listen({port:0,host:'127.0.0.1'});
@@ -62,7 +62,7 @@ try{
  await until(async()=>store.db.prepare("SELECT count(*) AS n FROM review_decisions").get().n===3,'lazy pass');
  assert.equal(store.db.prepare("SELECT reason FROM review_decisions WHERE subject_id='lazy'").get().reason,'Lazy pass: approved in bulk without individual review');
  assert.equal(store.db.prepare("SELECT decision FROM review_decisions WHERE subject_id='deny'").get().decision,'deny');
- const download=await fetch(`${jobsUrl}/api/artifacts/${artifact.hash}`,{headers:{Authorization:`Bearer ${token}`}});
+ const download=await fetch(`${jobsUrl}/api/resume-texts/${resumeHash}`,{headers:{Authorization:`Bearer ${token}`}});
  assert.equal(await download.text(),'Exact saved resume fixture');
  // Settings are shared: enable on the desktop, see it on the phone, disable there.
  const setEnabled=async(page,on)=>{await page.goto(`${jobsUrl}/#/settings`);await page.waitForFunction(()=>document.querySelector('h1')?.textContent==='Settings');

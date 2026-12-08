@@ -6,7 +6,8 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { SettingsStore } from '../src/store.js';
-import { ArtifactStore } from '../src/artifacts.js';
+import { ResumeTexts } from '../src/texts.js';
+import { inspectDatabase } from '../src/health.js';
 import { SchedulerLock } from '../src/lease.js';
 import { createBackup, restoreBackup } from '../src/backup.js';
 import { defaultSettings } from '../src/settings.js';
@@ -16,7 +17,7 @@ function fixture(t: TestContext) {
   const file = path.join(root, 'jobs.sqlite');
   const store = new SettingsStore(file);
   t.after(() => { store.close(); fs.rmSync(root, { recursive:true, force:true }); });
-  return {root,file,store,lock:new SchedulerLock(store.db),artifacts:new ArtifactStore(store.db,root)};
+  return {root,file,store,lock:new SchedulerLock(store.db)};
 }
 function enable(store:SettingsStore) { const s=store.current(); return store.update(s.revision,{...s.value,enabled:true,paused:false}).revision; }
 function preRelease(file:string,version:number) {
@@ -26,10 +27,10 @@ function preRelease(file:string,version:number) {
 }
 test('a new database gets the whole schema; pre-release layouts are refused untouched', t => {
   const {root,store}=fixture(t);
-  assert.equal(store.db.prepare("PRAGMA user_version").get()!.user_version,8);
+  assert.equal(store.db.prepare("PRAGMA user_version").get()!.user_version,9);
   assert.equal(store.current().revision,1);
   assert.throws(()=>store.db.exec("UPDATE settings_revisions SET actor='changed'"),/immutable/);
-  for(const version of [1,7]){
+  for(const version of [1,8]){
     const old=path.join(root,`v${version}.sqlite`);preRelease(old,version);
     assert.throws(()=>new SettingsStore(old),/pre-release layout/);
     const db=new DatabaseSync(old);
@@ -47,30 +48,20 @@ test('foreign keys, deduplication, immutable evidence, and complete preflight co
   db.exec("INSERT INTO job_snapshots VALUES('snap','job','discovery','now','url','url','description',NULL,'hash','1','{}','partial',NULL)");
   assert.throws(()=>db.exec("DELETE FROM job_snapshots"),/immutable/);
 });
-test('artifacts verify bytes, deduplicate, retain failed-write evidence, and block corrupt references', t => {
-  const {store,artifacts}=fixture(t);
-  const a=artifacts.put(Buffer.from('original'),'text/plain','description');
-  assert.equal(artifacts.put(Buffer.from('original'),'text/plain','another use').hash,a.hash);
-  assert.equal(artifacts.read(a.hash).toString(),'original');
-  assert.throws(()=>store.db.exec('DELETE FROM artifacts'),/immutable/);
-  store.db.exec("CREATE TRIGGER reject_artifact BEFORE INSERT ON artifacts BEGIN SELECT RAISE(ABORT,'injected failure'); END");
-  assert.throws(()=>artifacts.put(Buffer.from('orphan'),'text/plain','test'),/injected failure/);
-  assert.equal(artifacts.inspect().unreferencedFiles.length,1);
-  fs.writeFileSync(path.join(artifacts.directory,a.hash),'tampered');
-  assert.throws(()=>artifacts.read(a.hash),/integrity/);
-  assert.equal(artifacts.inspect().artifactErrors[0]?.code,'artifact_corrupt');
-  fs.unlinkSync(path.join(artifacts.directory,a.hash));
-  assert.equal(artifacts.inspect().artifactErrors[0]?.code,'artifact_missing');
-});
-for(const boundary of ['flushed','published']) test(`SIGKILL after artifact ${boundary} never commits a dangling reference`,t=>{
-  const {file,root,store,artifacts}=fixture(t);
-  const child=spawnSync(process.execPath,['--import','tsx','test/fixtures/storage-child.ts','crash',file,root,boundary],{cwd:path.resolve(import.meta.dirname,'..'),encoding:'utf8'});
-  assert.equal(child.signal,'SIGKILL',child.stderr);
-  assert.equal(store.db.prepare('SELECT count(*) AS n FROM artifacts').get()!.n,0);
-  const report=artifacts.inspect();
-  assert.equal(report.stagingFiles.length,1);
-  assert.equal(report.unreferencedFiles.length,boundary==='published'?1:0);
-  assert.deepEqual(report.sqlite,['ok']);
+test('stored texts deduplicate, cannot be changed, and inspection names a row that no longer matches its hash', t => {
+  const {store}=fixture(t);
+  const texts=new ResumeTexts(store.db);
+  const hash=texts.put('original');
+  assert.equal(texts.put('original'),hash);
+  assert.equal(texts.read(hash),'original');
+  assert.throws(()=>store.db.exec('DELETE FROM resume_texts'),/immutable/);
+  assert.throws(()=>store.db.exec("UPDATE resume_texts SET text='tampered'"),/immutable/);
+  assert.deepEqual(inspectDatabase(store.db).hashErrors,[]);
+  // Only by removing the guard can a row be altered; reads and inspection then refuse it.
+  store.db.exec('DROP TRIGGER resume_texts_immutable_update');
+  store.db.exec("UPDATE resume_texts SET text='tampered'");
+  assert.throws(()=>texts.read(hash),/does not match its hash/);
+  assert.deepEqual(inspectDatabase(store.db).hashErrors,[{table:'resume_texts',hash}]);
 });
 test('scheduler ownership is exclusive, expires, and never revives an old generation',t=>{
   const {lock}=fixture(t);
@@ -94,31 +85,24 @@ test('independent processes compete for a single scheduler',async t=>{
   const results=await Promise.all([run('a'),run('b'),run('c')]);
   assert.equal(results.filter(r=>r.acquired).length,1);
 });
-test('consistent backup roundtrip verifies artifacts and restores disabled with every session revoked',async t=>{
-  const {root,store,artifacts}=fixture(t);enable(store);
-  const a=artifacts.put(Buffer.from('exact resume PDF bytes'),'application/pdf','resume');
+test('consistent backup roundtrip verifies the database and restores disabled with every session revoked',async t=>{
+  const {root,store}=fixture(t);enable(store);
+  const hash=new ResumeTexts(store.db).put('exact resume text');
   const archive=path.join(root,'archive'), restored=path.join(root,'restored');
   await createBackup(store.db,root,archive);
   restoreBackup(archive,restored);
   const copy=new SettingsStore(path.join(restored,'jobs.sqlite'));
   try {
     assert.equal(copy.current().value.enabled,false);assert.equal(copy.current().value.paused,true);
-    assert.equal(new ArtifactStore(copy.db,restored).read(a.hash).toString(),'exact resume PDF bytes');
+    assert.equal(new ResumeTexts(copy.db).read(hash),'exact resume text');
+    assert.deepEqual(fs.readdirSync(restored).filter(name=>!/-(wal|shm)$/.test(name)),['jobs.sqlite'],'the database is the whole archive');
     assert.equal(copy.db.prepare("SELECT count(*) AS n FROM agent_sessions WHERE state IN('requested','open')").get()!.n,0);
     assert.equal(copy.db.prepare('SELECT count(*) AS n FROM scheduler_lock').get()!.n,0);
   } finally {copy.close();}
   assert.equal(store.current().value.enabled,true);
   assert.throws(()=>restoreBackup(archive,restored),/nonexistent/);
   await assert.rejects(createBackup(store.db,root,archive),/already exists/);
-  fs.writeFileSync(path.join(archive,'artifacts',a.hash),'corruption');
-  assert.throws(()=>restoreBackup(archive,path.join(root,'bad')),/integrity/);
+  fs.appendFileSync(path.join(archive,'jobs.sqlite'),'corruption');
+  assert.throws(()=>restoreBackup(archive,path.join(root,'bad')),/corrupt/);
   assert.equal(fs.existsSync(path.join(root,'bad')),false);
-});
-for(const boundary of ['uncommitted','committed']) test(`SIGKILL with ${boundary} artifact transaction preserves file-before-reference ordering`,t=>{
-  const {file,root,store,artifacts}=fixture(t);
-  const child=spawnSync(process.execPath,['--import','tsx','test/fixtures/storage-child.ts','transaction',file,root,boundary],{cwd:path.resolve(import.meta.dirname,'..'),encoding:'utf8'});
-  assert.equal(child.signal,'SIGKILL',child.stderr);
-  assert.equal(store.db.prepare('SELECT count(*) AS n FROM artifacts').get()!.n,boundary==='committed'?1:0);
-  const report=artifacts.inspect();assert.deepEqual(report.artifactErrors,[]);
-  assert.equal(report.unreferencedFiles.length,boundary==='committed'?0:1);
 });

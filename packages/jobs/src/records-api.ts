@@ -9,8 +9,8 @@ import { AppError } from "./errors.js";
  * Records, exports and operating recovery. The export is a directory that can be verified and
  * read with no database and no service; health names every gap instead of hiding it.
  */
-export function recordsRoutes(app: FastifyInstance, { db, dir, artifacts, records, now }: Services): void {
-  app.get("/api/health", async () => healthOf(db, dir, { artifacts, now: now }));
+export function recordsRoutes(app: FastifyInstance, { db, dir, records, now }: Services): void {
+  app.get("/api/health", async () => healthOf(db, dir, { now }));
 
   app.get<{ Params: { id: string } }>("/api/applications/:id/record", async req => records.recordOf(req.params.id));
 
@@ -21,7 +21,7 @@ export function recordsRoutes(app: FastifyInstance, { db, dir, artifacts, record
     const stamp = new Date(now?.() ?? Date.now()).toISOString().replace(/[:.]/g, "-");
     const target = req.body?.directory ? path.resolve(req.body.directory) : path.join(dir, "exports", `${req.params.id}-${stamp}`);
     const exported = records.exportApplication(req.params.id, target);
-    event(db, "application.exported", "application", req.params.id, { directory: exported.directory, artifacts: exported.manifest.artifacts.length, recordHash: exported.manifest.recordHash }, now?.() ?? Date.now());
-    return { directory: exported.directory, artifacts: exported.manifest.artifacts.length, screenshots: exported.manifest.screenshots.length, recordHash: exported.manifest.recordHash, createdAt: exported.manifest.createdAt };
+    event(db, "application.exported", "application", req.params.id, { directory: exported.directory, screenshots: exported.manifest.screenshots.length, recordHash: exported.manifest.recordHash }, now?.() ?? Date.now());
+    return { directory: exported.directory, screenshots: exported.manifest.screenshots.length, recordHash: exported.manifest.recordHash, createdAt: exported.manifest.createdAt };
   });
 }

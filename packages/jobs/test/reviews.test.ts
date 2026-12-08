@@ -5,7 +5,7 @@ import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { SettingsStore } from "../src/store.js";
 import { AUTO_REASON, Reviews } from "../src/reviews.js";
-import { ArtifactStore } from "../src/artifacts.js";
+import { Receipts, ResumeTexts } from "../src/texts.js";
 import { buildServer } from "../src/server.js";
 
 function fixture(t: TestContext) {
@@ -54,18 +54,20 @@ test("a newer subject version supersedes the open one, stale clients refresh, an
   assert.equal(store.db.prepare("SELECT settings_revision FROM attention_items WHERE id=?").get(current)!["settings_revision"],1);
 });
 
-test("dashboard APIs authenticate, validate decisions and download inert verified artifacts",async t=>{
+test("dashboard APIs authenticate, validate decisions and download stored texts inertly",async t=>{
   const {dir,store,reviews,input}=fixture(t);
-  const artifact=new ArtifactStore(store.db,dir).put(Buffer.from('<script>alert(1)</script>'),"text/html","review");
-  const id=reviews.open({...input,artifactHash:artifact.hash});
+  const resumeHash=new ResumeTexts(store.db).put('<script>alert(1)</script>');
+  const receiptHash=new Receipts(store.db).put('Reference ABC');
+  const id=reviews.open(input);
   const app=buildServer({port:7780,token:"test",allowedOrigins:[]},store,dir);
   const headers={authorization:"Bearer test"};
-  for(const url of ["/api/dashboard","/api/diagnostics",`/api/reviews/${id}`,"/api/work","/api/stats",`/api/artifacts/${artifact.hash}`]){
+  for(const url of ["/api/dashboard","/api/diagnostics",`/api/reviews/${id}`,"/api/work","/api/stats",`/api/resume-texts/${resumeHash}`,`/api/receipts/${receiptHash}`]){
     assert.equal((await app.inject({url})).statusCode,401);
     assert.equal((await app.inject({url,headers})).statusCode,200);
   }
-  const download=await app.inject({url:`/api/artifacts/${artifact.hash}`,headers});
-  assert.match(download.headers["content-type"]!,/octet-stream/);
+  const download=await app.inject({url:`/api/resume-texts/${resumeHash}`,headers});
+  assert.match(download.headers["content-type"]!,/text\/plain/);
+  assert.equal(download.headers["x-content-type-options"],"nosniff");
   assert.match(String(download.headers["content-disposition"]),/attachment/);
   assert.equal(download.body,'<script>alert(1)</script>');
   assert.equal((await app.inject({url:`/api/reviews/${id}/decision`,method:"POST",headers,payload:{decision:"approve"}})).statusCode,400);

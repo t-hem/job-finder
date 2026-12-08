@@ -4,12 +4,12 @@ import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { SettingsStore } from "../src/store.js";
-import { ArtifactStore } from "../src/artifacts.js";
 import { Library } from "../src/library.js";
 import { Postings } from "../src/postings.js";
 import { PreparationService } from "../src/preparation.js";
 import { Applications } from "../src/applications.js";
 import type { HttpClient } from "../src/net.js";
+import { ResumeTexts, hashKey } from "../src/texts.js";
 
 const offline: HttpClient = { async get() { throw new Error("fixture adapter must not use the network"); } };
 const NOW = 1_800_000_000_000;
@@ -18,22 +18,21 @@ function fixture(t: TestContext) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jobs-apps-"));
   const store = new SettingsStore(path.join(dir, "jobs.sqlite"));
   t.after(() => { store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
-  const artifacts = new ArtifactStore(store.db, dir);
-  const postings = new Postings(store.db, artifacts, () => NOW);
+  const postings = new Postings(store.db, () => NOW);
   const library = new Library(store.db, () => NOW);
   const { jobId } = postings.ingest({ adapterId: "fixture", company: "Acme", title: "Engineer", originalUrl: "https://acme.example/1", descriptionText: "Body", provenance: "browser" });
   const snapshotId = postings.recordSnapshot({ jobId, purpose: "discovery", fetchedUrl: "u", finalUrl: "u", descriptionText: "Body",
     screenshot: Buffer.from("RIFF\u0000\u0000\u0000\u0000WEBPfixture"), captureVersion: "browser:1", capture: {}, completeness: "complete" }).snapshotId;
   const profile = library.addProfile({ profileId: "primary", data: { contact: { name: "Ada" }, facts: [], suggestions: [] } });
   const template = library.addTemplate({ templateId: "base", data: { name: "Base", sections: [{ id: "summary", title: "Summary", type: "facts", factKeys: ["summary"], optional: true }] } });
-  const hash = artifacts.put(Buffer.from("resume text", "utf8"), "text/plain", "resume-text").hash;
-  store.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,stage_run_id,phase,source_json,selected_bullets_json,edits_json,text_artifact_hash,pdf_artifact_hash,created_at)
-    VALUES('resume-1',?,?,?,NULL,NULL,'render','{}','[]','{}',?,NULL,?)`).run(snapshotId, profile.id, template.id, hash, new Date(NOW).toISOString());
+  const hash = new ResumeTexts(store.db).put("resume text");
+  store.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,stage_run_id,phase,source_json,selected_bullets_json,edits_json,text_hash,created_at)
+    VALUES('resume-1',?,?,?,NULL,NULL,'render','{}','[]','{}',?,?)`).run(snapshotId, profile.id, template.id, hashKey(hash), new Date(NOW).toISOString());
   const applicationId = String(store.db.prepare("SELECT id FROM applications WHERE job_id=?").get(jobId)!.id);
   store.db.prepare("UPDATE applications SET selected_resume_id='resume-1' WHERE id=?").run(applicationId);
-  const preparation = new PreparationService({ store, db: store.db, artifacts, http: offline, now: () => NOW });
-  const applications = new Applications({ db: store.db, artifacts, now: () => NOW });
-  return { store, artifacts, postings, library, preparation, applications, applicationId, snapshotId };
+  const preparation = new PreparationService({ store, db: store.db, dir, http: offline, now: () => NOW });
+  const applications = new Applications({ db: store.db, now: () => NOW });
+  return { store, dir, postings, library, preparation, applications, applicationId, snapshotId };
 }
 // The fixture form requires a name and an email; the resume is supplied automatically.
 const run = (id: string, answers: Record<string, string> = {}) => ({ applicationId: id, adapterId: "fixture",
@@ -45,7 +44,7 @@ test("a resume change invalidates an existing approval and a superseded draft ca
   const first = await f.preparation.prepare(run(f.applicationId));
   f.applications.approve(first.attemptId!, {expectedManifestHash:hashOf(first.manifest),reason:"ok",settingsRevision:1});
   assert.equal((await f.preparation.prepare(run(f.applicationId))).state,"approved");
-  f.store.db.exec(`INSERT INTO resume_versions SELECT 'resume-2',job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,stage_run_id,phase,source_json,selected_bullets_json,edits_json,text_artifact_hash,pdf_artifact_hash,created_at FROM resume_versions WHERE id='resume-1'`);
+  f.store.db.exec(`INSERT INTO resume_versions SELECT 'resume-2',job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,stage_run_id,phase,source_json,selected_bullets_json,edits_json,text_hash,created_at FROM resume_versions WHERE id='resume-1'`);
   f.applications.selectResume(f.applicationId,"resume-2");
   assert.equal(f.store.db.prepare("SELECT state FROM application_attempts WHERE id=?").get(first.attemptId!)!.state,"cancelled");
   const newer = await f.preparation.prepare(run(f.applicationId,{phone:"123"}));
@@ -102,14 +101,13 @@ test("an operator-reported manual completion stores the receipt it was given", a
   assert.equal(attempt.state, "submitted");
   assert.equal(attempt.adapter_id, "manual");
   assert.equal(String(store.db.prepare("SELECT text FROM receipts WHERE hash=?").get(attempt.receipt_hash)!.text), "Reference: ABC-123");
-  assert.equal(store.db.prepare("SELECT count(*) AS n FROM artifacts WHERE purpose='application-receipt'").get()!.n, 0, "receipts are not files");
   const receipt = JSON.parse(JSON.stringify(attempt));
   assert.ok(receipt.receipt_hash, "the receipt is recorded as evidence, not asserted");
   assert.equal(applications.manualCompletion(applicationId, { detail: "Submitted on the employer site", receiptText: "Reference: ABC-123", settingsRevision: 1 }).created, false, "the same report is never recorded twice");
 });
 
 test("choosing a resume is recorded, and one built for another posting is refused", async (t) => {
-  const { applications, store, postings, library, applicationId, artifacts } = fixture(t);
+  const { applications, store, postings, library, applicationId } = fixture(t);
   store.db.prepare("UPDATE applications SET selected_resume_id=NULL WHERE id=?").run(applicationId);
   applications.selectResume(applicationId, "resume-1");
   assert.equal(store.db.prepare("SELECT selected_resume_id FROM applications WHERE id=?").get(applicationId)!.selected_resume_id, "resume-1");
@@ -120,10 +118,10 @@ test("choosing a resume is recorded, and one built for another posting is refuse
   const other = postings.ingest({ adapterId: "fixture", company: "Other", title: "Other", originalUrl: "https://other.example/1", descriptionText: "Other body", provenance: "browser" });
   const otherSnapshot = postings.recordSnapshot({ jobId: other.jobId, purpose: "discovery", fetchedUrl: "u", finalUrl: "u", descriptionText: "Other body",
     screenshot: Buffer.from("RIFF\u0000\u0000\u0000\u0000WEBPfixture"), captureVersion: "browser:1", capture: {}, completeness: "complete" }).snapshotId;
-  const hash = artifacts.put(Buffer.from("other resume", "utf8"), "text/plain", "resume-text").hash;
-  store.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,stage_run_id,phase,source_json,selected_bullets_json,edits_json,text_artifact_hash,pdf_artifact_hash,created_at)
-    VALUES('resume-other',?,?,?,NULL,NULL,'render','{}','[]','{}',?,NULL,?)`).run(otherSnapshot,
-    String(store.db.prepare("SELECT id FROM profile_revisions LIMIT 1").get()!.id), String(store.db.prepare("SELECT id FROM template_revisions LIMIT 1").get()!.id), hash, new Date(NOW).toISOString());
+  const hash = new ResumeTexts(store.db).put("other resume");
+  store.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,stage_run_id,phase,source_json,selected_bullets_json,edits_json,text_hash,created_at)
+    VALUES('resume-other',?,?,?,NULL,NULL,'render','{}','[]','{}',?,?)`).run(otherSnapshot,
+    String(store.db.prepare("SELECT id FROM profile_revisions LIMIT 1").get()!.id), String(store.db.prepare("SELECT id FROM template_revisions LIMIT 1").get()!.id), hashKey(hash), new Date(NOW).toISOString());
   assert.throws(() => applications.selectResume(applicationId, "resume-other"), /different posting/);
   assert.equal(library !== undefined, true);
 });

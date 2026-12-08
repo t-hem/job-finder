@@ -4,7 +4,6 @@ import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { SettingsStore } from "../src/store.js";
-import { ArtifactStore } from "../src/artifacts.js";
 import { Library } from "../src/library.js";
 import { Postings } from "../src/postings.js";
 import { Sources } from "../src/sources.js";
@@ -18,8 +17,7 @@ function fixture(t: TestContext, configs: Record<string, SourceConfig>) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jobs-discovery-"));
   const store = new SettingsStore(path.join(dir, "jobs.sqlite"));
   t.after(() => { store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
-  const artifacts = new ArtifactStore(store.db, dir);
-  const postings = new Postings(store.db, artifacts, () => 1_800_000_000_000);
+  const postings = new Postings(store.db, () => 1_800_000_000_000);
   const sources = new Sources(store.db, () => 1_800_000_000_000);
   for (const [id, config] of Object.entries(configs)) sources.upsert({ id, adapterId: "fixture", sourceKey: id, config, enabled: true });
   const discovery = new Discovery(store.db, sources, postings, offline, () => 1_800_000_000_000);

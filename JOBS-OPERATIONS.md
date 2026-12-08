@@ -134,10 +134,10 @@ Everything below is editable from the client; the API equivalents are listed for
 ## Backup, restore, export, health, repair
 
 ```sh
-# Health (exit 1 on a failed store): database, artifacts, disk, queue, retention, backup gaps
+# Health (exit 1 on a failed store): database, disk, queue, retention, backup gaps
 JOBS_DIR=$DIR node packages/jobs/dist/data-cli.js health
 
-# Consistent database + artifact backup; records an archive.backup event
+# Consistent database backup (everything lives in the database); records an archive.backup event
 JOBS_DIR=$DIR node packages/jobs/dist/data-cli.js backup /path/to/new-archive
 
 # Restore into a NEW directory, disabled and paused; --read-only also refuses every write

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { digest as sha256 } from "./artifacts.js";
+import { digest as sha256 } from "./digest.js";
 import { AppError } from "./errors.js";
 
 /**

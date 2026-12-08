@@ -6,7 +6,6 @@ import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { randomUUID } from "node:crypto";
 import { SettingsStore } from "../src/store.js";
-import { ArtifactStore } from "../src/artifacts.js";
 import { Library } from "../src/library.js";
 import { Postings } from "../src/postings.js";
 import { PreparationService } from "../src/preparation.js";
@@ -17,6 +16,7 @@ import { NothingSentError, SourceError } from "../src/errors.js";
 import type { ApplicationAdapter, FormSession, SubmitOutcome } from "../src/adapters/application.js";
 import type { HttpClient } from "../src/net.js";
 import type { Settings } from "../src/settings.js";
+import { ResumeTexts, hashKey } from "../src/texts.js";
 
 const offline: HttpClient = { async get() { throw new Error("fixture adapter must not use the network"); } };
 const NOW = 1_800_000_000_000;
@@ -41,21 +41,20 @@ function fixture(t: TestContext, options: { settings?: Partial<Settings>; adapte
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jobs-submit-"));
   const store = new SettingsStore(path.join(dir, "jobs.sqlite"));
   t.after(() => { store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
-  const artifacts = new ArtifactStore(store.db, dir);
-  const postings = new Postings(store.db, artifacts, () => NOW);
+  const postings = new Postings(store.db, () => NOW);
   const library = new Library(store.db, () => NOW);
   const { jobId } = postings.ingest({ adapterId: "fixture", company: "Acme", title: "Engineer", originalUrl: "https://acme.example/1", descriptionText: "Body", provenance: "browser" });
   const snapshotId = postings.recordSnapshot({ jobId, purpose: "discovery", fetchedUrl: "u", finalUrl: "u", descriptionText: "Body",
     screenshot: Buffer.from("RIFF\u0000\u0000\u0000\u0000WEBPfixture"), captureVersion: "browser:1", capture: {}, completeness: "complete" }).snapshotId;
   const profile = library.addProfile({ profileId: "primary", data: { contact: { name: "Ada" }, facts: [], suggestions: [] } });
   const template = library.addTemplate({ templateId: "base", data: { name: "Base", sections: [{ id: "summary", title: "Summary", type: "facts", factKeys: ["summary"], optional: true }] } });
-  const hash = artifacts.put(Buffer.from("resume text", "utf8"), "text/plain", "resume-text").hash;
-  store.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,stage_run_id,phase,source_json,selected_bullets_json,edits_json,text_artifact_hash,pdf_artifact_hash,created_at)
-    VALUES('resume-1',?,?,?,NULL,NULL,'render','{}','[]','{}',?,NULL,?)`).run(snapshotId, profile.id, template.id, hash, new Date(NOW).toISOString());
+  const hash = new ResumeTexts(store.db).put("resume text");
+  store.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,stage_run_id,phase,source_json,selected_bullets_json,edits_json,text_hash,created_at)
+    VALUES('resume-1',?,?,?,NULL,NULL,'render','{}','[]','{}',?,?)`).run(snapshotId, profile.id, template.id, hashKey(hash), new Date(NOW).toISOString());
   const applicationId = String(store.db.prepare("SELECT id FROM applications WHERE job_id=?").get(jobId)!.id);
   store.db.prepare("UPDATE applications SET selected_resume_id='resume-1' WHERE id=?").run(applicationId);
-  const preparation = new PreparationService({ store, db: store.db, artifacts, http: offline, now: () => NOW });
-  const applications = new Applications({ db: store.db, artifacts, now: () => NOW });
+  const preparation = new PreparationService({ store, db: store.db, dir, http: offline, now: () => NOW });
+  const applications = new Applications({ db: store.db, now: () => NOW });
   const policies = new Policies(store.db, () => NOW);
 
   const settings = (patch: Partial<Settings> = {}, overrides?: Partial<Settings>): void => {
@@ -69,14 +68,14 @@ function fixture(t: TestContext, options: { settings?: Partial<Settings>; adapte
 
   const holder: { adapter: ApplicationAdapter } = { adapter: new ScriptedAdapter({ outcome: "submitted", confirmationText: "Thank you", externalId: "REF-1" }) };
   let injected: ApplicationAdapter | null = null;
-  const submission = new SubmissionService({ store, db: store.db, artifacts, http: offline, now: () => NOW, createSession: options.createSession,
+  const submission = new SubmissionService({ store, db: store.db, dir, http: offline, now: () => NOW, createSession: options.createSession,
     createAdapter: () => {
       if (!options.adapter) return holder.adapter;
       injected ??= options.adapter(holder.adapter);
       holder.adapter = injected;
       return injected;
     } });
-  return { store, artifacts, postings, preparation, applications, policies, submission, applicationId, holder, settings };
+  return { store, dir, postings, preparation, applications, policies, submission, applicationId, holder, settings };
 }
 
 /** Prepare and approve, which is the state every send starts from in review mode. */
@@ -315,7 +314,7 @@ test("missing evidence, a corrupt resume and a superseded attempt block the send
   assert.equal(adapterOf(corrupt).calls, 0);
 
   const stale = fixture(t, {});
-  const staleService = new SubmissionService({ store: stale.store, db: stale.store.db, artifacts: stale.artifacts, http: offline, now: () => NOW, captureAgeMs: -1, createAdapter: () => stale.holder.adapter });
+  const staleService = new SubmissionService({ store: stale.store, db: stale.store.db, dir: stale.dir, http: offline, now: () => NOW, captureAgeMs: -1, createAdapter: () => stale.holder.adapter });
   const staleOutcome = await stale.preparation.prepare({ applicationId: stale.applicationId, adapterId: "fixture", formUrl: FORM, answers: ANSWERS, settingsRevision: stale.store.current().revision });
   stale.applications.approve(staleOutcome.attemptId!, { expectedManifestHash: String((staleOutcome.manifest as Record<string, unknown>)["manifestHash"]), reason: "ok", settingsRevision: stale.store.current().revision });
   assert.equal((await staleService.submit(staleOutcome.attemptId!, { actor: "operator" })).blocked?.code, "stale_capture");
@@ -338,10 +337,10 @@ test("an approved state without a matching decision is refused, and the daily ca
   assert.equal((await capped.submission.submit(capped.attemptId, { actor: "operator" })).state, "submitted");
   // The cap is across applications; a completed application itself cannot be reopened.
   await assert.rejects(() => capped.preparation.prepare({ applicationId: capped.applicationId, adapterId: "fixture", formUrl: FORM, answers: ANSWERS, settingsRevision: capped.store.current().revision }), /completed/);
-  const postings = new Postings(capped.store.db, capped.artifacts, () => NOW);
+  const postings = new Postings(capped.store.db, () => NOW);
   const next = postings.ingest({ adapterId: "fixture", company: "Acme", title: "Another Engineer", originalUrl: "https://acme.example/2", descriptionText: "Body", provenance: "browser" });
   const snapshot = postings.recordSnapshot({ jobId: next.jobId, purpose: "discovery", fetchedUrl: "u", finalUrl: "u", descriptionText: "Body", screenshot: Buffer.from("RIFF\u0000\u0000\u0000\u0000WEBPfixture"), captureVersion: "browser:1", capture: {}, completeness: "complete" });
-  capped.store.db.prepare("INSERT INTO resume_versions SELECT 'resume-2',?,profile_revision_id,template_revision_id,NULL,NULL,phase,source_json,selected_bullets_json,edits_json,text_artifact_hash,pdf_artifact_hash,created_at FROM resume_versions WHERE id='resume-1'").run(snapshot.snapshotId);
+  capped.store.db.prepare("INSERT INTO resume_versions SELECT 'resume-2',?,profile_revision_id,template_revision_id,NULL,NULL,phase,source_json,selected_bullets_json,edits_json,text_hash,created_at FROM resume_versions WHERE id='resume-1'").run(snapshot.snapshotId);
   capped.applications.selectResume(next.applicationId, "resume-2");
   const second = await capped.preparation.prepare({ applicationId: next.applicationId, adapterId: "fixture", formUrl: FORM, answers: ANSWERS, settingsRevision: capped.store.current().revision });
   capped.applications.approve(second.attemptId!, { expectedManifestHash: String((second.manifest as Record<string, unknown>)["manifestHash"]), reason: "ok", settingsRevision: capped.store.current().revision });

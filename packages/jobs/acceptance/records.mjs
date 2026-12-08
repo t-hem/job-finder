@@ -34,13 +34,12 @@ try{
 
  // Seed an application with two resume passes, a persona run, tool results, a decision and a receipt.
  const {SettingsStore}=await import('../dist/store.js');
- const {ArtifactStore}=await import('../dist/artifacts.js');
+ const {ResumeTexts,hashKey}=await import('../dist/texts.js');
  const {Postings}=await import('../dist/postings.js');
  const {Library}=await import('../dist/library.js');
  const {event}=await import('../dist/events.js');
  const store=new SettingsStore(path.join(dir,'jobs.sqlite'));
- const artifacts=new ArtifactStore(store.db,dir);
- const postings=new Postings(store.db,artifacts);
+ const postings=new Postings(store.db);
  const library=new Library(store.db);
  const {jobId}=postings.ingest({adapterId:'fixture',company:'Acme',title:'Engineer',originalUrl:'https://acme.example/1',descriptionText:'Posting body text',provenance:'browser'});
  const snapshotId=postings.recordSnapshot({jobId,purpose:'discovery',fetchedUrl:'u',finalUrl:'u',descriptionText:'Posting body text',screenshot:Buffer.from('RIFF\u0000\u0000\u0000\u0000WEBPfixture'),captureVersion:'browser:1',capture:{},completeness:'complete'}).snapshotId;
@@ -61,12 +60,12 @@ try{
  store.db.prepare(`INSERT INTO stage_runs(id,application_id,stage,parent_stage_run_id,state,input_json,persona_id,persona_text,skills_json,instructions,harness,model,tools_json,permissions_json,revision_hashes_json,
   settings_revision,available_at,created_at,updated_at)
   VALUES(?,?,'edit',?,'pending','{}','resume-editor','p','[]','i','claude','m','[]','{}','{}',?,?,?,?)`).run(pendingId,applicationId,runId,store.current().revision,Date.now()+3600000,new Date().toISOString(),new Date().toISOString());
- const buildHash=artifacts.put(Buffer.from('BUILD RESUME','utf8'),'text/plain','resume-text').hash;
- const editHash=artifacts.put(Buffer.from('EDITED RESUME','utf8'),'text/plain','resume-text').hash;
- const {Receipts,receiptKey}=await import('../dist/receipts.js');
+ const buildHash=new ResumeTexts(store.db).put('BUILD RESUME');
+ const editHash=new ResumeTexts(store.db).put('EDITED RESUME');
+ const {Receipts}=await import('../dist/texts.js');
  const receiptHash=new Receipts(store.db).put('Confirmation REF-9');
- const addResume=(id,phase,parent,hash)=>store.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,stage_run_id,phase,source_json,selected_bullets_json,edits_json,text_artifact_hash,pdf_artifact_hash,created_at)
-  VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL,?)`).run(id,snapshotId,profile.id,template.id,parent,runId,phase,'{"source":"profile"}','["b1"]',phase==='edit'?'{"tightened":true}':'{}',hash,new Date().toISOString());
+ const addResume=(id,phase,parent,hash)=>store.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,stage_run_id,phase,source_json,selected_bullets_json,edits_json,text_hash,created_at)
+  VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(id,snapshotId,profile.id,template.id,parent,runId,phase,'{"source":"profile"}','["b1"]',phase==='edit'?'{"tightened":true}':'{}',hashKey(hash),new Date().toISOString());
  addResume('resume-build','build',null,buildHash);addResume('resume-edit','edit','resume-build',editHash);
  store.db.prepare('UPDATE applications SET selected_resume_id=? WHERE id=?').run('resume-edit',applicationId);
  const policyId=String(store.db.prepare(`INSERT INTO source_policies(id,scope_key,revision,adapter_id,site_url,terms_url,reviewed_at,capabilities_json,restrictions_json,created_at)
@@ -75,7 +74,7 @@ try{
  store.db.prepare(`INSERT INTO application_attempts(id,application_id,idempotency_key,adapter_id,state,snapshot_id,resume_id,settings_revision,policy_id,manifest_json,preflight_at,send_started_at,finished_at,outcome_json,receipt_hash,created_at)
   VALUES(?,?,?,'fixture-form','submitted',?,?,?,?,?,?,?,?,?,?,?)`).run(attemptId,applicationId,randomUUID(),snapshotId,'resume-edit',store.current().revision,policyId,
   JSON.stringify({manifestHash:'a'.repeat(64),formUrl:'https://forms.example/apply',snapshotId,resumeTextHash:editHash,answers:{name:'Ada'}}),
-  new Date().toISOString(),new Date().toISOString(),new Date().toISOString(),JSON.stringify({outcome:'submitted',observedBy:'service',externalId:'REF-9'}),receiptKey(receiptHash),new Date().toISOString());
+  new Date().toISOString(),new Date().toISOString(),new Date().toISOString(),JSON.stringify({outcome:'submitted',observedBy:'service',externalId:'REF-9'}),hashKey(receiptHash),new Date().toISOString());
  store.db.prepare(`INSERT INTO review_decisions(id,subject_type,subject_id,subject_version,decision,reason,before_json,after_json,settings_revision,created_at)
   VALUES(?,?,?,?,?,?,?,?,?,?)`).run(randomUUID(),'application-attempt',attemptId,'a'.repeat(64),'approve','reviewed','{}','{}',store.current().revision,new Date().toISOString());
  event(store.db,'archive.backup','database','main',{destination:'fixture'});
@@ -106,7 +105,6 @@ try{
  const exportDir=path.join(root,'export-1');
  const exported=await api(base,`/api/applications/${applicationId}/export`,{directory:exportDir});
  assert.equal(exported.status,200,JSON.stringify(exported.body));
- assert.ok(exported.body.artifacts>=2,'both resume passes are included (the receipt is in record.json)');
  assert.equal(exported.body.screenshots,1,'the posting screenshot comes out of the database');
  const reconstructed=spawnSync(process.execPath,[path.join(here,'../dist/data-cli.js'),'reconstruct',exportDir],{encoding:'utf8'});
  assert.equal(reconstructed.status,0,reconstructed.stderr);
@@ -115,7 +113,6 @@ try{
  assert.equal(offline.resumes,2);
  assert.equal(offline.attempts,1);
  assert.equal(offline.decisions,1);
- assert.equal(offline.verifiedArtifacts,exported.body.artifacts);
  assert.equal(JSON.parse(fs.readFileSync(path.join(exportDir,'record.json'),'utf8')).resumes[1].text,'EDITED RESUME','the export is readable with plain tools');
 
  // A later profile change must not rewrite the exported history.
@@ -130,20 +127,12 @@ try{
  await api(base,`/api/applications/${applicationId}/export`,{directory:secondExport});
  assert.equal(JSON.parse(fs.readFileSync(path.join(secondExport,'record.json'),'utf8')).resumes[1].profile_revision_id,record.resumes[1].profile_revision_id);
 
- // Health reports the state plainly, and a missing artifact becomes an error.
- let health=(await api(base,'/api/health')).body;
+ // Health reports the state plainly.
+ const health=(await api(base,'/api/health')).body;
  assert.equal(health.retention.policy,'retain-all');
  assert.equal(health.retention.pruned,0);
  assert.equal(health.backup.lastBackupAt!==null,true,'the recorded backup is surfaced');
  assert.deepEqual(health.problems.filter(p=>p.severity==='error'),[]);
- fs.rmSync(path.join(dir,'artifacts',editHash));
- health=(await api(base,'/api/health')).body;
- assert.equal(health.status,'failed');
- assert.ok(health.problems.some(p=>p.code==='artifact_missing'),'a missing artifact is surfaced, not hidden');
- // Restoring the exact bytes clears the error; a backup refuses to run while it is missing.
- fs.writeFileSync(path.join(dir,'artifacts',editHash),'EDITED RESUME');
- health=(await api(base,'/api/health')).body;
- assert.deepEqual(health.problems.filter(p=>p.severity==='error'),[],'the store is healthy again once the artifact is restored');
 
  // Nothing is recovered or reattached on startup: there is no process to recover. A stage
  // keeps its state, and a pending one waits for its time (and an enabled spawner).

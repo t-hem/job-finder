@@ -4,7 +4,7 @@ import { transaction } from "./database.js";
 import { event } from "./events.js";
 import { AppError } from "./errors.js";
 
-export type ReviewInput = { applicationId?: string | null; stageRunId?: string | null; artifactHash?: string | null;
+export type ReviewInput = { applicationId?: string | null; stageRunId?: string | null;
   subjectType: string; subjectId: string; subjectVersion: string; title: string; detail: string; context: unknown; settingsRevision: number };
 export type Decision = "approve" | "deny" | "request_changes";
 /** The reason recorded for an approval made by a review policy set to `auto`. */
@@ -27,8 +27,8 @@ export class Reviews {
       // One open item per subject: a newer version supersedes the older one.
       for (const item of this.db.prepare("SELECT id FROM attention_items WHERE subject_type=? AND subject_id=? AND state='open'").all(input.subjectType, input.subjectId))
         this.db.prepare("UPDATE attention_items SET state='superseded',version=version+1,updated_at=? WHERE id=?").run(time, String(item["id"]));
-      this.db.prepare(`INSERT INTO attention_items(id,application_id,stage_run_id,artifact_hash,subject_type,subject_id,subject_version,title,detail,context_json,settings_revision,created_at,updated_at)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, input.applicationId ?? null, input.stageRunId ?? null, input.artifactHash ?? null, input.subjectType, input.subjectId,
+      this.db.prepare(`INSERT INTO attention_items(id,application_id,stage_run_id,subject_type,subject_id,subject_version,title,detail,context_json,settings_revision,created_at,updated_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, input.applicationId ?? null, input.stageRunId ?? null, input.subjectType, input.subjectId,
           input.subjectVersion, input.title, input.detail, JSON.stringify(input.context), input.settingsRevision, time, time);
       event(this.db, "review.requested", "attention", id, { applicationId: input.applicationId ?? null, subjectType: input.subjectType, subjectVersion: input.subjectVersion }, this.now());
       if (input.applicationId) this.#touch(input.applicationId, time);

@@ -4,7 +4,7 @@ import type { SettingsStore } from "./store.js";
 import { transaction } from "./database.js";
 import { event } from "./events.js";
 import { AppError } from "./errors.js";
-import type { ArtifactStore } from "./artifacts.js";
+import { ResumeTexts } from "./texts.js";
 import { AUTO_REASON, Reviews } from "./reviews.js";
 import { reviewPolicy } from "./applications.js";
 import type { HttpClient } from "./net.js";
@@ -34,7 +34,7 @@ export type PreparationOutcome = {
  */
 export class PreparationService {
   private readonly now: () => number;
-  constructor(private readonly deps: { store: SettingsStore; db: DatabaseSync; artifacts: ArtifactStore; http: HttpClient; now?: () => number; maxCaptureAgeMs?: number; /** Opened only when an adapter needs the supervised browser; always closed. */ createSession?: () => FormSession }) {
+  constructor(private readonly deps: { store: SettingsStore; db: DatabaseSync; dir: string; http: HttpClient; now?: () => number; maxCaptureAgeMs?: number; /** Opened only when an adapter needs the supervised browser; always closed. */ createSession?: () => FormSession }) {
     this.now = deps.now ?? Date.now;
     this.captureAge = deps.maxCaptureAgeMs ?? MAX_CAPTURE_AGE_MS;
   }
@@ -59,11 +59,11 @@ export class PreparationService {
     if (!Number.isFinite(capturedAt) || this.now() - capturedAt > this.captureAge) return blocked("stale_capture", "The posting capture is older than the freshness window; recapture before preparing");
     const resumeId = application["selected_resume_id"] === null ? null : String(application["selected_resume_id"]);
     if (!resumeId) return blocked("missing_resume", "Select a resume version before preparing");
-    const resume = db.prepare("SELECT id,text_artifact_hash FROM resume_versions WHERE id=?").get(resumeId) as Record<string, unknown> | undefined;
+    const resume = db.prepare("SELECT id,lower(hex(text_hash)) AS text_hash FROM resume_versions WHERE id=?").get(resumeId) as Record<string, unknown> | undefined;
     if (!resume) return blocked("missing_resume", "The selected resume version no longer exists");
     let resumeBytes: Buffer;
-    try { resumeBytes = this.deps.artifacts.read(String(resume["text_artifact_hash"])); } // verifies size + hash
-    catch { return blocked("corrupt_resume", "The selected resume artifact is missing or corrupt; workflow remains blocked"); }
+    try { resumeBytes = Buffer.from(new ResumeTexts(db).read(String(resume["text_hash"])), "utf8"); } // verifies the hash
+    catch { return blocked("corrupt_resume", "The selected résumé text is missing or corrupt; workflow remains blocked"); }
 
     const adapter = createApplicationAdapter(input.adapterId, input.adapterOptions);
     if (!adapter.capabilities.prepare) return this.#handoff(input, adapter, "manual_handoff", "This adapter has no form automation; complete the form manually", snapshot, resumeId);
@@ -90,14 +90,14 @@ export class PreparationService {
       if (inspection.captcha) return this.#handoff(input, adapter, "captcha", "The form presents a CAPTCHA; complete it manually", snapshot, resumeId, inspection.formUrl);
       if (inspection.automationForbidden) return this.#handoff(input, adapter, "forbidden_automation", "Automation is not permitted for this target", snapshot, resumeId, inspection.formUrl);
 
-      const upload = resumeUpload(this.deps.artifacts, String(application["id"]), String(resume["text_artifact_hash"]), resumeBytes);
+      const upload = resumeUpload(db, this.deps.dir, String(application["id"]), String(resume["text_hash"]), resumeBytes);
       const prepared = await adapter.prepare({ inspection, answers: input.answers, resume: upload }, context);
       if (prepared.missing.length) return blocked("unsupported_required_fields", `Required fields could not be filled: ${prepared.missing.join(", ")}`);
 
       const manifest: Record<string, unknown> = {
         applicationId: application["id"], jobId: application["job_id"],
         snapshotId: snapshot["id"], snapshotContentHash: snapshot["content_hash"], snapshotCapturedAt: snapshot["captured_at"],
-        resumeVersionId: resumeId, resumeTextHash: resume["text_artifact_hash"], resumeBytes: resumeBytes.byteLength,
+        resumeVersionId: resumeId, resumeTextHash: resume["text_hash"], resumeBytes: resumeBytes.byteLength,
         settingsRevision: input.settingsRevision, adapterId: adapter.id, adapterVersion: adapter.version,
         formUrl: inspection.formUrl, finalUrl: inspection.finalUrl, fields: inspection.fields,
         filled: prepared.filled, uploads: prepared.uploads, answers: input.answers,
@@ -155,7 +155,7 @@ export class PreparationService {
     snapshot: Record<string, unknown>, resume: Record<string, unknown>): string {
     const answersHash = digest(Object.keys(input.answers).sort().map(key => [key, input.answers[key]]));
     // Adapter options change what the adapter does, so they are part of the inputs too.
-    return digest({ applicationId: input.applicationId, snapshotId: snapshot["id"], resumeId: resume["id"], snapshot: snapshot["content_hash"], resume: resume["text_artifact_hash"],
+    return digest({ applicationId: input.applicationId, snapshotId: snapshot["id"], resumeId: resume["id"], snapshot: snapshot["content_hash"], resume: resume["text_hash"],
       settingsRevision: input.settingsRevision, adapterId: input.adapterId, formUrl: input.formUrl, answersHash,
       adapterOptionsHash: digest(input.adapterOptions ?? null) });
   }

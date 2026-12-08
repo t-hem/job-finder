@@ -3,7 +3,6 @@ import type { SettingsStore } from "./store.js";
 import { transaction } from "./database.js";
 import { event } from "./events.js";
 import { AppError, NothingSentError, SourceError } from "./errors.js";
-import type { ArtifactStore } from "./artifacts.js";
 import { Reviews } from "./reviews.js";
 import { reviewPolicy } from "./applications.js";
 import { AUTO_REASON } from "./reviews.js";
@@ -13,7 +12,7 @@ import { createApplicationAdapter, type ApplicationAdapter, type FormSession, ty
 import { MAX_CAPTURE_AGE_MS, resumeUpload } from "./evidence.js";
 import { isWebp, Screenshots, screenshotHex, screenshotKey } from "./screenshots.js";
 import { enterStage, finishStage, receiptArtifact } from "./history.js";
-import { Receipts, receiptKey } from "./receipts.js";
+import { Receipts, ResumeTexts, hashKey } from "./texts.js";
 
 /** How long a `submitting` attempt may stay unresolved before it is honestly called unknown. */
 export const SUBMISSION_GRACE_MS = 10 * 60 * 1000;
@@ -52,7 +51,7 @@ export class SubmissionService {
   private readonly captureAge: number;
   private readonly createAdapter: (id: string) => ApplicationAdapter;
   private readonly createSession?: () => FormSession;
-  constructor(private readonly deps: { store: SettingsStore; db: DatabaseSync; artifacts: ArtifactStore; http: HttpClient;
+  constructor(private readonly deps: { store: SettingsStore; db: DatabaseSync; dir: string; http: HttpClient;
     now?: () => number; captureAgeMs?: number; createAdapter?: (id: string) => ApplicationAdapter; createSession?: () => FormSession; graceMs?: number; allowPrivate?: boolean }) {
     this.now = deps.now ?? Date.now;
     this.captureAge = deps.captureAgeMs ?? MAX_CAPTURE_AGE_MS;
@@ -103,7 +102,7 @@ export class SubmissionService {
         const gate = this.#gates(attempt, applicationId, formUrl, adapter, db, true) ?? this.#evidence(manifest, db);
         if (gate) throw new NothingSentError(gate.code, gate.detail, false);
       }) : undefined;
-      const resume = resumeUpload(this.deps.artifacts, applicationId, String(manifest["resumeTextHash"]));
+      const resume = resumeUpload(this.deps.db, this.deps.dir, applicationId, String(manifest["resumeTextHash"]));
       result = await adapter.submit({ attemptId, formUrl, idempotencyKey: String(attempt["idempotency_key"]),
         answers: (manifest["answers"] ?? {}) as Record<string, string>, resume }, { http: this.deps.http, allowPrivate: this.deps.allowPrivate === true, session: tracked?.session });
     } catch (error) {
@@ -143,7 +142,7 @@ export class SubmissionService {
     transaction(db, () => {
       db.prepare("UPDATE application_attempts SET state=?, finished_at=?, outcome_json=?, receipt_hash=?, receipt_screenshot_hash=? WHERE id=?").run(state, finishedAt,
         JSON.stringify({ outcome: result.outcome, externalId: result.externalId ?? null, detail: result.detail ?? null,
-          receiptTextHash: textHash, receiptImageHash: imageHash, observedAt: finishedAt, observedBy: "service" }), receiptHash === null ? null : receiptKey(receiptHash), imageHash === null ? null : screenshotKey(imageHash), attemptId);
+          receiptTextHash: textHash, receiptImageHash: imageHash, observedAt: finishedAt, observedBy: "service" }), receiptHash === null ? null : hashKey(receiptHash), imageHash === null ? null : screenshotKey(imageHash), attemptId);
       db.prepare("UPDATE applications SET state=?, block_reason=NULL, updated_at=? WHERE id=?")
         .run(state === "submitted" ? "submitted" : state === "rejected" ? "rejected" : "submission_unknown", finishedAt, applicationId);
       const stage = state === "submitted" ? "submitted" : state === "rejected" ? "rejected" : "outcome_unknown";
@@ -174,7 +173,7 @@ export class SubmissionService {
     transaction(db, () => {
       db.prepare("UPDATE application_attempts SET state=?, finished_at=?, outcome_json=?, receipt_hash=? WHERE id=? AND state='unknown'").run(input.outcome, time,
         JSON.stringify({ ...previous, outcome: input.outcome, reconciledBy: input.actor, reconciledAt: time, detail: input.detail,
-          externalId: input.externalId ?? previous["externalId"] ?? null, receiptTextHash: textHash, observedBy: "operator" }), receiptHash === null ? null : receiptKey(receiptHash), attemptId);
+          externalId: input.externalId ?? previous["externalId"] ?? null, receiptTextHash: textHash, observedBy: "operator" }), receiptHash === null ? null : hashKey(receiptHash), attemptId);
       db.prepare("UPDATE applications SET state=?, updated_at=? WHERE id=?").run(input.outcome, time, applicationId);
       finishStage(db, { applicationId, producedBy: input.actor === "operator" ? "you" : input.actor, outcome: "done", result: `Outcome recorded: ${input.outcome}`,
         resultData: { attemptId, detail: input.detail }, artifacts: receiptHash ? [receiptArtifact(receiptHash)] : [], at: this.now() });
@@ -272,8 +271,8 @@ export class SubmissionService {
     if (String(snapshot["completeness"]) !== "complete") return { code: "missing_evidence", detail: "The posting capture is not complete" };
     const capturedAt = Date.parse(String(snapshot["captured_at"]));
     if (!Number.isFinite(capturedAt) || this.now() - capturedAt > this.captureAge) return { code: "stale_capture", detail: "The posting capture is older than the freshness window" };
-    try { this.deps.artifacts.read(String(manifest["resumeTextHash"])); }
-    catch { return { code: "corrupt_resume", detail: "The resume artifact is missing or corrupt; nothing was sent" }; }
+    try { new ResumeTexts(this.deps.db).read(String(manifest["resumeTextHash"])); }
+    catch { return { code: "corrupt_resume", detail: "The résumé text is missing or corrupt; nothing was sent" }; }
     return null;
   }
 

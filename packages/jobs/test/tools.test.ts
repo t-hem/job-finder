@@ -4,7 +4,6 @@ import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { SettingsStore } from "../src/store.js";
-import { ArtifactStore } from "../src/artifacts.js";
 import { Library } from "../src/library.js";
 import { ResumeRenderer, type SelectedBullet, type StructuredResume } from "../src/resume.js";
 import { Postings } from "../src/postings.js";
@@ -33,9 +32,8 @@ function fixture(t: TestContext) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jobs-tools-"));
   const store = new SettingsStore(path.join(dir, "jobs.sqlite"));
   t.after(() => { store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
-  const artifacts = new ArtifactStore(store.db, dir);
   const library = new Library(store.db, () => 1_800_000_000_000);
-  const postings = new Postings(store.db, artifacts, () => 1_800_000_000_000);
+  const postings = new Postings(store.db, () => 1_800_000_000_000);
   const { jobId } = postings.ingest({ adapterId: "fixture", company: "Acme", title: "Platform Engineer",
     originalUrl: "https://acme.example/1", descriptionText: "We need Go, Kubernetes and PostgreSQL experience.", provenance: "browser" });
   const snapshotId = postings.recordSnapshot({ jobId, purpose: "discovery", fetchedUrl: "u", finalUrl: "u",
@@ -44,8 +42,8 @@ function fixture(t: TestContext) {
   const profile = library.addProfile({ profileId: "primary", data: profileData });
   library.addBullets({ profileRevisionId: profile.id, bullets });
   const template = library.addTemplate({ templateId: "base", data: templateData });
-  const renderer = new ResumeRenderer(store.db, artifacts, library, () => 1_800_000_000_000);
-  return { store, library, renderer, snapshotId, profile, template, dir, artifacts };
+  const renderer = new ResumeRenderer(store.db, library, () => 1_800_000_000_000);
+  return { store, library, renderer, snapshotId, profile, template, dir };
 }
 
 test("scoped tools only allow choosing among validated revisions and bounded layout", (t) => {

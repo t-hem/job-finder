@@ -5,9 +5,8 @@ import fs from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { SCHEMA_VERSION } from "./database.js";
 import { assertRuntime } from "./config.js";
-import { ArtifactStore } from "./artifacts.js";
 import { createBackup, restoreBackup } from "./backup.js";
-import { healthOf, readOnlyMarker } from "./health.js";
+import { healthOf, inspectDatabase, readOnlyMarker } from "./health.js";
 import { Records } from "./records.js";
 import { event } from "./events.js";
 
@@ -27,16 +26,18 @@ async function main():Promise<void>{
   }
   if(!["inspect","health","backup","export-application","reconstruct"].includes(command??""))
     throw new Error("Usage: data-cli.js inspect | health | backup <new-archive-dir> | restore <archive-dir> <new-data-dir> [--read-only] | export-application <application-id> <new-export-dir> | reconstruct <export-dir>");
-  if(command==="reconstruct"&&arg){const result=Records.reconstruct(arg!);console.log(JSON.stringify({verifiedArtifacts:result.verifiedArtifacts,verifiedScreenshots:result.verifiedScreenshots,createdAt:result.createdAt,application:result.record["application"],resumes:(result.record["resumes"] as unknown[]).length,attempts:(result.record["attempts"] as unknown[]).length,decisions:(result.record["decisions"] as unknown[]).length},null,2));return;}
+  if(command==="reconstruct"&&arg){const result=Records.reconstruct(arg!);console.log(JSON.stringify({verifiedScreenshots:result.verifiedScreenshots,createdAt:result.createdAt,application:result.record["application"],resumes:(result.record["resumes"] as unknown[]).length,attempts:(result.record["attempts"] as unknown[]).length,decisions:(result.record["decisions"] as unknown[]).length},null,2));return;}
   if(command==="export-application"&&(!arg||!destination))throw new Error("Usage: data-cli.js export-application <application-id> <new-export-dir>");
   const dir=dataDirectory();
   const file=path.join(dir,"jobs.sqlite");
   if(!fs.existsSync(file))throw new Error("Jobs database does not exist; data commands never initialize a new service");
   if(command==="export-application"){
-    const artifacts=new ArtifactStore(new DatabaseSync(file),dir);
-    const result=new Records({db:artifacts.db,artifacts}).exportApplication(arg!,destination!);
-    console.log(JSON.stringify({directory:result.directory,artifacts:result.manifest.artifacts.length,recordHash:result.manifest.recordHash},null,2));
-    artifacts.db.close();return;
+    const db=new DatabaseSync(file);
+    try{
+      const result=new Records({db}).exportApplication(arg!,destination!);
+      console.log(JSON.stringify({directory:result.directory,screenshots:result.manifest.screenshots.length,recordHash:result.manifest.recordHash},null,2));
+    }finally{db.close();}
+    return;
   }
   if(command==="backup"&&arg){
     // Record the backup in the same archive, so health can state when it last happened.
@@ -47,10 +48,10 @@ async function main():Promise<void>{
   try{
     if(Number(db.prepare("PRAGMA user_version").get()!["user_version"])!==SCHEMA_VERSION)throw new Error("Unsupported schema for data command; use the matching app version or migrate through normal startup");
     if(command==="inspect"){
-      const report=new ArtifactStore(db,dir,{readOnly:true}).inspect();console.log(JSON.stringify(report,null,2));
-      if(report.sqlite.some(x=>x!=="ok")||report.foreignKeys.length||report.artifactErrors.length)process.exitCode=1;
+      const report=inspectDatabase(db);console.log(JSON.stringify(report,null,2));
+      if(report.sqlite.some(x=>x!=="ok")||report.foreignKeys.length||report.hashErrors.length)process.exitCode=1;
     }else if(command==="health"){const report=healthOf(db,dir);console.log(JSON.stringify(report,null,2));if(report.status==="failed")process.exitCode=1;}
-    else{await createBackup(db,dir,arg!);console.log("Consistent database/artifact backup complete; bootstrap secrets excluded.");}
+    else{await createBackup(db,dir,arg!);console.log("Consistent database backup complete; bootstrap secrets excluded.");}
   }finally{db.close();}
 }
 main().catch(error=>{console.error(error instanceof Error?error.message:"Data operation failed");process.exitCode=1;});

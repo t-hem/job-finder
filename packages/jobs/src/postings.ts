@@ -3,7 +3,6 @@ import type { DatabaseSync } from "node:sqlite";
 import { transaction } from "./database.js";
 import { event } from "./events.js";
 import { AppError } from "./errors.js";
-import { ArtifactStore } from "./artifacts.js";
 import { Screenshots, screenshotKey } from "./screenshots.js";
 import { textDigest } from "./html.js";
 import { enterStage, finishStage, screenshotArtifact } from "./history.js";
@@ -45,7 +44,6 @@ export type IngestInput = {
   employmentType?: string | null;
   postedAt?: string | null;
   provenance: "source" | "manual" | "browser";
-  /** Digest of the archived raw source response(s); the payload itself lives in artifacts. */
 };
 export type IngestResult = { jobId: string; applicationId: string; created: boolean; dedupKey: string; canonicalUrl: string };
 
@@ -68,7 +66,7 @@ const str = (row: Record<string, unknown>, key: string): string | null => (row[k
 /** One posting per canonical URL; one eligible application per posting. */
 export class Postings {
   readonly screenshots: Screenshots;
-  constructor(readonly db: DatabaseSync, readonly artifacts: ArtifactStore, readonly now: () => number = Date.now) { this.screenshots = new Screenshots(db, now); }
+  constructor(readonly db: DatabaseSync, readonly now: () => number = Date.now) { this.screenshots = new Screenshots(db, now); }
 
   ingest(input: IngestInput): IngestResult {
     const canonicalUrl = canonicalizeUrl(input.canonicalUrl ?? input.originalUrl);

@@ -197,7 +197,7 @@ function detail(db: DatabaseSync, engine: StageEngine, settings: Settings, id: s
   const events = db.prepare(`SELECT id,occurred_at,kind,subject_type,subject_id,payload_json FROM events
     WHERE (subject_type='application' AND subject_id=?) ${subjects.length ? `OR subject_id IN(${subjects.map(() => "?").join(",")})` : ""}
     ORDER BY id`).all(id, ...subjects) as Row[];
-  const resumes = db.prepare(`SELECT r.id,r.phase,r.parent_resume_id,r.stage_run_id,r.text_artifact_hash,r.created_at FROM resume_versions r JOIN job_snapshots s ON s.id=r.job_snapshot_id
+  const resumes = db.prepare(`SELECT r.id,r.phase,r.parent_resume_id,r.stage_run_id,lower(hex(r.text_hash)) AS text_hash,r.created_at FROM resume_versions r JOIN job_snapshots s ON s.id=r.job_snapshot_id
     WHERE s.job_id=? ORDER BY r.created_at DESC, r.rowid DESC`).all(String(application["job_id"])) as Row[];
   const decisions = db.prepare(`SELECT id,subject_type,subject_id,decision,reason,created_at FROM review_decisions WHERE subject_id IN(${["?", ...resumes.map(() => "?"), ...attempts.map(() => "?")].join(",")}) ORDER BY created_at`)
     .all(id, ...resumes.map(row => String(row["id"])), ...attempts) as Row[];

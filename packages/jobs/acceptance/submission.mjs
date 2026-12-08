@@ -90,20 +90,19 @@ try{
  fs.writeFileSync(path.join(dir,'service.json'),JSON.stringify({port,token,allowedOrigins:[],browserExecutablePath:chrome,allowPrivateImport:true}));
  // Seed a job, a complete capture, a resume and a selected application.
  const {SettingsStore}=await import('../dist/store.js');
- const {ArtifactStore}=await import('../dist/artifacts.js');
+ const {ResumeTexts,hashKey}=await import('../dist/texts.js');
  const {Postings}=await import('../dist/postings.js');
  const {Library}=await import('../dist/library.js');
  const store=new SettingsStore(path.join(dir,'jobs.sqlite'));
- const artifacts=new ArtifactStore(store.db,dir);
- const postings=new Postings(store.db,artifacts);
+ const postings=new Postings(store.db);
  const library=new Library(store.db);
  const {jobId}=postings.ingest({adapterId:'fixture',company:'Acme',title:'Engineer',originalUrl:'https://acme.example/1',descriptionText:'Body',provenance:'browser'});
  const snapshotId=postings.recordSnapshot({jobId,purpose:'discovery',fetchedUrl:'u',finalUrl:'u',descriptionText:'Body text',screenshot:Buffer.from('RIFF\u0000\u0000\u0000\u0000WEBPfixture'),captureVersion:'browser:1',capture:{},completeness:'complete'}).snapshotId;
  const profile=library.addProfile({profileId:'primary',data:{contact:{name:'Ada'},facts:[],suggestions:[]}});
  const template=library.addTemplate({templateId:'base',data:{name:'Base',sections:[{id:'summary',title:'Summary',type:'facts',factKeys:['summary'],optional:true}]}});
- const resumeHash=artifacts.put(Buffer.from(resumeText,'utf8'),'text/plain','resume-text').hash;
- store.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,stage_run_id,phase,source_json,selected_bullets_json,edits_json,text_artifact_hash,pdf_artifact_hash,created_at)
-  VALUES('resume-1',?,?,?,NULL,NULL,'render','{}','[]','{}',?,NULL,?)`).run(snapshotId,profile.id,template.id,resumeHash,new Date().toISOString());
+ const resumeHash=new ResumeTexts(store.db).put(resumeText);
+ store.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,stage_run_id,phase,source_json,selected_bullets_json,edits_json,text_hash,created_at)
+  VALUES('resume-1',?,?,?,NULL,NULL,'render','{}','[]','{}',?,?)`).run(snapshotId,profile.id,template.id,hashKey(resumeHash),new Date().toISOString());
  const applicationId=String(store.db.prepare('SELECT id FROM applications WHERE job_id=?').get(jobId).id);
  store.db.prepare('UPDATE applications SET selected_resume_id=? WHERE id=?').run('resume-1',applicationId);
  store.close();

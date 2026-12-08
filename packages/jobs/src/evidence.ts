@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import { digest, type ArtifactStore } from "./artifacts.js";
+import type { DatabaseSync } from "node:sqlite";
+import { digest } from "./digest.js";
+import { ResumeTexts } from "./texts.js";
 import type { FileUpload } from "./adapters/application.js";
 
 /** A posting capture older than this is stale evidence for preparing or sending. */
@@ -12,14 +14,15 @@ export const jsonDigest = (value: unknown): string => digest(Buffer.from(JSON.st
 export const resumeFilename = (applicationId: string): string => `resume-${applicationId.slice(0, 8)}.txt`;
 
 /**
- * The resume as a site receives it. The artifact store is content-addressed, so a raw
- * artifact path would present a file named after its digest: a verified copy is staged
- * under the application's own name, and the upload still records the artifact hash the
- * bytes must match. `bytes` may be passed when the caller has already verified them.
+ * The résumé as a site receives it. The text lives in the database; a browser can only upload
+ * a file, so a verified copy is written to data/uploads under the application's own name, and
+ * the upload records the hash the bytes must match. `bytes` may be passed when the caller has
+ * already read and verified them.
  */
-export function resumeUpload(artifacts: ArtifactStore, applicationId: string, hash: string, bytes: Buffer = artifacts.read(hash)): FileUpload {
+export function resumeUpload(db: DatabaseSync, dataDir: string, applicationId: string, hash: string,
+  bytes: Buffer = Buffer.from(new ResumeTexts(db).read(hash), "utf8")): FileUpload {
   // Concurrent preparations must not overwrite the bytes another browser will upload.
-  const directory = path.join(artifacts.root, "uploads", digest(bytes));
+  const directory = path.join(dataDir, "uploads", digest(bytes));
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const file = path.join(directory, resumeFilename(applicationId));
   fs.writeFileSync(file, bytes, { mode: 0o600 });

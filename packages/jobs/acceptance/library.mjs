@@ -109,7 +109,7 @@ try{
  assert.ok(Array.isArray(dashboard.body.resumes)&&dashboard.body.resumes.length>=1);
  assert.ok(Array.isArray(dashboard.body.snapshots)&&dashboard.body.snapshots.length>=1);
  assert.equal(dashboard.body.counts.resume_versions>=1,true);
- assert.equal(dashboard.body.resumes.find(r=>r.id===rendered.resumeVersionId).pdf_artifact_hash,null,'PDF output is deferred');
+ assert.match(dashboard.body.resumes.find(r=>r.id===rendered.resumeVersionId).text_hash,/^[0-9a-f]{64}$/,'the résumé text is stored in the database');
 
  if(process.env.JOBS_BROWSER_EXECUTABLE){
   browser=await puppeteer.launch({headless:true,executablePath:process.env.JOBS_BROWSER_EXECUTABLE,args:['--no-sandbox','--disable-dev-shm-usage']});

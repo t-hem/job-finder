@@ -1,6 +1,5 @@
 import type { ServiceConfig } from "./config.js";
 import type { SettingsStore } from "./store.js";
-import { ArtifactStore } from "./artifacts.js";
 import { FetchHttpClient, type HttpClient } from "./net.js";
 import type { SupervisedBrowser } from "./browser.js";
 import type { FormSession } from "./adapters/application.js";
@@ -37,19 +36,18 @@ export type ServiceDeps = { http?: HttpClient; capture?: CaptureService | null; 
  */
 export function createServices(config: ServiceConfig, store: SettingsStore, dir: string, deps: ServiceDeps = {}) {
   const db = store.db, now = deps.now, browser = deps.browser;
-  const artifacts = new ArtifactStore(db, dir);
   const http = deps.http ?? new FetchHttpClient({ allowPrivate: config.allowPrivateImport === true });
   const createSession = deps.createSession ?? (browser ? () => new PuppeteerFormSession(browser) : undefined);
   const capture = deps.capture !== undefined ? deps.capture
     : config.browserExecutablePath ? new CaptureService(new BrowserPageCapture(config.browserExecutablePath, browser)) : null;
-  const postings = new Postings(db, artifacts, now);
+  const postings = new Postings(db, now);
   const sources = new Sources(db, now);
   const discovery = new Discovery(db, sources, postings, http, now);
   const lock = new SchedulerLock(db);
   const library = new Library(db, now);
   const reviews = new Reviews(db, now);
-  const renderer = new ResumeRenderer(db, artifacts, library, now);
-  const applications = new Applications({ db, artifacts, now });
+  const renderer = new ResumeRenderer(db, library, now);
+  const applications = new Applications({ db, now });
   // The spawner is rebuilt when settings change, so a new provider or address takes effect
   // on the next dispatch without a restart.
   let spawnerCache: { revision: number; handle: SpawnerHandle | null } | null = null;
@@ -72,11 +70,11 @@ export function createServices(config: ServiceConfig, store: SettingsStore, dir:
   const bridge = new RunBridge({ db, library, renderer, engine: () => engine, now });
   return {
     engine, bridge, spawner, lock,
-    config, store, db, dir, now, browser, artifacts, http, createSession, capture, postings, sources, discovery, library,
+    config, store, db, dir, now, browser, http, createSession, capture, postings, sources, discovery, library,
     reviews, renderer, applications,
-    preparation: new PreparationService({ store, db, artifacts, http, now, createSession }),
-    submission: new SubmissionService({ store, db, artifacts, http, now, createSession, allowPrivate: config.allowPrivateImport === true }),
-    records: new Records({ db, artifacts, now }),
+    preparation: new PreparationService({ store, db, dir, http, now, createSession }),
+    submission: new SubmissionService({ store, db, dir, http, now, createSession, allowPrivate: config.allowPrivateImport === true }),
+    records: new Records({ db, now }),
     screening: new Screening(db, now),
     scheduler: new DiscoveryScheduler({ store, sources, discovery, lock, owner: `jobs-${process.pid}`, now }),
   };

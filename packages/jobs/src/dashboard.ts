@@ -1,33 +1,33 @@
 import type { FastifyInstance } from "fastify";
 import type { Services } from "./services.js";
-import type { ArtifactStore } from "./artifacts.js";
 import { AppError } from "./errors.js";
 import { SCHEMA_VERSION } from "./database.js";
 import { finishStage } from "./history.js";
 import { LAZY_REASON } from "./reviews.js";
+import { inspectDatabase } from "./health.js";
 import { hexKeys, Screenshots } from "./screenshots.js";
-import { Receipts } from "./receipts.js";
+import { Receipts, ResumeTexts } from "./texts.js";
 
-export function dashboardRoutes(app:FastifyInstance,{db,artifacts,reviews,engine}:Services):void{
+export function dashboardRoutes(app:FastifyInstance,{db,reviews,engine}:Services):void{
   app.get("/api/dashboard",async()=>({schemaVersion:SCHEMA_VERSION,limit:100,
-    counts:Object.fromEntries(["jobs","applications","stage_runs","agent_sessions","artifacts","resume_versions","screening_decisions"].map(table=>[table,Number(db.prepare(`SELECT count(*) AS n FROM ${table}`).get()!["n"])])),
-    attention:db.prepare("SELECT id,application_id,stage_run_id,subject_type,subject_id,title,detail,state,version,settings_revision,artifact_hash,created_at FROM attention_items WHERE state='open' ORDER BY created_at LIMIT 100").all(),
+    counts:Object.fromEntries(["jobs","applications","stage_runs","agent_sessions","resume_versions","screening_decisions"].map(table=>[table,Number(db.prepare(`SELECT count(*) AS n FROM ${table}`).get()!["n"])])),
+    attention:db.prepare("SELECT id,application_id,stage_run_id,subject_type,subject_id,title,detail,state,version,settings_revision,created_at FROM attention_items WHERE state='open' ORDER BY created_at LIMIT 100").all(),
     decisions:db.prepare("SELECT a.id AS attention_id,d.id,d.subject_type,d.subject_id,d.decision,d.reason,d.created_at FROM review_decisions d LEFT JOIN attention_items a ON a.decision_id=d.id ORDER BY d.created_at DESC LIMIT 100").all(),
     stages:db.prepare("SELECT r.id,r.application_id,r.stage,r.state,r.harness,r.model,r.last_activity_at,r.created_at,r.finished_at,j.company,j.title FROM stage_runs r JOIN applications a ON a.id=r.application_id JOIN jobs j ON j.id=a.job_id ORDER BY r.updated_at DESC LIMIT 100").all(),
     jobs:db.prepare("SELECT id,company,title,location,canonical_url,last_seen_at FROM jobs ORDER BY last_seen_at DESC LIMIT 100").all(),
     searchRuns:db.prepare("SELECT r.id,r.source_id,s.source_key,s.adapter_id,r.state,r.created_at,r.finished_at,r.error_json FROM search_runs r JOIN sources s ON s.id=r.source_id ORDER BY r.created_at DESC LIMIT 100").all(),
-    resumes:db.prepare("SELECT id,job_snapshot_id,profile_revision_id,template_revision_id,phase,text_artifact_hash,pdf_artifact_hash,created_at FROM resume_versions ORDER BY created_at DESC LIMIT 100").all(),
+    resumes:db.prepare("SELECT id,job_snapshot_id,profile_revision_id,template_revision_id,phase,lower(hex(text_hash)) AS text_hash,created_at FROM resume_versions ORDER BY created_at DESC LIMIT 100").all(),
     snapshots:db.prepare("SELECT s.id,s.job_id,s.purpose,s.completeness,s.captured_at,j.title,j.company FROM job_snapshots s JOIN jobs j ON j.id=s.job_id ORDER BY s.captured_at DESC LIMIT 100").all(),
     screening:db.prepare("SELECT d.id,d.job_id,d.decision,d.score,d.reasons_json,d.actor,d.created_at,j.title,j.company FROM screening_decisions d JOIN jobs j ON j.id=d.job_id ORDER BY d.created_at DESC, d.rowid DESC LIMIT 100").all(),
     applications:db.prepare("SELECT a.id,a.job_id,a.state,a.block_reason,j.company,j.title,a.updated_at FROM applications a JOIN jobs j ON j.id=a.job_id ORDER BY a.updated_at DESC LIMIT 100").all()
   }));
   // Full verification is expensive; repeated HTTP requests share one snapshot.
   // Explicit offline inspection remains uncached for repair/backup verification.
-  let diagnostics: ReturnType<ArtifactStore["inspect"]> | undefined;
+  let diagnostics: ReturnType<typeof inspectDatabase> | undefined;
   let checkedAt = 0;
   app.get("/api/diagnostics",async()=>{
     if (!diagnostics || Date.now() - checkedAt >= 60_000) {
-      diagnostics = artifacts.inspect();
+      diagnostics = inspectDatabase(db);
       checkedAt = Date.now();
     }
     return {...diagnostics, checkedAt:new Date(checkedAt).toISOString(), cacheTtlMs:60_000};
@@ -47,7 +47,7 @@ export function dashboardRoutes(app:FastifyInstance,{db,artifacts,reviews,engine
     const application=db.prepare("SELECT * FROM applications WHERE id=?").get(req.params.id);
     if(!application)throw new AppError("application_missing","Application not found",404);
     return {application,attempts:db.prepare("SELECT * FROM application_attempts WHERE application_id=? ORDER BY created_at DESC LIMIT 100").all(req.params.id).map(hexKeys),
-      resume:application["selected_resume_id"]?db.prepare("SELECT * FROM resume_versions WHERE id=?").get(String(application["selected_resume_id"])):null};
+      resume:application["selected_resume_id"]?hexKeys(db.prepare("SELECT * FROM resume_versions WHERE id=?").get(String(application["selected_resume_id"]))??{}):null};
   });
   app.post<{Params:{id:string};Body:{expectedVersion:number;expectedSettingsRevision:number;decision:"approve"|"deny"|"request_changes";reason:string}}>("/api/reviews/:id/decision",{schema:{body:{type:"object",additionalProperties:false,required:["expectedVersion","expectedSettingsRevision","decision","reason"],properties:{expectedVersion:{type:"integer",minimum:1},expectedSettingsRevision:{type:"integer",minimum:1},decision:{enum:["approve","deny","request_changes"]},reason:{type:"string",maxLength:10000}}}}},async(req)=>{
     const {decisionId,item}=reviews.decide(req.params.id,req.body);
@@ -73,9 +73,9 @@ export function dashboardRoutes(app:FastifyInstance,{db,artifacts,reviews,engine
     if(!text)throw new AppError("receipt_missing","Receipt not found",404);
     return reply.type("text/plain; charset=utf-8").header("X-Content-Type-Options","nosniff").header("Content-Disposition",`attachment; filename="receipt-${req.params.hash}.txt"`).send(text);
   });
-  app.get<{Params:{hash:string}}>("/api/artifacts/:hash",async(req,reply)=>{
-    const bytes=artifacts.read(req.params.hash);
-    // Archived HTML and other untrusted bytes must download, never execute in the app origin.
-    return reply.type("application/octet-stream").header("Content-Disposition",`attachment; filename="${req.params.hash}"`).send(bytes);
+  app.get<{Params:{hash:string}}>("/api/resume-texts/:hash",async(req,reply)=>{
+    const text=new ResumeTexts(db).get(req.params.hash);
+    if(!text)throw new AppError("resume_text_missing","Résumé text not found",404);
+    return reply.type("text/plain; charset=utf-8").header("X-Content-Type-Options","nosniff").header("Content-Disposition",`attachment; filename="resume-${req.params.hash}.txt"`).send(text);
   });
 }

@@ -4,7 +4,6 @@ import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { SettingsStore } from "../src/store.js";
-import { ArtifactStore } from "../src/artifacts.js";
 import { Postings, canonicalizeUrl } from "../src/postings.js";
 import { AppError } from "../src/errors.js";
 
@@ -12,9 +11,8 @@ function fixture(t: TestContext) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jobs-postings-"));
   const store = new SettingsStore(path.join(dir, "jobs.sqlite"));
   t.after(() => { store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
-  const artifacts = new ArtifactStore(store.db, dir);
-  const postings = new Postings(store.db, artifacts, () => 1_800_000_000_000);
-  return { dir, store, artifacts, postings };
+  const postings = new Postings(store.db, () => 1_800_000_000_000);
+  return { dir, store, postings };
 }
 
 test("canonical URLs strip tracking and fragments and ignore the transport scheme", () => {
@@ -97,7 +95,7 @@ test("recapturing unchanged text renews freshness once the latest capture is old
   const store = new SettingsStore(path.join(dir, "jobs.sqlite"));
   t.after(() => { store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
   let now = 1_800_000_000_000;
-  const postings = new Postings(store.db, new ArtifactStore(store.db, dir), () => now);
+  const postings = new Postings(store.db, () => now);
   const { jobId } = postings.ingest({ adapterId: "fixture", company: "Acme", title: "Analyst", descriptionText: "v1", provenance: "browser", originalUrl: "https://example.com/jobs/11" });
   const capture = (text: string) => postings.recordSnapshot({ jobId, purpose: "discovery", fetchedUrl: "u", finalUrl: "u", descriptionText: text,
     screenshot: Buffer.from("RIFF\u0000\u0000\u0000\u0000WEBPfixture"), captureVersion: "browser:1", capture: {}, completeness: "complete" });

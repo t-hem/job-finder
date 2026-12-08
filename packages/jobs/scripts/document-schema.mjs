@@ -4,7 +4,7 @@ import {openDatabase,SCHEMA_VERSION} from '../dist/database.js';
 const file=new URL('../DATABASE.md',import.meta.url), marker='<!-- generated-schema -->';
 const notes={
  settings_revisions:'Immutable full settings snapshots and concurrency revisions. See the detailed version-1 description above.',
- artifacts:'Immutable content-addressed file manifest. The digest is also the filename; metadata is committed only after file publication and directory flush.',
+ resume_texts:'The exact text of every résumé built for an application, the text a site receives. hash is the 32-byte SHA-256 of the UTF-8 text (the key), text is the résumé, created_at when first stored. resume_versions.text_hash points here. Rows are immutable; elsewhere a résumé text is named by its hash as 64 hex characters.',
  events:'Append-only ordered audit. Subject type/ID are a generic cross-entity reference; callers must supply sanitized payloads without credentials.',
  source_policies:'Immutable per-scope adapter/site restrictions and capabilities. A terms URL or accessible endpoint is not permission to automate. Effective policy must also be bounded by adapter support.',
  sources:'Editable source registry. Disabled by default. adapter_id plus source_key deduplicates a board/company configuration; policy_id selects the current reviewed policy.',

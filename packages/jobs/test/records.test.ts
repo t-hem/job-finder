@@ -5,10 +5,9 @@ import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { randomUUID } from "node:crypto";
 import { SettingsStore } from "../src/store.js";
-import { ArtifactStore } from "../src/artifacts.js";
 import { Library } from "../src/library.js";
 import { Postings } from "../src/postings.js";
-import { Receipts, receiptKey } from "../src/receipts.js";
+import { Receipts, ResumeTexts, hashKey } from "../src/texts.js";
 import { Records } from "../src/records.js";
 import { healthOf, isReadOnly, readOnlyMarker } from "../src/health.js";
 
@@ -19,8 +18,7 @@ function fixture(t: TestContext) {
   const store = new SettingsStore(path.join(dir, "jobs.sqlite"));
   t.after(() => { store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
   const db = store.db;
-  const artifacts = new ArtifactStore(db, dir);
-  const postings = new Postings(db, artifacts, () => NOW);
+  const postings = new Postings(db, () => NOW);
   const library = new Library(db, () => NOW);
   const { jobId } = postings.ingest({ adapterId: "fixture", company: "Acme", title: "Engineer", originalUrl: "https://acme.example/1", descriptionText: "Body", provenance: "browser" });
   const snapshotId = postings.recordSnapshot({ jobId, purpose: "discovery", fetchedUrl: "u", finalUrl: "u", descriptionText: "Posting body",
@@ -40,10 +38,11 @@ function fixture(t: TestContext) {
   db.prepare("INSERT INTO tool_events(stage_run_id,session_id,sequence,tool_id,tool_version,request_json,result_json,state,occurred_at) VALUES(?,?,1,'select_bullet','1','{\"bulletId\":\"b1\"}','{\"ok\":true}','succeeded',?)").run(runId, sessionId, new Date(NOW).toISOString());
 
   // Both resume passes: the build, then the edit that links to it.
-  const buildText = artifacts.put(Buffer.from("BUILD RESUME", "utf8"), "text/plain", "resume-text");
-  const editText = artifacts.put(Buffer.from("EDITED RESUME", "utf8"), "text/plain", "resume-text");
-  const insertResume = (id: string, phase: string, parent: string | null, hash: string) => db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,stage_run_id,phase,source_json,selected_bullets_json,edits_json,text_artifact_hash,pdf_artifact_hash,created_at)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL,?)`).run(id, snapshotId, profile.id, template.id, parent, runId, phase, '{"source":"profile"}', '["b1"]', phase === "edit" ? '{"tightened":true}' : '{}', hash, new Date(NOW).toISOString());
+  const texts = new ResumeTexts(db);
+  const buildText = { hash: texts.put("BUILD RESUME") };
+  const editText = { hash: texts.put("EDITED RESUME") };
+  const insertResume = (id: string, phase: string, parent: string | null, hash: string) => db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,stage_run_id,phase,source_json,selected_bullets_json,edits_json,text_hash,created_at)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, snapshotId, profile.id, template.id, parent, runId, phase, '{"source":"profile"}', '["b1"]', phase === "edit" ? '{"tightened":true}' : '{}', hashKey(hash), new Date(NOW).toISOString());
   insertResume("resume-build", "build", null, buildText.hash);
   insertResume("resume-edit", "edit", "resume-build", editText.hash);
   db.prepare("UPDATE applications SET selected_resume_id='resume-edit' WHERE id=?").run(applicationId);
@@ -56,11 +55,11 @@ function fixture(t: TestContext) {
   db.prepare(`INSERT INTO application_attempts(id,application_id,idempotency_key,adapter_id,state,snapshot_id,resume_id,settings_revision,policy_id,manifest_json,preflight_at,send_started_at,finished_at,outcome_json,receipt_hash,created_at)
     VALUES(?,?,?,?, 'submitted',?,?,?,?,?,?,?,?,?,?,?)`).run(attemptId, applicationId, randomUUID(), "fixture-form", snapshotId, "resume-edit",
     store.current().revision, policyId, JSON.stringify(manifest), new Date(NOW).toISOString(), new Date(NOW).toISOString(), new Date(NOW + 5000).toISOString(),
-    JSON.stringify({ outcome: "submitted", observedBy: "service", externalId: "REF-9" }), receiptKey(receipt.hash), new Date(NOW).toISOString());
+    JSON.stringify({ outcome: "submitted", observedBy: "service", externalId: "REF-9" }), hashKey(receipt.hash), new Date(NOW).toISOString());
   db.prepare(`INSERT INTO review_decisions(id,subject_type,subject_id,subject_version,decision,reason,before_json,after_json,settings_revision,created_at)
     VALUES(?,?,?,?,?,?,?,?,?,?)`).run(randomUUID(), "application-attempt", attemptId, "a".repeat(64), "approve", "reviewed", "{}", "{}", store.current().revision, new Date(NOW).toISOString());
-  const records = new Records({ db, artifacts, now: () => NOW });
-  return { dir, store, db, artifacts, library, records, applicationId, snapshotId, runId, attemptId, receipt, resumeText: editText, profile };
+  const records = new Records({ db, now: () => NOW });
+  return { dir, store, db, library, records, applicationId, snapshotId, runId, attemptId, receipt, resumeText: editText, profile };
 }
 
 test("a record carries both resume passes, the persona, tool results, decisions and the receipt", (t) => {
@@ -90,9 +89,10 @@ test("a record carries both resume passes, the persona, tool results, decisions 
 test("an export reconstructs offline, and later profile changes cannot rewrite it", (t) => {
   const f = fixture(t);
   const first = f.records.exportApplication(f.applicationId, path.join(f.dir, "exports", "first"));
-  assert.ok(first.manifest.artifacts.length >= 2, "the export includes both resume passes");
   const reconstructed = Records.reconstruct(first.directory);
-  assert.equal(reconstructed.verifiedArtifacts, first.manifest.artifacts.length);
+  // Both résumé passes travel inside record.json, read from the database.
+  assert.deepEqual((reconstructed.record["resumes"] as Record<string, unknown>[]).map(resume => resume["text"]), ["BUILD RESUME", "EDITED RESUME"]);
+  assert.deepEqual(fs.readdirSync(first.directory).sort(), ["manifest.json", "record.json", "screenshots"]);
   // The posting screenshot comes out of the database as a verified .webp file, and the record
   // names it by its hex hash.
   const screenshotHash = (reconstructed.record["snapshots"] as Record<string, unknown>[])[0]!["screenshot_hash"];
@@ -112,56 +112,54 @@ test("an export reconstructs offline, and later profile changes cannot rewrite i
   assert.deepEqual(after.map(resume => resume["profile_revision_id"]), before.map(resume => resume["profile_revision_id"]));
   assert.notEqual(before[0]!["profile_revision_id"], String((f.db.prepare("SELECT id FROM profile_revisions ORDER BY revision DESC LIMIT 1").get() as Record<string, unknown>)["id"]), "the newer revision is not what history points at");
 
-  // A tampered or missing artifact is detected, not silently accepted.
-  const victim = first.manifest.artifacts[0]!.hash;
-  fs.writeFileSync(path.join(first.directory, "artifacts", victim), "tampered");
-  assert.throws(() => Records.reconstruct(first.directory), /missing, truncated or altered/);
-  fs.rmSync(path.join(first.directory, "artifacts", victim));
-  assert.throws(() => Records.reconstruct(first.directory), /ENOENT|no such file/);
+  // A tampered record is detected, not silently accepted.
+  fs.appendFileSync(path.join(first.directory, "record.json"), " ");
+  assert.throws(() => Records.reconstruct(first.directory), /does not match its manifest hash/);
 });
 
 test("an export refuses to produce an incomplete bundle", (t) => {
   const f = fixture(t);
-  fs.rmSync(path.join(f.artifacts.directory, f.resumeText.hash));
+  // A screenshot that no longer matches its hash (only possible with the guard removed).
+  f.db.exec("DROP TRIGGER screenshots_immutable_update");
+  f.db.exec("UPDATE screenshots SET image=X'52494646000000005745425074616d7065726564'");
   assert.throws(() => f.records.exportApplication(f.applicationId, path.join(f.dir, "exports", "broken")), /Export incomplete/);
   assert.equal(fs.existsSync(path.join(f.dir, "exports", "broken")), false, "no partial directory is left at the destination");
 });
 
-test("records retain failed runs, resume decisions, policies and nested artifact evidence", t => {
+test("records retain failed runs, resume decisions and policies", t => {
   const f = fixture(t);
   f.db.prepare(`INSERT INTO stage_runs SELECT 'failed-run',application_id,stage,parent_stage_run_id,'failed',input_json,persona_id,persona_text,skills_json,instructions,harness,model,
     tools_json,permissions_json,revision_hashes_json,settings_revision,NULL,NULL,NULL,?,available_at,dispatch_failures,auto_resumes,last_activity_at,created_at,updated_at,finished_at FROM stage_runs WHERE id=?`)
-    .run(JSON.stringify({ diagnosticHash: f.artifacts.put(Buffer.from("tool-only evidence"), "text/plain", "tool-output").hash }), f.runId);
+    .run(JSON.stringify({ error: "tool-only evidence" }), f.runId);
   f.db.prepare("INSERT INTO review_decisions SELECT 'resume-decision','resume-edit','resume-edit',subject_version,'deny',reason,before_json,after_json,settings_revision,created_at FROM review_decisions LIMIT 1").run();
-  const artifact = f.artifacts.get(String(JSON.parse(String(f.db.prepare("SELECT outcome_json FROM stage_runs WHERE id='failed-run'").get()!.outcome_json)).diagnosticHash))!;
   const record = f.records.recordOf(f.applicationId);
   assert.ok((record.stageRuns as Record<string, unknown>[]).some(run => run.id === "failed-run"));
   assert.ok((record.decisions as Record<string, unknown>[]).some(row => row.id === "resume-decision"));
   assert.equal((record.attemptPolicies as unknown[]).length, 1);
   assert.equal((record.profileRevisions as Record<string, unknown>[])[0]!.id, f.profile.id);
   const exported = f.records.exportApplication(f.applicationId, path.join(f.dir, "full-export"));
-  assert.ok(exported.manifest.artifacts.some(item => item.hash === artifact.hash));
   const manifestPath = path.join(exported.directory, "manifest.json");
-  fs.writeFileSync(manifestPath, JSON.stringify({ ...exported.manifest, artifacts: [{ hash: "../../outside", sizeBytes: 1 }] }));
-  assert.throws(() => Records.reconstruct(exported.directory), /Malformed artifact/);
+  fs.writeFileSync(manifestPath, JSON.stringify({ ...exported.manifest, screenshots: [{ hash: "../../outside", sizeBytes: 1 }] }));
+  assert.throws(() => Records.reconstruct(exported.directory), /Malformed screenshot/);
 });
 
-test("health names missing artifacts, low disk, leftovers and a missing backup", (t) => {
+test("health names low disk, broken foreign keys and a missing backup", (t) => {
   const f = fixture(t);
-  const clean = healthOf(f.db, f.dir, { artifacts: f.artifacts, now: () => NOW });
+  const clean = healthOf(f.db, f.dir, { now: () => NOW });
   assert.equal(clean.status, "degraded", "no recorded backup is a named gap, not silence");
   assert.deepEqual(clean.problems.filter(problem => problem.severity === "error"), []);
   assert.ok(clean.problems.some(problem => problem.code === "backup_history_missing"));
   assert.equal(clean.retention.policy, "retain-all");
   assert.equal(clean.retention.pruned, 0);
 
-  fs.rmSync(path.join(f.artifacts.directory, f.resumeText.hash));
-  const broken = healthOf(f.db, f.dir, { artifacts: f.artifacts, now: () => NOW, minimumFreeBytes: Number.MAX_SAFE_INTEGER });
+  f.db.exec("PRAGMA foreign_keys=OFF");
+  f.db.prepare("INSERT INTO resume_texts(hash,text,created_at) VALUES(?,?,?)").run(Buffer.alloc(32, 1), "unused", "now");
+  f.db.exec("DROP TRIGGER resume_texts_immutable_delete");
+  f.db.prepare("DELETE FROM resume_texts WHERE hash=?").run(hashKey(f.resumeText.hash));
+  const broken = healthOf(f.db, f.dir, { now: () => NOW, minimumFreeBytes: Number.MAX_SAFE_INTEGER });
   assert.equal(broken.status, "failed");
-  assert.ok(broken.problems.some(problem => problem.code === "artifact_missing"));
+  assert.ok(broken.problems.some(problem => problem.code === "db_foreign_keys"), "a résumé whose text is gone is a named error");
   assert.ok(broken.problems.some(problem => problem.code === "disk_low"));
-  fs.writeFileSync(path.join(f.artifacts.directory, "f".repeat(64)), "orphan");
-  assert.ok(healthOf(f.db, f.dir, { artifacts: f.artifacts, now: () => NOW }).problems.some(problem => problem.code === "artifact_unreferenced"));
 });
 
 test("a read-only marker is visible and creates a health note", (t) => {
@@ -169,7 +167,7 @@ test("a read-only marker is visible and creates a health note", (t) => {
   assert.equal(isReadOnly(f.dir), false);
   fs.writeFileSync(readOnlyMarker(f.dir), JSON.stringify({ readOnly: true }));
   assert.equal(isReadOnly(f.dir), true);
-  const report = healthOf(f.db, f.dir, { artifacts: f.artifacts, now: () => NOW });
+  const report = healthOf(f.db, f.dir, { now: () => NOW });
   assert.equal(report.readOnly, true);
   assert.ok(report.problems.some(problem => problem.code === "read_only_archive"));
 });

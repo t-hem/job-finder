@@ -12,12 +12,6 @@ CREATE TABLE settings_revisions (
  revision INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL,
  actor TEXT NOT NULL, value_json TEXT NOT NULL CHECK(json_valid(value_json))
 );
-CREATE TABLE artifacts (
- hash TEXT PRIMARY KEY NOT NULL CHECK(length(hash)=64 AND hash NOT GLOB '*[^0-9a-f]*'),
- mime_type TEXT NOT NULL, size_bytes INTEGER NOT NULL CHECK(size_bytes>=0),
- relative_path TEXT NOT NULL UNIQUE CHECK(relative_path='artifacts/'||hash),
- created_at TEXT NOT NULL, purpose TEXT NOT NULL
-);
 CREATE TABLE events (
  id INTEGER PRIMARY KEY AUTOINCREMENT, occurred_at TEXT NOT NULL,
  kind TEXT NOT NULL, subject_type TEXT NOT NULL, subject_id TEXT NOT NULL,
@@ -59,6 +53,11 @@ CREATE TABLE job_aliases (
 CREATE TABLE screenshots (
  hash BLOB PRIMARY KEY NOT NULL CHECK(typeof(hash)='blob' AND length(hash)=32),
  image BLOB NOT NULL CHECK(typeof(image)='blob' AND substr(image,1,4)=X'52494646' AND substr(image,9,4)=X'57454250'),
+ created_at TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE TABLE resume_texts (
+ hash BLOB PRIMARY KEY NOT NULL CHECK(typeof(hash)='blob' AND length(hash)=32),
+ text TEXT NOT NULL CHECK(typeof(text)='text' AND length(text)>0),
  created_at TEXT NOT NULL
 ) WITHOUT ROWID;
 CREATE TABLE receipts (
@@ -129,7 +128,7 @@ CREATE TABLE resume_versions (
  source_json TEXT NOT NULL CHECK(json_valid(source_json)),
  selected_bullets_json TEXT NOT NULL CHECK(json_valid(selected_bullets_json)),
  edits_json TEXT NOT NULL CHECK(json_valid(edits_json)),
- text_artifact_hash TEXT NOT NULL REFERENCES artifacts(hash), pdf_artifact_hash TEXT REFERENCES artifacts(hash), created_at TEXT NOT NULL
+ text_hash BLOB NOT NULL REFERENCES resume_texts(hash), created_at TEXT NOT NULL
 );
 CREATE TABLE applications (
  id TEXT PRIMARY KEY NOT NULL, job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id),
@@ -159,7 +158,6 @@ CREATE TABLE review_decisions (
 );
 CREATE TABLE attention_items (
  id TEXT PRIMARY KEY NOT NULL, application_id TEXT REFERENCES applications(id), stage_run_id TEXT REFERENCES stage_runs(id),
- artifact_hash TEXT REFERENCES artifacts(hash),
  subject_type TEXT NOT NULL, subject_id TEXT NOT NULL, subject_version TEXT NOT NULL,
  title TEXT NOT NULL, detail TEXT NOT NULL, context_json TEXT NOT NULL CHECK(json_valid(context_json)),
  settings_revision INTEGER NOT NULL REFERENCES settings_revisions(revision),
@@ -219,7 +217,7 @@ CREATE TRIGGER stage_history_entry_immutable BEFORE UPDATE OF id,application_id,
 CREATE TRIGGER stage_history_finished_once BEFORE UPDATE ON stage_history WHEN OLD.finished_at IS NOT NULL
  BEGIN SELECT RAISE(ABORT,'stage already finished'); END;
 CREATE TRIGGER stage_history_no_delete BEFORE DELETE ON stage_history BEGIN SELECT RAISE(ABORT,'retain stage history'); END;
-CREATE TRIGGER attention_input_immutable BEFORE UPDATE OF id,application_id,stage_run_id,artifact_hash,subject_type,subject_id,subject_version,title,detail,context_json,settings_revision,created_at ON attention_items
+CREATE TRIGGER attention_input_immutable BEFORE UPDATE OF id,application_id,stage_run_id,subject_type,subject_id,subject_version,title,detail,context_json,settings_revision,created_at ON attention_items
  BEGIN SELECT RAISE(ABORT,'immutable review input'); END;
 CREATE TRIGGER attention_no_delete BEFORE DELETE ON attention_items BEGIN SELECT RAISE(ABORT,'retain review history'); END;
 CREATE TRIGGER attempt_no_delete BEFORE DELETE ON application_attempts BEGIN SELECT RAISE(ABORT,'retain application history'); END;
@@ -227,6 +225,6 @@ CREATE TRIGGER attempt_input_immutable BEFORE UPDATE OF id,application_id,idempo
  BEGIN SELECT RAISE(ABORT,'immutable attempt input'); END;
 `;
 /** Append-only tables: no row is ever updated or deleted. */
-export const immutableTables = ["settings_revisions","artifacts","screenshots","receipts","events","source_policies","job_snapshots",
+export const immutableTables = ["settings_revisions","resume_texts","screenshots","receipts","events","source_policies","job_snapshots",
   "profile_revisions","bullet_revisions","template_revisions","resume_versions","review_decisions","screening_decisions",
   "tool_events","spawner_exchanges"];
