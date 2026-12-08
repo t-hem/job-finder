@@ -32,8 +32,14 @@ export function ownsProcess(entry: BrowserOwnership, ops: ProcessOps): boolean {
   if (!ops.isAlive(entry.pid)) return false;
   const commandLine = ops.commandLine(entry.pid);
   if (commandLine === null) return false;
-  const args = commandLine.includes("\0") ? commandLine.split("\0") : commandLine.split(/\s+/);
-  return args.includes(`--user-data-dir=${entry.profileDir}`);
+  // /proc/<pid>/cmdline is normally NUL-separated, but Chrome rewrites its own process title
+  // into one space-joined string (padded with NULs), so either separator can bound the flag.
+  const flag = `--user-data-dir=${entry.profileDir}`;
+  for (let at = commandLine.indexOf(flag); at !== -1; at = commandLine.indexOf(flag, at + 1)) {
+    const before = at === 0 ? "" : commandLine[at - 1]!, after = commandLine[at + flag.length] ?? "";
+    if ((before === "" || /[\0\s]/.test(before)) && (after === "" || /[\0\s]/.test(after))) return true;
+  }
+  return false;
 }
 
 export type ReapOutcome = "no_record" | "already_gone" | "unverified" | "killed" | "failed";

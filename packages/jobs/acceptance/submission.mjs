@@ -96,15 +96,21 @@ try{
  const store=new SettingsStore(path.join(dir,'jobs.sqlite'));
  const postings=new Postings(store.db);
  const library=new Library(store.db);
- const {jobId}=postings.ingest({adapterId:'fixture',company:'Acme',title:'Engineer',originalUrl:'https://acme.example/1',descriptionText:'Body',provenance:'browser'});
- const snapshotId=postings.recordSnapshot({jobId,purpose:'discovery',fetchedUrl:'u',finalUrl:'u',descriptionText:'Body text',screenshot:Buffer.from('RIFF\u0000\u0000\u0000\u0000WEBPfixture'),captureVersion:'browser:1',capture:{},completeness:'complete'}).snapshotId;
  const profile=library.addProfile({profileId:'primary',data:{contact:{name:'Ada'},facts:[],suggestions:[]}});
  const template=library.addTemplate({templateId:'base',data:{name:'Base',sections:[{id:'summary',title:'Summary',type:'facts',factKeys:['summary'],optional:true}]}});
  const resumeHash=new ResumeTexts(store.db).put(resumeText);
- store.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,stage_run_id,phase,source_json,selected_bullets_json,edits_json,text_hash,created_at)
-  VALUES('resume-1',?,?,?,NULL,NULL,'render','{}','[]','{}',?,?)`).run(snapshotId,profile.id,template.id,hashKey(resumeHash),new Date().toISOString());
- const applicationId=String(store.db.prepare('SELECT id FROM applications WHERE job_id=?').get(jobId).id);
- store.db.prepare('UPDATE applications SET selected_resume_id=? WHERE id=?').run('resume-1',applicationId);
+ // One application per scenario: an application that has been sent is locked for good, so
+ // every scenario that sends (or might) needs its own job, capture and selected résumé.
+ const seed=name=>{
+  const {jobId}=postings.ingest({adapterId:'fixture',company:'Acme',title:`Engineer (${name})`,originalUrl:`https://acme.example/${name}`,descriptionText:'Body',provenance:'browser'});
+  const snapshotId=postings.recordSnapshot({jobId,purpose:'discovery',fetchedUrl:'u',finalUrl:'u',descriptionText:`Body text for ${name}`,screenshot:Buffer.from('RIFF\u0000\u0000\u0000\u0000WEBPfixture'),captureVersion:'browser:1',capture:{},completeness:'complete'}).snapshotId;
+  store.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,stage_run_id,phase,source_json,selected_bullets_json,edits_json,text_hash,created_at)
+   VALUES(?,?,?,?,NULL,NULL,'render','{}','[]','{}',?,?)`).run(`resume-${name}`,snapshotId,profile.id,template.id,hashKey(resumeHash),new Date().toISOString());
+  const id=String(store.db.prepare('SELECT id FROM applications WHERE job_id=?').get(jobId).id);
+  store.db.prepare('UPDATE applications SET selected_resume_id=? WHERE id=?').run(`resume-${name}`,id);
+  return id;
+ };
+ const apps=Object.fromEntries(['first','held','silent','inProcess','rejected','native'].map(name=>[name,seed(name)]));
  store.close();
 
  const child=spawn(process.execPath,[path.join(here,'../dist/index.js')],{env:{...process.env,JOBS_DIR:dir},stdio:['ignore','pipe','pipe']});
@@ -121,23 +127,23 @@ try{
  await allow();
 
  let letter=0;
- const prepare=async(formUrl=`${origin}/apply`)=>{
+ const prepare=async(applicationId,formUrl=`${origin}/apply`)=>{
   letter++;
   const outcome=await api(base,`/api/applications/${applicationId}/prepare`,{adapterId:'fixture-form',formUrl,answers:{name:'Ada Lovelace',email:'ada@example.test',coverLetter:`Letter ${letter}`}});
   assert.equal(outcome.body.state,'draft',JSON.stringify(outcome.body));
-  return outcome.body;
+  return {...outcome.body,applicationId};
  };
- const approve=async attemptId=>{const pkg=(await api(base,`/api/applications/${applicationId}/package`)).body;
+ const approve=async({attemptId,applicationId})=>{const pkg=(await api(base,`/api/applications/${applicationId}/package`)).body;
   const result=await api(base,`/api/attempts/${attemptId}/approve`,{expectedManifestHash:pkg.attempt.manifest.manifestHash,reason:'Reviewed the package'});
   assert.equal(result.status,200,JSON.stringify(result.body));return pkg.attempt.manifest.manifestHash;};
  const submit=attemptId=>api(base,`/api/attempts/${attemptId}/submit`,{});
  const seen=async()=>await (await fetch(`${origin}/__record`)).json();
 
  // An approved attempt sends exactly once, re-filling the live form with the saved answers.
- const first=await prepare();
+ const first=await prepare(apps.first);
  assert.equal((await submit(first.attemptId)).body.blocked.code,'approval_required','an unapproved attempt is never sent');
  assert.equal((await seen()).submissions,0);
- await approve(first.attemptId);
+ await approve(first);
  const sent=await submit(first.attemptId);
  assert.equal(sent.body.state,'submitted',JSON.stringify(sent.body));
  assert.ok(sent.body.receiptHash,'the observed confirmation is stored as the receipt');
@@ -146,33 +152,35 @@ try{
  assert.equal(server1.lastSubmit.fields.name,'Ada Lovelace','the send re-filled the live form from the saved answers');
  assert.equal(server1.lastSubmit.fields.coverLetter,'Letter 1');
  assert.equal(server1.lastSubmit.file.sha256,resumeHash,'the exact resume bytes were uploaded again for the send');
- assert.equal(server1.lastSubmit.file.name,`resume-${applicationId.slice(0,8)}.txt`);
+ assert.equal(server1.lastSubmit.file.name,`resume-${apps.first.slice(0,8)}.txt`);
 
- // A double click cannot send twice.
+ // A double click cannot send twice, and a sent application cannot be prepared again.
  const again=await submit(first.attemptId);
  assert.ok(again.body.blocked,'a second send of the same attempt is refused');
  assert.equal((await seen()).submissions,1,'exactly one submission reached the site');
+ const relocked=await api(base,`/api/applications/${apps.first}/prepare`,{adapterId:'fixture-form',formUrl:`${origin}/apply`,answers:{name:'Ada Lovelace',email:'ada@example.test'}});
+ assert.equal(relocked.body.error?.code,'application_locked','a sent application is never prepared again');
 
  // Tightening the site policy blocks a newly approved send.
  await policy({prepare:true,fill:true,upload:true,submit:false});
- const tightened=await prepare();
- await approve(tightened.attemptId);
+ const tightened=await prepare(apps.held);
+ await approve(tightened);
  const refused=await submit(tightened.attemptId);
  assert.equal(refused.body.blocked.code,'policy_forbids_submission');
  assert.equal((await seen()).submissions,1);
 
  // Draft-only mode sends nothing even with an approval and a permissive policy.
  await allow();
- const draftOnly=await prepare();
- await approve(draftOnly.attemptId);
+ const draftOnly=await prepare(apps.held);
+ await approve(draftOnly);
  await save({mode:'draft'});
  assert.equal((await submit(draftOnly.attemptId)).body.blocked.code,'mode_draft_only');
  await save({mode:'review'});
  assert.equal((await seen()).submissions,1);
 
  // A page that shows no confirmation is not a success: the send happened, the outcome is unknown.
- const silent=await prepare(`${origin}/apply-silent`);
- await approve(silent.attemptId);
+ const silent=await prepare(apps.silent,`${origin}/apply-silent`);
+ await approve(silent);
  const unknown=await submit(silent.attemptId);
  assert.equal(unknown.body.state,'unknown',JSON.stringify(unknown.body));
  assert.equal((await seen()).submissions,2,'the site did receive it; only the receipt is missing');
@@ -185,16 +193,16 @@ try{
  assert.equal((await api(base,'/api/submissions')).body.awaitingReconciliation.length,0);
 
  // An adapter that cannot send is refused even in review mode with permission granted.
- const inProcess=await api(base,`/api/applications/${applicationId}/prepare`,{adapterId:'fixture',formUrl:`${origin}/apply`,answers:{name:'Ada',email:'ada@example.test'}});
+ const inProcess=await api(base,`/api/applications/${apps.inProcess}/prepare`,{adapterId:'fixture',formUrl:`${origin}/apply`,answers:{name:'Ada',email:'ada@example.test'}});
  assert.equal(inProcess.body.state,'draft');
- const inProcessPkg=(await api(base,`/api/applications/${applicationId}/package`)).body;
+ const inProcessPkg=(await api(base,`/api/applications/${apps.inProcess}/package`)).body;
  await api(base,`/api/attempts/${inProcess.body.attemptId}/approve`,{expectedManifestHash:inProcessPkg.attempt.manifest.manifestHash,reason:'ok'});
  assert.equal((await submit(inProcess.body.attemptId)).body.blocked.code,'adapter_cannot_submit');
  assert.equal((await seen()).submissions,2);
 
  // A site that rejects the submission is recorded as a rejection, not a success.
- const rejected=await prepare(`${origin}/apply-reject`);
- await approve(rejected.attemptId);
+ const rejected=await prepare(apps.rejected,`${origin}/apply-reject`);
+ await approve(rejected);
  const rejectedResult=await submit(rejected.attemptId);
  assert.equal(rejectedResult.body.state,'rejected',JSON.stringify(rejectedResult.body));
  assert.equal((await seen()).submissions,3);
@@ -202,11 +210,11 @@ try{
  // A native form: preparing never presses a control that could submit, the send presses the
  // application form's own submit control (not the search form), and the confirmation is read
  // from the page the click navigated to.
- const native=await prepare(`${origin}/native`);
+ const native=await prepare(apps.native,`${origin}/native`);
  let nativeSeen=await seen();
  assert.equal(nativeSeen.native,0,'preparation must not submit a native form through a submit-typed preview control');
  assert.equal(nativeSeen.searches,0);
- await approve(native.attemptId);
+ await approve(native);
  const nativeSent=await submit(native.attemptId);
  assert.equal(nativeSent.body.state,'submitted',JSON.stringify(nativeSent.body));
  assert.equal(nativeSent.body.externalId,'NATIVE-1','the confirmation came from the page the submit navigated to');
@@ -214,7 +222,7 @@ try{
  assert.equal(nativeSeen.native,1);
  assert.equal(nativeSeen.searches,0,'the search form elsewhere on the page was never submitted');
  assert.match(nativeSeen.lastNative,/Ada Lovelace/);
- assert.match(nativeSeen.lastNative,new RegExp(`filename="resume-${applicationId.slice(0,8)}\\.txt"`));
+ assert.match(nativeSeen.lastNative,new RegExp(`filename="resume-${apps.native.slice(0,8)}\\.txt"`));
 
  console.log('submission acceptance: ALL PASS');
 }finally{

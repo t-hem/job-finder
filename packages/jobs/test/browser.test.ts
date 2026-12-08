@@ -32,6 +32,9 @@ test("ownership is proven by the profile directory, never by the PID alone", () 
   assert.equal(ownsProcess(entry, fakeOps({ alive: false, commandLine: null }).ops), false);
   assert.equal(ownsProcess(entry, fakeOps({ alive: true, commandLine: `/chrome --user-data-dir=${PROFILE}-other` }).ops), false);
   assert.equal(ownsProcess(entry, fakeOps({ alive: true, commandLine: `/chrome\0--user-data-dir=${PROFILE}\0--headless\0` }).ops), true);
+  // Chrome rewrites its process title: one space-joined string padded with NULs.
+  assert.equal(ownsProcess(entry, fakeOps({ alive: true, commandLine: `/opt/google/chrome/chrome --headless --user-data-dir=${PROFILE} --remote-debugging-port=0\0\0\0` }).ops), true);
+  assert.equal(ownsProcess(entry, fakeOps({ alive: true, commandLine: `/opt/google/chrome/chrome --user-data-dir=${PROFILE}-other --headless\0\0` }).ops), false);
 });
 
 test("an unverifiable live PID is dropped, and nothing is signalled", async () => {
