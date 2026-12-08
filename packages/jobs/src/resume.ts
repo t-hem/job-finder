@@ -136,10 +136,10 @@ export class ResumeRenderer {
 
   /**
    * Stores an explicit selection as an immutable resume version. `phase` distinguishes a
-   * deterministic render from a model build/edit pass; `agentRunId` links it to the run.
+   * deterministic render from a model build/edit pass; `stageRunId` links it to the stage that produced it.
    */
   persist(input: { jobSnapshotId: string; profileId: string; templateId: string; structured: StructuredResume; selectedBullets: SelectedBullet[]; text: string;
-    phase?: "build" | "edit" | "render"; agentRunId?: string | null; parentResumeId?: string | null; edits?: unknown }): RenderedResume {
+    phase?: "build" | "edit" | "render"; stageRunId?: string | null; parentResumeId?: string | null; edits?: unknown }): RenderedResume {
     const { structured, selectedBullets, text } = input;
     const phase = input.phase ?? "render";
     return transaction(this.db, () => {
@@ -153,10 +153,10 @@ export class ResumeRenderer {
       }
       const textArtifactHash = this.artifacts.put(Buffer.from(text, "utf8"), "text/plain; charset=utf-8", "resume-text").hash;
       const id = randomUUID();
-      this.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,agent_run_id,
+      this.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,stage_run_id,
         phase,source_json,selected_bullets_json,edits_json,text_artifact_hash,pdf_artifact_hash,created_at)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL,?)`).run(id, input.jobSnapshotId, input.profileId, input.templateId,
-        input.parentResumeId ?? null, input.agentRunId ?? null, phase, sourceJson, selectedJson,
+        input.parentResumeId ?? null, input.stageRunId ?? null, phase, sourceJson, selectedJson,
         JSON.stringify(input.edits ?? {}), textArtifactHash, new Date(this.now()).toISOString());
       event(this.db, "resume.rendered", "resume", id, { jobSnapshotId: input.jobSnapshotId, profileRevisionId: input.profileId, templateRevisionId: input.templateId, phase, missing: structured.missing }, this.now());
       return { resumeVersionId: id, textArtifactHash, text, structured, selectedBullets, created: true };

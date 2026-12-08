@@ -100,7 +100,7 @@ test("screening decisions persist, drive application state, and are immutable", 
   assert.ok(row.reasons.some(reason => reason.code === "keywords_mismatch"));
   assert.equal(store.db.prepare("SELECT state FROM applications WHERE job_id=?").get(jobId)!.state, "skipped");
   assert.throws(() => store.db.prepare("UPDATE screening_decisions SET decision='eligible'").run(), /immutable/);
-  assert.throws(() => store.db.prepare("DELETE FROM screening_decisions").run(), /retain/);
+  assert.throws(() => store.db.prepare("DELETE FROM screening_decisions").run(), /immutable/);
   // Operator re-screening without captured text is honest: needs review, not a mismatch.
   assert.equal(screening.screenStored(jobId, { settingsRevision: 1 }).decision, "needs_review");
 });

@@ -41,7 +41,7 @@ test("standalone settings are authenticated, versioned, durable and fail closed"
  }
  const initial=(await app.inject({url:"/api/settings",headers})).json();
  assert.equal(initial.value.enabled,false);assert.equal(initial.value.paused,true);
- assert.ok(Object.values(initial.value.reviewGates).every(Boolean));
+ assert.deepEqual(initial.value.reviews, { resume: "auto", application: "required" });
  for(const mutate of [(s:Record<string,unknown>)=>{s["enabled"]="yes";},(s:Record<string,unknown>)=>{s["secret"]="never accept";},(s:Record<string,unknown>)=>{s["schemaVersion"]=2;}]){
   const value=structuredClone(initial.value);mutate(value);
   const result=await app.inject({method:"PUT",url:"/api/settings",headers,payload:{expectedRevision:1,value}});
@@ -56,7 +56,7 @@ test("standalone settings are authenticated, versioned, durable and fail closed"
  // Enabling jobs makes discovery available; with no enabled source there is nothing due.
  assert.equal(status.scheduler.state,"idle");assert.equal(status.scheduler.dispatchAvailable,true);
  assert.deepEqual(status.scheduler.dueSources,[]);
- assert.equal(status.capabilities.agents,false);
+ assert.equal(status.capabilities.agents,true);
  // Reopen with another connection: no host process or settings cache is required.
  const reopened=new SettingsStore(path.join(dir,"jobs.sqlite"));
  assert.deepEqual(reopened.current().value,next);reopened.close();
@@ -73,7 +73,7 @@ test("unknown database versions are refused without changing schema",()=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"jobs-future-"));const file=path.join(dir,"future.sqlite");
  try{
   const db=new DatabaseSync(file);db.exec("PRAGMA user_version=99");db.close();
-  const before=fs.readFileSync(file);assert.throws(()=>new SettingsStore(file),/Unsupported/);assert.deepEqual(fs.readFileSync(file),before);
+  const before=fs.readFileSync(file);assert.throws(()=>new SettingsStore(file),/newer than this app/);assert.deepEqual(fs.readFileSync(file),before);
  }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });
 test("jobs platform/runtime guard leaves the host's platform support independent",()=>{
@@ -81,27 +81,26 @@ test("jobs platform/runtime guard leaves the host's platform support independent
  assert.throws(()=>assertRuntime("linux","22.10.0"),/22.23/);
  assertRuntime("linux","22.23.2");
 });
-const session={id:"one",state:"running" as const,label:"fixture"};
-const fake:AgentSpawner={provider:"alternative",health:async()=>({available:true}),list:async()=>[session],inspect:async id=>id==="one"?session:null};
+const fake:AgentSpawner={provider:"alternative",create:async()=>({id:"one"}),stop:async()=>undefined};
 for(const provider of ["switchboard","alternative"]){
- test(`${provider} satisfies the same spawner observation contract`,async()=>{
+ test(`${provider} satisfies the same create/stop spawner contract`,async()=>{
   let calls=0;
   const options={baseUrl:"http://fixture.invalid",token:"private"};
   const fixtureFetch:typeof fetch=async(url,init)=>{
    calls++;assert.equal((init?.headers as Record<string,string>)["Authorization"],"Bearer private");
    const route=new URL(String(url)).pathname;
-   if(route==="/health")return Response.json({sessionCount:1});
-   if(route==="/sessions")return Response.json([{id:"one",status:"running",label:"fixture"}]);
-   return route.endsWith("/one")?Response.json({id:"one",status:"running",label:"fixture"}):new Response("",{status:404});
+   if(route==="/sessions"&&init?.method==="POST")return Response.json({id:"one",label:"fixture",status:"running"},{status:201});
+   if(route==="/sessions/one"&&init?.method==="DELETE")return new Response(null,{status:204});
+   return new Response("",{status:404});
   };
   const adapter=createSpawner(provider,options,{switchboard:opts=>new SwitchboardSpawner(opts,fixtureFetch),alternative:()=>fake});
   assert.equal(calls,0,"constructing an integration performs no background request");
-  assert.deepEqual(await adapter.health(),{available:true});assert.deepEqual(await adapter.list(),[session]);
-  assert.deepEqual(await adapter.inspect("one"),session);assert.equal(await adapter.inspect("missing"),null);
+  assert.equal((await adapter.create!({harness:"claude",cwd:"/tmp",label:"fixture"})).id,"one");
+  await adapter.stop!("one");
  });
 }
 test("unknown providers and aborted external requests fail visibly",async()=>{
  assert.throws(()=>createSpawner("missing",{baseUrl:"http://localhost",token:"secret"}),/Unknown/);
  const adapter=new SwitchboardSpawner({baseUrl:"http://localhost",token:"secret"},async()=>{throw Error("do not expose request credentials");});
- await assert.rejects(adapter.list(),/failed or was cancelled/);
+ await assert.rejects(adapter.create({harness:"claude",cwd:"/tmp",label:"x"}),/failed or was cancelled/);
 });

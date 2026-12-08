@@ -37,7 +37,7 @@ function fixture(t: TestContext, options: { maxCaptureAgeMs?: number; withSnapsh
   if (options.withResume !== false && snapshotId) {
     const hash = artifacts.put(Buffer.from("resume text", "utf8"), "text/plain", "resume-text").hash;
     const resumeId = "resume-1";
-    store.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,agent_run_id,phase,source_json,selected_bullets_json,edits_json,text_artifact_hash,pdf_artifact_hash,created_at)
+    store.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,stage_run_id,phase,source_json,selected_bullets_json,edits_json,text_artifact_hash,pdf_artifact_hash,created_at)
       VALUES(?,?,?,?,NULL,NULL,'render','{}','[]','{}',?,NULL,?)`).run(resumeId, snapshotId, profile.id, template.id, hash, new Date(NOW).toISOString());
     store.db.prepare("UPDATE applications SET selected_resume_id=? WHERE id=?").run(resumeId, application.id);
   }
@@ -182,7 +182,7 @@ test("CAPTCHA, forbidden automation and a manual adapter produce durable inbox h
   }
   const { preparation, applicationId, store } = fixture(t);
   const openHandoffs = () => store.db.prepare("SELECT count(*) AS n FROM attention_items WHERE subject_type='application-handoff' AND state='open'").get()!.n;
-  const waiting = () => store.db.prepare("SELECT count(*) AS n FROM tasks WHERE kind='application:needs-input' AND state='waiting_review'").get()!.n;
+  const waiting = () => store.db.prepare("SELECT count(*) AS n FROM attention_items WHERE subject_type='application-handoff' AND state='open'").get()!.n;
   for (let i = 0; i < 3; i++) await preparation.prepare(run(applicationId, { captcha: true }, { name: "Ada", workAuth: "yes" }));
   assert.equal(openHandoffs(), 1, "retrying against the same CAPTCHA keeps one inbox item");
   assert.equal(waiting(), 1);

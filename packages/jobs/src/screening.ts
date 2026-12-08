@@ -4,6 +4,7 @@ import { transaction } from "./database.js";
 import { event } from "./events.js";
 import { AppError } from "./errors.js";
 import { extractSalaryText, normalizeSalary, screenJob, type Decision, type Reason, type ScreeningResult, type Filters } from "./filtering.js";
+import { enterStage } from "./history.js";
 
 export type ScreeningRow = {
   id: string; jobId: string; sourceId: string | null; decision: Decision; score: number;
@@ -49,6 +50,13 @@ export class Screening {
     // `submitted`/`approved` applications are never reverted by a screening pass.
     this.db.prepare(`UPDATE applications SET state=COALESCE(?,state), block_reason=?, updated_at=?
       WHERE job_id=? AND state IN('discovered','captured','screened','skipped','needs_input')`).run(state, block, time, jobId);
+    // Excluding or skipping a job is a stage of its own; an eligible verdict changes nothing.
+    if (decision === "excluded" || decision === "skipped") {
+      const application = this.db.prepare("SELECT id,state FROM applications WHERE job_id=?").get(jobId);
+      if (application && application["state"] === "skipped")
+        enterStage(this.db, { applicationId: String(application["id"]), stage: decision, by: decision === "skipped" ? "you" : "screening",
+          detail: reasons.map(reason => reason.detail).join("; ").slice(0, 500), at: Date.parse(time) });
+    }
   }
 
   /** Screen from stored data: latest snapshot text when present, else nothing invented. */

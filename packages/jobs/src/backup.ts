@@ -72,12 +72,11 @@ export function restoreBackup(source:string,destination:string):void{
     try{
       const settings=store.current();store.update(settings.revision,{...settings.value,enabled:false,paused:true},"restore");
       transaction(store.db,()=>{
-        store.db.prepare(`UPDATE tasks SET state=CASE WHEN effect_class='submission' THEN 'unknown' ELSE 'blocked' END,
-          fence=fence+1,lease_owner=NULL,scheduler_generation=NULL,lease_expires_at=NULL,
-          error_json=?,updated_at=? WHERE state IN('queued','running','waiting_review','submitting')`)
-          .run(JSON.stringify({code:"restored_archive",message:"Explicit reconciliation/review required before any resumed work"}),new Date().toISOString());
+        // Session tokens belong to the original service: none of them works against the copy.
+        // Stages keep their progress and can be resumed or handed off once jobs are re-enabled.
+        const revoked=Number(store.db.prepare("UPDATE agent_sessions SET state='closed',closed_at=? WHERE state IN('requested','open')").run(new Date().toISOString()).changes);
         store.db.exec("DELETE FROM scheduler_lock");
-        event(store.db,"archive.restored","database","main",{databaseHash:raw.databaseHash,dispatch:"disabled",tasks:"reconciliation_required"});
+        event(store.db,"archive.restored","database","main",{databaseHash:raw.databaseHash,dispatch:"disabled",sessionsRevoked:revoked});
       });
     }finally{store.close();}
     flushDirectory(path.join(staging,"artifacts"));flushDirectory(staging);

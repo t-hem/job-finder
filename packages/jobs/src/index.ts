@@ -25,9 +25,8 @@ async function main(): Promise<void> {
   const swept=readOnly ? { swept: 0 } : services.submission.sweepStale({interrupted:true});
   if(swept.swept)console.log(`Unconfirmed submissions now await reconciliation: ${swept.swept}`);
 
-  // The background worker: discovery on its interval, queued tailoring stages, and
-  // reconciliation of agent children a previous process left running. Each pass re-reads
-  // enable/pause, so disabling jobs stops new work without a restart.
+  // The background worker: discovery on its interval and dispatch of pending agent stages.
+  // Each pass re-reads enable/pause, so disabling jobs stops new work without a restart.
   const worker=new JobsWorker(services,{owner:`jobs-worker-${process.pid}`});
   const app=buildServer(config,store,dir,{services});
   try { await app.listen({host:"127.0.0.1",port:config.port}); }
@@ -38,7 +37,7 @@ async function main(): Promise<void> {
   let closing=false;
   for(const signal of ["SIGTERM","SIGINT"] as const)process.on(signal,()=>{
     if(closing)return;closing=true;
-    // Order matters: the worker settles (agents are left running for the next start) while the
+    // Order matters: the worker settles (agents keep working; their MCP calls resume on restart) while the
     // database is still open; the server then drains requests and closes the database; the
     // browser goes last because a draining request may still be using it.
     void (async()=>{

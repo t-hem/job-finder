@@ -1,47 +1,56 @@
 import os from "node:os";
 import path from "node:path";
 
+export type ReviewPolicy = "required" | "auto";
 export type Settings = {
   schemaVersion: 1;
   enabled: boolean;
   paused: boolean;
+  /** `draft` never sends; `review` and `automatic` may, subject to `reviews.application`. */
   mode: "draft" | "review" | "automatic";
-  reviewGates: { discovery: boolean; resumeBuild: boolean; resumeEdit: boolean; preparation: boolean; submission: boolean };
-  /** `provider`/`invocationAdapter` name registered implementations; swap without code changes. */
-  spawner: { provider: string; baseUrl: string; agent: string;
-    /** No longer used: the spawner translates requests for its harness. Accepted so older saved settings still load. */
-    invocationAdapter?: string;
+  /**
+   * Which results wait for you. `auto` approves immediately and records it as automatic in
+   * the history; `required` opens a review that blocks the next step until decided.
+   */
+  reviews: { resume: ReviewPolicy; application: ReviewPolicy };
+  /** `provider` names a registered implementation; swap without code changes. */
+  spawner: { provider: string; baseUrl: string;
     /** MCP address agents use to reach the run bridge; default is this service on loopback. */
     bridgeUrl?: string;
-    /** Working directory for spawned agents; default is the run's directory. */
+    /** Working directory for spawned agents; default is a directory per stage run. */
     agentCwd?: string;
-    /** How long a run may take before it is stopped; default 20 minutes (24 hours for manual). */
-    timeoutMinutes?: number };
+    /** At most this many agent sessions working at once; idle ones do not count. */
+    maxConcurrent: number;
+    /** A session with no tool call for this long counts as idle: shown, resumable, not counted. */
+    idleMinutes: number;
+    /** Start a new session for idle stage runs automatically (at most 3 times per run). */
+    autoResume: boolean };
   personaDirectory: string;
 };
 export const defaultSettings = (): Settings => ({
   schemaVersion: 1, enabled: false, paused: true, mode: "draft",
-  reviewGates: {discovery:true, resumeBuild:true, resumeEdit:true, preparation:true, submission:true},
-  spawner: {provider:"switchboard",baseUrl:"http://127.0.0.1:7777",agent:"claude"},
+  reviews: { resume: "auto", application: "required" },
+  spawner: { provider: "switchboard", baseUrl: "http://127.0.0.1:7777", maxConcurrent: 4, idleMinutes: 30, autoResume: false },
   personaDirectory: path.join(os.homedir(), ".switchboard", "personas"),
 });
-const object = (properties: Record<string, unknown>) => ({
-  type:"object", additionalProperties:false, required:Object.keys(properties), properties,
+const object = (properties: Record<string, unknown>, optional: string[] = []) => ({
+  type:"object", additionalProperties:false, required:Object.keys(properties).filter(key => !optional.includes(key)), properties,
 });
+const policy = { enum: ["required", "auto"] };
 export const settingsSchema = object({
   schemaVersion: {const:1}, enabled:{type:"boolean"}, paused:{type:"boolean"},
   mode:{enum:["draft","review","automatic"]},
-  reviewGates:object(Object.fromEntries(["discovery","resumeBuild","resumeEdit","preparation","submission"].map(k=>[k,{type:"boolean"}]))),
+  reviews: object({ resume: policy, application: policy }),
   // Provider ids are validated against the registered adapters at save time in server.ts.
-  spawner:{type:"object",additionalProperties:false,required:["provider","baseUrl","agent"],properties:{
+  spawner: object({
     provider:{type:"string",pattern:"^[a-z0-9][a-z0-9-]{0,31}$"},
     baseUrl:{type:"string",format:"uri",pattern:"^https?://",maxLength:2048},
-    agent:{type:"string",minLength:1,maxLength:100},
-    invocationAdapter:{type:"string",pattern:"^[a-z0-9][a-z0-9-]{0,31}$"},
     bridgeUrl:{type:"string",format:"uri",pattern:"^https?://",maxLength:2048},
     agentCwd:{type:"string",pattern:"^/",minLength:1,maxLength:4096},
-    timeoutMinutes:{type:"integer",minimum:1,maximum:10080},
-  }},
+    maxConcurrent:{type:"integer",minimum:1,maximum:100},
+    idleMinutes:{type:"integer",minimum:1,maximum:10080},
+    autoResume:{type:"boolean"},
+  }, ["bridgeUrl","agentCwd"]),
   personaDirectory:{type:"string",pattern:"^/",minLength:1,maxLength:4096},
 });
 export const settingsUpdateSchema = object({

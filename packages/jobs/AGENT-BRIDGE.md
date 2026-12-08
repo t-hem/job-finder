@@ -1,76 +1,118 @@
-# Agent runs: the run bridge and the spawner request
+# Stages, sessions and the MCP bridge
 
-A tailoring stage runs as one **agent run**. This app never builds a command line and never
-shares files with the agent. It sends one harness-agnostic request, serves the run's tools
-over MCP, and takes the result back through those tools.
+Agent work is split into **stages** (`assemble`, `edit`, …). This app holds all state; the
+work happens in whatever harness the spawner starts. Nothing here holds a process, a thread
+or a poll loop per agent.
 
-## The run bridge (MCP)
+## Lifecycle
 
-`POST /mcp` is a stateless MCP endpoint (Streamable HTTP, JSON responses; `initialize`,
-`ping`, `tools/list`, `tools/call`). Each run gets its own bearer token (`jrt_…`):
+- **Stage run** (`stage_runs`): one unit of work for one application:
+  `pending → dispatched → done | failed | cancelled`.
+  - Its persona, skills, instructions, harness, model and tools are snapshotted when it is
+    created.
+  - Its result is stored once.
+- **Session** (`agent_sessions`): one agent working on a stage run, with its own token.
+  - Sessions are disposable. Starting a new one marks the previous session `replaced`,
+    which revokes its token.
+  - A new session happens on resume, auto-resume or handoff.
+  - Only the token's SHA-256 is stored.
+- **Dispatch:** each worker tick starts sessions for pending stages, up to
+  `spawner.maxConcurrent`.
+  - Each session is one `POST /sessions` to the spawner. That is the whole request.
+  - Stages of different applications run in parallel.
+  - A refused create puts the stage back in line with a growing delay (capped at 30 minutes).
+- **Liveness:** every MCP call updates `last_activity_at`. There is no status polling.
+  - A stage with no call for `spawner.idleMinutes` is shown as idle and stops counting against
+    the limit.
+  - With `spawner.autoResume`, an idle stage gets a new session, at most 3 times.
+- **Resume:** a new session continues where the last one stopped.
+  - Every tool call is in `tool_events`, and the draft is rebuilt by replaying them.
+  - `get_task` reports progress: the session number, earlier calls, and a draft preview.
+  - This covers an agent that ran out of tokens and picks up tomorrow, and a crashed PTY.
+- **Completion:** the stage's submit tool (`finalize_resume`, `submit_edits`) does all of
+  the following in one transaction:
+  - validates the result against the stage's stored inputs;
+  - stores the result;
+  - finishes the stage and closes its sessions;
+  - applies the review policy;
+  - creates the next stage.
 
-- Only the token's SHA-256 is stored on the run. The token itself sits in the run directory
-  (owner-only) so a manual handoff can be shown again.
-- The token works only while the run is `prepared`/`starting`/`running` and before its
-  deadline. The operator's service token does not open the bridge, and a run token does not
-  open `/api`.
-- Every call, accepted or rejected, is written to `tool_events` as it happens.
-- If the service restarts mid-run, the draft is rebuilt from those recorded calls.
+  A rejected result comes back as a tool error, so the agent can fix it and resubmit. After
+  commit, the spawner is asked to stop the session.
 
-Tools by stage (required tools are always offered; the others follow the persona's `tools`):
+## The bridge (MCP)
+
+`POST /mcp` is a stateless MCP endpoint (Streamable HTTP, JSON responses).
+- The bearer is the session token (`jrt_…`).
+- It works only while the session is current and the stage is not finished. A replaced
+  session gets 410.
+- The service token does not open the bridge, and a session token does not open `/api`.
 
 | Stage | Tools |
 |---|---|
 | assemble | `get_task`, `list_templates`, `find_bullets`, `select_bullet`, `order_sections`, `render_preview`, **`finalize_resume`** |
 | edit | `get_task`, **`get_assembled_resume`**, **`submit_edits`** |
 
-`finalize_resume` and `submit_edits` validate the result against the run's stored inputs and
-store it once on the run (`agent_runs.result_json`). A rejected result comes back to the agent
-as a tool error, so it can correct and resubmit. The runner accepts as soon as a result is
-stored (re-validating it), whether or not the agent session has exited. A session that ends
-without a result is a failed run.
+## Reviews
+
+`settings.reviews.resume` and `settings.reviews.application` are each `required` or `auto`.
+An application can override either one on its own page (`POST /api/work/:id/policy`).
+- **Auto:** recorded as a decision with the reason "Auto-approved: this review is set to
+  auto".
+- **Required:** opens a review item that waits for you. You can approve it individually, in
+  bulk, or with a lazy pass (recorded as such).
+- **Unattended sends** still need the site policy's `autoSubmit`.
+
+## Stage history
+
+`stage_history` has one row per stage an application entered: the stage name, when it was
+entered and by whom, what produced the result, the outcome, the result and its artifact
+paths.
+- Stage names are free strings, and nothing validates transitions. A new stage is added by
+  writing its name.
+- A finished row never changes.
+- An application's page is these rows. `GET /api/stats` (counts, median durations,
+  outcomes per stage) is a query over them.
 
 ## The spawner request
 
-`POST /sessions` to the configured spawner carries everything; nothing in it points at this
-machine's files:
+The request carries everything, and nothing in it points at this machine's files:
 
 ```json
 {
   "harness": "pi",
   "model": "openrouter/deepseek/deepseek-v4.1-flash",
-  "cwd": "<settings.spawner.agentCwd, default the run directory>",
-  "label": "jobs:<application>:tailor:<stage>:<runId>",
-  "prompt": "<persona + skills + task + 'call get_task first…'>",
+  "cwd": "<spawner.agentCwd, default <data>/stages/<stageRunId>>",
+  "label": "jobs:<application>:<stage>:<sessionId>",
+  "prompt": "<persona + skills + instructions + 'call get_task first…'>",
   "mcpServers": [{ "name": "job-finder", "transport": "http", "url": "<bridge URL>",
                    "headers": { "Authorization": "Bearer jrt_…" } }],
-  "tools": ["get_task", "list_templates", "…", "finalize_resume"],
-  "idempotencyKey": "jobs:<task>:<stage>:<attempt>"
+  "tools": ["get_task", "…", "finalize_resume"],
+  "idempotencyKey": "<sessionId>"
 }
 ```
 
-The spawner turns this into its harness's own form: a model flag, an MCP config file or
-extension, tool allowlists (tool names are unprefixed MCP names), and prompt delivery.
-**Switchboard does not support `model`, `prompt`, `mcpServers` or `tools` yet.** Until it
-does, a Switchboard-spawned run starts the agent without its instructions or tools, and the
-run fails at its deadline. That work belongs in Switchboard, not here.
+A spawner needs only `POST /sessions` (returning an `id`) and `DELETE /sessions/:id`. The
+spawner translates the request for its harness. **Switchboard does not yet honour `model`,
+`prompt`, `mcpServers` or `tools`.** That work belongs in Switchboard.
 
-Settings (`spawner`): `bridgeUrl` sets the MCP address agents use (default
-`http://127.0.0.1:<port>/mcp`; set it if the agent runs elsewhere). `agentCwd` sets the
-working directory. `timeoutMinutes` defaults to 20 minutes, or 24 hours for the manual
-provider. `invocationAdapter` is ignored and only accepted so older settings still load.
+Settings (`spawner`):
+- `bridgeUrl`: the MCP address agents use. Default `http://127.0.0.1:<port>/mcp`.
+- `agentCwd`
+- `maxConcurrent`: default 4.
+- `idleMinutes`: default 30.
+- `autoResume`: default off.
 
-## Exchange log
+## Exchange log and handoff
 
-Every HTTP request to the spawner and its response (status, body or error, timing) is stored
-in `spawner_exchanges`, tied to its run where possible. `GET /api/runs/:id` includes them,
-and `GET /api/spawner/exchanges?limit=N` lists the newest. Run tokens in request bodies are
-redacted, and the spawner's own bearer is never logged. Repeated identical status polls are
-collapsed, so a poll is kept only when its answer changes.
+Every request to the spawner and its response are stored in `spawner_exchanges` against
+their session and stage, with tokens redacted. They are shown on the stage page
+(`GET /api/stages/:id`) and listed by `GET /api/spawner/exchanges`.
 
-## Manual provider
+`POST /api/stages/:id/handoff` starts a manual session and returns, once:
+- the prompt;
+- the MCP URL and header;
+- a `claude mcp add …` line.
 
-Set `spawner.provider` to `manual` (no spawner token needed). A run then spawns nothing and
-waits for its result. `GET /api/runs/:id/handoff` returns the prompt, the MCP URL and header,
-and a ready-made `claude mcp add …` line. Paste these into any MCP-capable agent session; the
-run completes when that agent's submit tool succeeds.
+Paste them into any MCP-capable agent. With `spawner.provider` set to `manual`, every stage
+waits for this.

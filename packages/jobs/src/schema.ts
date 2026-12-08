@@ -1,5 +1,17 @@
-/** Version 2 domain schema. Every historical input/output is retained, not overwritten. */
-export const workflowSchema = `
+/**
+ * The jobs schema. Every historical input and output is retained, not overwritten.
+ *
+ * Agent work is modelled as stage runs, not processes. A stage run is one unit of work for
+ * one application (assemble a resume, edit it, ...) whose state and progress live here. An
+ * agent session is only whoever is working on it right now: sessions are disposable, each
+ * has its own token, and starting a new one revokes the last, so a crashed or exhausted
+ * agent is replaced without losing the stage's progress.
+ */
+export const schema = `
+CREATE TABLE settings_revisions (
+ revision INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL,
+ actor TEXT NOT NULL, value_json TEXT NOT NULL CHECK(json_valid(value_json))
+);
 CREATE TABLE artifacts (
  hash TEXT PRIMARY KEY NOT NULL CHECK(length(hash)=64 AND hash NOT GLOB '*[^0-9a-f]*'),
  mime_type TEXT NOT NULL, size_bytes INTEGER NOT NULL CHECK(size_bytes>=0),
@@ -71,40 +83,38 @@ CREATE TABLE template_revisions (
  id TEXT PRIMARY KEY NOT NULL, template_id TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision>0),
  data_json TEXT NOT NULL CHECK(json_valid(data_json)), created_at TEXT NOT NULL, UNIQUE(template_id,revision)
 );
-CREATE TABLE tasks (
- id TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL,
- effect_class TEXT NOT NULL CHECK(effect_class IN('preparation','submission')),
- state TEXT NOT NULL CHECK(state IN('queued','running','waiting_review','blocked','succeeded','failed','cancelled','submitting','unknown')),
- parent_task_id TEXT REFERENCES tasks(id), settings_revision INTEGER NOT NULL REFERENCES settings_revisions(revision),
- input_json TEXT NOT NULL CHECK(json_valid(input_json)), result_json TEXT CHECK(result_json IS NULL OR json_valid(result_json)),
- error_json TEXT CHECK(error_json IS NULL OR json_valid(error_json)),
- attempt INTEGER NOT NULL DEFAULT 0 CHECK(attempt>=0), max_attempts INTEGER NOT NULL CHECK(max_attempts>0),
- available_at INTEGER NOT NULL, lease_owner TEXT, scheduler_generation INTEGER,
- lease_expires_at INTEGER, fence INTEGER NOT NULL DEFAULT 0,
- created_at TEXT NOT NULL, updated_at TEXT NOT NULL
-);
-CREATE INDEX tasks_ready ON tasks(state,available_at,created_at);
 CREATE TABLE scheduler_lock (
  name TEXT PRIMARY KEY NOT NULL CHECK(name='main'), owner TEXT NOT NULL,
  generation INTEGER NOT NULL CHECK(generation>0), lease_expires_at INTEGER NOT NULL
 );
-CREATE TABLE agent_runs (
- id TEXT PRIMARY KEY NOT NULL, task_id TEXT NOT NULL REFERENCES tasks(id), attempt INTEGER NOT NULL,
- state TEXT NOT NULL CHECK(state IN('prepared','starting','running','exited','lost','cancelled','unknown')),
- spawner_provider TEXT NOT NULL, spawner_instance TEXT NOT NULL, spawner_session_id TEXT,
- process_identity TEXT, parent_run_id TEXT REFERENCES agent_runs(id), run_directory TEXT NOT NULL,
- deadline_at INTEGER NOT NULL, created_at TEXT NOT NULL, finished_at TEXT,
- persona_text TEXT NOT NULL, skills_json TEXT NOT NULL CHECK(json_valid(skills_json)), prompt_text TEXT NOT NULL,
- agent TEXT NOT NULL, model TEXT NOT NULL, tools_json TEXT NOT NULL CHECK(json_valid(tools_json)),
- permissions_json TEXT NOT NULL CHECK(json_valid(permissions_json)), revision_hashes_json TEXT NOT NULL CHECK(json_valid(revision_hashes_json)),
+CREATE TABLE stage_runs (
+ id TEXT PRIMARY KEY NOT NULL, application_id TEXT NOT NULL REFERENCES applications(id),
+ stage TEXT NOT NULL, parent_stage_run_id TEXT REFERENCES stage_runs(id),
+ state TEXT NOT NULL CHECK(state IN('pending','dispatched','done','failed','cancelled')),
+ input_json TEXT NOT NULL CHECK(json_valid(input_json)),
+ persona_id TEXT NOT NULL, persona_text TEXT NOT NULL, skills_json TEXT NOT NULL CHECK(json_valid(skills_json)),
+ instructions TEXT NOT NULL, harness TEXT NOT NULL, model TEXT NOT NULL,
+ tools_json TEXT NOT NULL CHECK(json_valid(tools_json)), permissions_json TEXT NOT NULL CHECK(json_valid(permissions_json)),
+ revision_hashes_json TEXT NOT NULL CHECK(json_valid(revision_hashes_json)),
  settings_revision INTEGER NOT NULL REFERENCES settings_revisions(revision),
- outcome_json TEXT CHECK(outcome_json IS NULL OR json_valid(outcome_json)),
- UNIQUE(task_id,attempt), UNIQUE(spawner_provider,spawner_instance,spawner_session_id)
+ result_json TEXT CHECK(result_json IS NULL OR json_valid(result_json)), result_at TEXT,
+ resume_version_id TEXT, outcome_json TEXT CHECK(outcome_json IS NULL OR json_valid(outcome_json)),
+ available_at INTEGER NOT NULL, dispatch_failures INTEGER NOT NULL DEFAULT 0, auto_resumes INTEGER NOT NULL DEFAULT 0,
+ last_activity_at INTEGER, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, finished_at TEXT
+);
+CREATE INDEX stage_runs_state ON stage_runs(state,available_at,created_at);
+CREATE INDEX stage_runs_application ON stage_runs(application_id,created_at);
+CREATE TABLE agent_sessions (
+ id TEXT PRIMARY KEY NOT NULL, stage_run_id TEXT NOT NULL REFERENCES stage_runs(id), sequence INTEGER NOT NULL,
+ provider TEXT NOT NULL, instance TEXT NOT NULL, external_id TEXT, token_hash TEXT NOT NULL UNIQUE,
+ state TEXT NOT NULL CHECK(state IN('requested','open','failed','replaced','closed')),
+ reason TEXT NOT NULL, error TEXT, created_at TEXT NOT NULL, closed_at TEXT, last_activity_at INTEGER,
+ UNIQUE(stage_run_id,sequence)
 );
 CREATE TABLE resume_versions (
  id TEXT PRIMARY KEY NOT NULL, job_snapshot_id TEXT NOT NULL REFERENCES job_snapshots(id),
  profile_revision_id TEXT NOT NULL REFERENCES profile_revisions(id), template_revision_id TEXT NOT NULL REFERENCES template_revisions(id),
- parent_resume_id TEXT REFERENCES resume_versions(id), agent_run_id TEXT REFERENCES agent_runs(id),
+ parent_resume_id TEXT REFERENCES resume_versions(id), stage_run_id TEXT REFERENCES stage_runs(id),
  phase TEXT NOT NULL CHECK(phase IN('build','edit','render')),
  source_json TEXT NOT NULL CHECK(json_valid(source_json)),
  selected_bullets_json TEXT NOT NULL CHECK(json_valid(selected_bullets_json)),
@@ -113,10 +123,12 @@ CREATE TABLE resume_versions (
 );
 CREATE TABLE applications (
  id TEXT PRIMARY KEY NOT NULL, job_id TEXT NOT NULL UNIQUE REFERENCES jobs(id),
- state TEXT NOT NULL CHECK(state IN('discovered','captured','screened','tailoring','preparing','review_required','approved','submitting','submitted','rejected','skipped','needs_input','retryable_failure','terminal_failure','cancelled','submission_unknown')),
+ state TEXT NOT NULL, current_stage TEXT,
  selected_resume_id TEXT REFERENCES resume_versions(id), policy_id TEXT REFERENCES source_policies(id),
  settings_revision INTEGER NOT NULL REFERENCES settings_revisions(revision),
- block_reason TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+ block_reason TEXT,
+ review_overrides_json TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(review_overrides_json)),
+ created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
 CREATE TABLE application_attempts (
  id TEXT PRIMARY KEY NOT NULL, application_id TEXT NOT NULL REFERENCES applications(id),
@@ -135,30 +147,76 @@ CREATE TABLE review_decisions (
  before_json TEXT NOT NULL CHECK(json_valid(before_json)), after_json TEXT NOT NULL CHECK(json_valid(after_json)),
  settings_revision INTEGER NOT NULL REFERENCES settings_revisions(revision), created_at TEXT NOT NULL
 );
+CREATE TABLE attention_items (
+ id TEXT PRIMARY KEY NOT NULL, application_id TEXT REFERENCES applications(id), stage_run_id TEXT REFERENCES stage_runs(id),
+ artifact_hash TEXT REFERENCES artifacts(hash),
+ subject_type TEXT NOT NULL, subject_id TEXT NOT NULL, subject_version TEXT NOT NULL,
+ title TEXT NOT NULL, detail TEXT NOT NULL, context_json TEXT NOT NULL CHECK(json_valid(context_json)),
+ settings_revision INTEGER NOT NULL REFERENCES settings_revisions(revision),
+ state TEXT NOT NULL DEFAULT 'open' CHECK(state IN('open','resolved','superseded')),
+ version INTEGER NOT NULL DEFAULT 1 CHECK(version>0),
+ decision_id TEXT REFERENCES review_decisions(id), created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE INDEX attention_open ON attention_items(state,subject_type,subject_id);
+CREATE TABLE stage_history (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, application_id TEXT NOT NULL REFERENCES applications(id),
+ stage TEXT NOT NULL, entered_at TEXT NOT NULL, entered_by TEXT NOT NULL, detail TEXT,
+ stage_run_id TEXT REFERENCES stage_runs(id),
+ finished_at TEXT, outcome TEXT, produced_by TEXT, result TEXT,
+ result_json TEXT CHECK(result_json IS NULL OR json_valid(result_json)),
+ artifacts_json TEXT CHECK(artifacts_json IS NULL OR json_valid(artifacts_json))
+);
+CREATE INDEX stage_history_application ON stage_history(application_id,id);
+CREATE INDEX stage_history_stage ON stage_history(stage,entered_at);
+CREATE TABLE screening_decisions (
+ id TEXT PRIMARY KEY NOT NULL, job_id TEXT NOT NULL REFERENCES jobs(id),
+ source_id TEXT REFERENCES sources(id), settings_revision INTEGER NOT NULL REFERENCES settings_revisions(revision),
+ decision TEXT NOT NULL CHECK(decision IN('eligible','excluded','needs_review','skipped')),
+ score REAL NOT NULL, reasons_json TEXT NOT NULL CHECK(json_valid(reasons_json)),
+ actor TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE INDEX screening_job ON screening_decisions(job_id,created_at);
 CREATE TABLE tool_events (
- id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL REFERENCES agent_runs(id),
- sequence INTEGER NOT NULL, call_id TEXT NOT NULL, tool_id TEXT NOT NULL, tool_version TEXT NOT NULL,
+ id INTEGER PRIMARY KEY AUTOINCREMENT, stage_run_id TEXT NOT NULL REFERENCES stage_runs(id),
+ session_id TEXT NOT NULL REFERENCES agent_sessions(id), sequence INTEGER NOT NULL,
+ tool_id TEXT NOT NULL, tool_version TEXT NOT NULL,
  request_json TEXT NOT NULL CHECK(json_valid(request_json)), result_json TEXT CHECK(result_json IS NULL OR json_valid(result_json)),
- state TEXT NOT NULL CHECK(state IN('requested','succeeded','rejected','failed','unknown')),
- occurred_at TEXT NOT NULL, artifact_hash TEXT REFERENCES artifacts(hash), UNIQUE(run_id,sequence)
+ state TEXT NOT NULL CHECK(state IN('succeeded','rejected')),
+ occurred_at TEXT NOT NULL, UNIQUE(stage_run_id,sequence)
 );
-CREATE TABLE run_messages (
- id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL REFERENCES agent_runs(id), sequence INTEGER NOT NULL,
- role TEXT NOT NULL, content_json TEXT NOT NULL CHECK(json_valid(content_json)),
- occurred_at TEXT NOT NULL, capture_gap TEXT, UNIQUE(run_id,sequence)
+CREATE TABLE spawner_exchanges (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, stage_run_id TEXT REFERENCES stage_runs(id), session_id TEXT REFERENCES agent_sessions(id),
+ provider TEXT NOT NULL, instance TEXT NOT NULL, method TEXT NOT NULL, url TEXT NOT NULL,
+ request_json TEXT CHECK(request_json IS NULL OR json_valid(request_json)),
+ status INTEGER, response_text TEXT, error TEXT,
+ started_at TEXT NOT NULL, duration_ms INTEGER NOT NULL CHECK(duration_ms>=0)
 );
-CREATE TRIGGER task_no_delete BEFORE DELETE ON tasks BEGIN SELECT RAISE(ABORT,'retain task history'); END;
-CREATE TRIGGER task_input_immutable BEFORE UPDATE OF id,kind,effect_class,parent_task_id,settings_revision,input_json,max_attempts,created_at ON tasks
- BEGIN SELECT RAISE(ABORT,'immutable task input'); END;
-CREATE TRIGGER run_no_delete BEFORE DELETE ON agent_runs BEGIN SELECT RAISE(ABORT,'retain run history'); END;
+CREATE INDEX spawner_exchanges_run ON spawner_exchanges(stage_run_id,id);
+CREATE TRIGGER stage_input_immutable BEFORE UPDATE OF id,application_id,stage,parent_stage_run_id,input_json,persona_id,persona_text,skills_json,instructions,harness,model,tools_json,permissions_json,revision_hashes_json,settings_revision,created_at ON stage_runs
+ BEGIN SELECT RAISE(ABORT,'immutable stage input'); END;
+CREATE TRIGGER stage_result_once BEFORE UPDATE OF result_json ON stage_runs
+ WHEN OLD.result_json IS NOT NULL AND NEW.result_json IS NOT OLD.result_json
+ BEGIN SELECT RAISE(ABORT,'stage result already submitted'); END;
+CREATE TRIGGER stage_no_delete BEFORE DELETE ON stage_runs BEGIN SELECT RAISE(ABORT,'retain stage history'); END;
+CREATE TRIGGER session_input_immutable BEFORE UPDATE OF id,stage_run_id,sequence,provider,instance,token_hash,reason,created_at ON agent_sessions
+ BEGIN SELECT RAISE(ABORT,'immutable session input'); END;
+CREATE TRIGGER session_external_once BEFORE UPDATE OF external_id ON agent_sessions
+ WHEN OLD.external_id IS NOT NULL AND NEW.external_id IS NOT OLD.external_id
+ BEGIN SELECT RAISE(ABORT,'session identity already assigned'); END;
+CREATE TRIGGER session_no_delete BEFORE DELETE ON agent_sessions BEGIN SELECT RAISE(ABORT,'retain session history'); END;
+CREATE TRIGGER stage_history_entry_immutable BEFORE UPDATE OF id,application_id,stage,entered_at,entered_by,detail,stage_run_id ON stage_history
+ BEGIN SELECT RAISE(ABORT,'immutable stage entry'); END;
+CREATE TRIGGER stage_history_finished_once BEFORE UPDATE ON stage_history WHEN OLD.finished_at IS NOT NULL
+ BEGIN SELECT RAISE(ABORT,'stage already finished'); END;
+CREATE TRIGGER stage_history_no_delete BEFORE DELETE ON stage_history BEGIN SELECT RAISE(ABORT,'retain stage history'); END;
+CREATE TRIGGER attention_input_immutable BEFORE UPDATE OF id,application_id,stage_run_id,artifact_hash,subject_type,subject_id,subject_version,title,detail,context_json,settings_revision,created_at ON attention_items
+ BEGIN SELECT RAISE(ABORT,'immutable review input'); END;
+CREATE TRIGGER attention_no_delete BEFORE DELETE ON attention_items BEGIN SELECT RAISE(ABORT,'retain review history'); END;
 CREATE TRIGGER attempt_no_delete BEFORE DELETE ON application_attempts BEGIN SELECT RAISE(ABORT,'retain application history'); END;
 CREATE TRIGGER attempt_input_immutable BEFORE UPDATE OF id,application_id,idempotency_key,adapter_id,snapshot_id,resume_id,settings_revision,policy_id,manifest_json,preflight_at,created_at ON application_attempts
  BEGIN SELECT RAISE(ABORT,'immutable attempt input'); END;
-CREATE TRIGGER run_input_immutable BEFORE UPDATE OF id,task_id,attempt,spawner_provider,spawner_instance,run_directory,persona_text,skills_json,prompt_text,agent,model,tools_json,permissions_json,revision_hashes_json,settings_revision,created_at ON agent_runs
- BEGIN SELECT RAISE(ABORT,'immutable run input'); END;
-CREATE TRIGGER run_session_once BEFORE UPDATE OF spawner_session_id ON agent_runs
- WHEN OLD.spawner_session_id IS NOT NULL AND NEW.spawner_session_id IS NOT OLD.spawner_session_id
- BEGIN SELECT RAISE(ABORT,'session identity already assigned'); END;
 `;
+/** Append-only tables: no row is ever updated or deleted. */
 export const immutableTables = ["settings_revisions","artifacts","events","source_policies","job_snapshots",
-  "profile_revisions","bullet_revisions","template_revisions","resume_versions","review_decisions","tool_events","run_messages"];
+  "profile_revisions","bullet_revisions","template_revisions","resume_versions","review_decisions","screening_decisions",
+  "tool_events","spawner_exchanges"];

@@ -8,7 +8,7 @@ import { ArtifactStore } from "../src/artifacts.js";
 import { Postings } from "../src/postings.js";
 import { Sources } from "../src/sources.js";
 import { Discovery } from "../src/discovery.js";
-import { TaskQueue } from "../src/queue.js";
+import { SchedulerLock } from "../src/lease.js";
 import { DiscoveryScheduler, schedulerStatus } from "../src/scheduler.js";
 import type { HttpClient } from "../src/net.js";
 import type { SourceConfig } from "../src/adapters/source.js";
@@ -26,13 +26,13 @@ function fixture(t: TestContext, configs: Record<string, SourceConfig>) {
   const sources = new Sources(store.db, () => clock);
   for (const [id, config] of Object.entries(configs)) sources.upsert({ id, adapterId: "fixture", sourceKey: id, config, enabled: true });
   const discovery = new Discovery(store.db, sources, postings, artifacts, offline, () => clock);
-  const queue = new TaskQueue(store.db);
-  const scheduler = new DiscoveryScheduler({ store, sources, discovery, queue, owner: "test-worker", now: () => clock });
+  const lock = new SchedulerLock(store.db);
+  const scheduler = new DiscoveryScheduler({ store, sources, discovery, lock, owner: "test-worker", now: () => clock });
   const setSettings = (patch: Partial<{ enabled: boolean; paused: boolean }>) => {
     const current = store.current();
     store.update(current.revision, { ...current.value, ...patch });
   };
-  return { store, sources, postings, scheduler, queue, setSettings, status: () => schedulerStatus(store, store.db, clock) };
+  return { store, sources, postings, scheduler, lock, setSettings, status: () => schedulerStatus(store, store.db, clock) };
 }
 let clock = 1_800_000_000_000;
 
@@ -82,27 +82,27 @@ test("a cap bounds one cycle and leaves a resumable checkpoint", async (t) => {
 });
 
 test("a second scheduler cannot run alongside the owner", async (t) => {
-  const { scheduler, queue, setSettings } = fixture(t, { acme: { companyName: "Acme", boardId: "acme", fixture: { postings: [job("a")] } } });
+  const { scheduler, lock, setSettings } = fixture(t, { acme: { companyName: "Acme", boardId: "acme", fixture: { postings: [job("a")] } } });
   setSettings({ enabled: true, paused: false });
-  const lease = queue.acquireScheduler("other-worker", 60_000, clock);
+  const lease = lock.acquire("other-worker", 60_000, clock);
   assert.ok(lease);
   assert.equal((await scheduler.runOnce()).state, "locked");
-  queue.releaseScheduler(lease, clock);
+  lock.release(lease, clock);
   assert.equal((await scheduler.runOnce()).state, "ran");
 });
 
 test("manual run-now cannot overlap a cycle using the worker's shared lease", async t => {
   const f = fixture(t, { acme: { companyName: "Acme", boardId: "acme", fixture: { postings: [job("a")] } } });
   f.setSettings({ enabled: true, paused: false });
-  const lease = f.queue.acquireScheduler("shared-worker", 60_000, clock)!;
+  const lease = f.lock.acquire("shared-worker", 60_000, clock)!;
   f.scheduler.useLease(() => lease);
   const first = f.scheduler.runOnce();
   assert.equal((await f.scheduler.runOnce({ force: true })).state, "locked");
   assert.equal((await first).state, "ran");
-  f.queue.releaseScheduler(lease, clock);
-  const successor = f.queue.acquireScheduler("shared-worker", 60_000, clock)!;
+  f.lock.release(lease, clock);
+  const successor = f.lock.acquire("shared-worker", 60_000, clock)!;
   assert.ok(successor.generation > lease.generation);
-  assert.throws(() => f.queue.renewScheduler(lease, 60_000, clock), /expired or changed/);
+  assert.throws(() => f.lock.renew(lease, 60_000, clock), /expired or changed/);
 });
 
 test("a broken source does not stall the others, and one cycle is bounded", async (t) => {

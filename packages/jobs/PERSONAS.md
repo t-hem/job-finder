@@ -53,7 +53,7 @@ How a run reaches the agent and how its tools work is described in
 [AGENT-BRIDGE.md](AGENT-BRIDGE.md). In short, this app sends the spawner one
 harness-agnostic request (harness, model, prompt, MCP server, tool allowlist) and serves the
 tools from `src/tools.ts` over its own MCP endpoint, scoped to the run by a token. The model
-can only pick among stored bullet revisions and bounded layout options. The runner then
+can only pick among stored bullet revisions and bounded layout options. The stage engine then
 re-validates the submitted result against the stored revisions.
 
 ## What must still be done for a real run

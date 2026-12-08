@@ -6,7 +6,7 @@ import path from 'node:path';
 import puppeteer from 'puppeteer-core';
 import {buildServer} from '../dist/server.js';
 import {SettingsStore} from '../dist/store.js';
-import {TaskQueue} from '../dist/queue.js';
+import {Postings} from '../dist/postings.js';
 import {Reviews} from '../dist/reviews.js';
 import {ArtifactStore} from '../dist/artifacts.js';
 
@@ -19,12 +19,14 @@ async function clickText(page,selector,text){await page.bringToFront();const fou
  const el=[...document.querySelectorAll(selector)].find(e=>e.textContent.includes(text));el?.click();return !!el;
 },selector,text);assert.ok(found,`Control ${text}`);}
 try{
- const store=new SettingsStore(path.join(dir,'jobs.sqlite')),queue=new TaskQueue(store.db),reviews=new Reviews(store.db);
- const artifact=new ArtifactStore(store.db,dir).put(Buffer.from('Exact saved resume fixture'),'text/plain','resume');
- for(const id of ['approve','deny','request_changes']){
-  queue.enqueue({id,kind:'assemble',input:{},settingsRevision:1});
-  store.db.prepare("UPDATE tasks SET state='waiting_review' WHERE id=?").run(id);
-  reviews.open({taskId:id,subjectType:'resume',subjectId:id,subjectVersion:'v1',title:`Review ${id}`,detail:'Compare saved facts',context:{text:'Exact draft'},artifactHash:artifact.hash,settingsRevision:1});
+ const store=new SettingsStore(path.join(dir,'jobs.sqlite')),reviews=new Reviews(store.db);
+ const artifacts=new ArtifactStore(store.db,dir),postings=new Postings(store.db,artifacts);
+ const artifact=artifacts.put(Buffer.from('Exact saved resume fixture'),'text/plain','resume');
+ const apps={};
+ for(const id of ['approve','deny','lazy']){
+  const {jobId}=postings.ingest({adapterId:'fixture',company:`Co ${id}`,title:`Role ${id}`,originalUrl:`https://example.test/${id}`,descriptionText:'Body',provenance:'browser'});
+  apps[id]=String(store.db.prepare('SELECT id FROM applications WHERE job_id=?').get(jobId).id);
+  reviews.open({applicationId:apps[id],subjectType:'resume',subjectId:id,subjectVersion:'v1',title:`Review ${id}`,detail:'Compare saved facts',context:{text:'Exact draft'},artifactHash:artifact.hash,settingsRevision:1});
  }
  app=buildServer({port:0,token,allowedOrigins:[]},store,dir);
  await app.listen({port:0,host:'127.0.0.1'});
@@ -35,24 +37,31 @@ try{
  async function device(width){const context=await browser.createBrowserContext();const page=await context.newPage();
   page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>d.accept());
   await page.setViewport({width,height:844,isMobile:width<500,hasTouch:width<500});
-  await page.goto(`${jobsUrl}/#/review`);await page.waitForSelector('input[type=password]');
+  await page.goto(`${jobsUrl}/#/`);await page.waitForSelector('input[type=password]');
   await page.type('input[type=password]',token);await clickText(page,'button','Connect');
-  await until(async()=>(await page.$eval('h1',e=>e.textContent)).startsWith('Review queue (3)'),'review queue lists every open item');return page;}
+  await until(async()=>(await page.$eval('h1',e=>e.textContent)).startsWith('Applications (3)'),'the list shows every application');
+  await until(async()=>page.evaluate(()=>document.querySelectorAll('tr.needs-you').length===3),'all three wait on a review');return page;}
  const desktop=await device(1200),phone=await device(390);
- // Approve one item on the desktop; the phone still shows the old version and is refused.
- const approveRow=(page,id,label)=>page.evaluate((id,label)=>{const row=[...document.querySelectorAll('tr')].find(r=>r.textContent.includes(`Review ${id}`));
-  const b=[...(row?.querySelectorAll('button')??[])].find(x=>x.textContent===label);b?.click();return !!b;},id,label);
- assert.ok(await approveRow(desktop,'approve','Approve'));
- await until(async()=>(await toastText(desktop)).includes('Approved'),'approval');
- assert.ok(await approveRow(phone,'approve','Deny'));
+ // Approve one on the desktop; the phone still shows the old version and is refused.
+ const selectRow=(page,id)=>page.evaluate(id=>{const row=[...document.querySelectorAll('tr')].find(r=>r.textContent.includes(`Role ${id}`));
+  const box=row?.querySelector('input[type=checkbox]');box?.click();return !!box;},id);
+ const bulkButton=(page,label)=>page.evaluate(label=>{const b=[...document.querySelectorAll('button')].find(x=>x.textContent===label);b?.click();return !!b;},label);
+ assert.ok(await selectRow(desktop,'approve'));assert.ok(await bulkButton(desktop,'Approve'));
+ await until(async()=>(await toastText(desktop)).includes('Approve: 1 done'),'approval');
+ assert.ok(await selectRow(phone,'approve'));assert.ok(await bulkButton(phone,'Approve'));
  await until(async()=>(await toastText(phone)).includes('changed'),'stale review conflict');
- assert.ok(await approveRow(phone,'deny','Deny'));
+ // Deny one from its own page.
+ await phone.goto(`${jobsUrl}/#/app/${apps.deny}`);
+ await until(async()=>phone.evaluate(()=>document.body.textContent.includes('Waiting on you')&&document.body.textContent.includes('Stage history')),'application page');
+ await clickText(phone,'.attention button','Deny');
  await until(async()=>(await toastText(phone)).includes('Denied'),'deny');
  // A lazy pass approves the rest and says so in the record.
+ await phone.goto(`${jobsUrl}/#/`);
+ await until(async()=>phone.evaluate(()=>[...document.querySelectorAll('button')].some(b=>b.textContent==='Lazy pass: approve all 1 waiting')),'one left waiting');
  await clickText(phone,'button','Lazy pass');
  await until(async()=>store.db.prepare("SELECT count(*) AS n FROM review_decisions").get().n===3,'lazy pass');
- assert.equal(store.db.prepare("SELECT reason FROM review_decisions WHERE subject_id='request_changes'").get().reason,'Lazy pass: approved in bulk without individual review');
- assert.equal(queue.get('approve').state,'waiting_review','a generic approval never dispatches work');
+ assert.equal(store.db.prepare("SELECT reason FROM review_decisions WHERE subject_id='lazy'").get().reason,'Lazy pass: approved in bulk without individual review');
+ assert.equal(store.db.prepare("SELECT decision FROM review_decisions WHERE subject_id='deny'").get().decision,'deny');
  const download=await fetch(`${jobsUrl}/api/artifacts/${artifact.hash}`,{headers:{Authorization:`Bearer ${token}`}});
  assert.equal(await download.text(),'Exact saved resume fixture');
  // Settings are shared: enable on the desktop, see it on the phone, disable there.
@@ -64,14 +73,12 @@ try{
  await phone.goto(`${jobsUrl}/#/settings`);
  await until(async()=>phone.evaluate(()=>[...document.querySelectorAll('label.inline')].find(l=>l.textContent==='Enabled')?.querySelector('input').checked),'shared settings');
  await setEnabled(phone,false);await until(async()=>!store.current().value.enabled,'disable preference');
- queue.enqueue({id:'blocked',kind:'prepare',input:{},settingsRevision:store.current().revision});
- const owner=queue.acquireScheduler('fixture',30000);assert.equal(queue.claim(owner),null);
  // A wrong token returns to the connect screen.
  await clickText(phone,'button','Forget token');await phone.waitForSelector('input[type=password]');
  await phone.type('input[type=password]','wrong-token');await clickText(phone,'button','Connect');
  await until(async()=>(await phone.$eval('main',e=>e.textContent)).includes('refused'),'authentication failure');
  assert.deepEqual(errors,[]);
- console.log('PASS standalone dashboard review queue, lazy pass, authentication and settings checks');
+ console.log('PASS standalone dashboard applications list, stale refusal, deny, lazy pass, authentication and settings checks');
 }finally{
  await browser?.close();await app?.close();fs.rmSync(dir,{recursive:true,force:true});
 }

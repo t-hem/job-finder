@@ -71,7 +71,7 @@ try{
  assert.equal(initial.value.enabled,false,'defaults stay disabled in code');
  assert.equal(initial.value.paused,true);
  assert.equal(initial.value.mode,'draft');
- assert.equal(Object.values(initial.value.reviewGates).every(Boolean),true);
+ assert.deepEqual(initial.value.reviews,{resume:'auto',application:'required'});
 
  // Configure, then capture real evidence for a real page with real Chromium.
  const settings=await api(base,'/api/settings',{expectedRevision:initial.revision,value:{...initial.value,enabled:true,paused:false,mode:'review'}},'PUT');

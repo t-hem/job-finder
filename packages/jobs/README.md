@@ -39,9 +39,9 @@ refuses loopback/private/link-local targets for both fetching and browser naviga
 only an isolated local fixture should set it true.
 
 `spawnerToken` is the **host** bearer token, kept only in this private file. It is
-required for tailoring: `POST /api/tailoring` queues the stages whose agent sessions the
-worker spawns through the host, and `GET /api/runs/:id` reads a run. Without it those routes return 409
-`spawner_unconfigured`. The token is never returned to a client and never enters
+needed for the worker to start agent sessions through the host. `POST /api/work/:id/tailor`
+creates the first stage, and `GET /api/stages/:id` reads a stage. Without the token, stages wait
+until you hand them off. The token is never returned to a client and never enters
 settings or exports.
 
 The jobs service works with Switchboard stopped. Its scheduler shell performs no
@@ -75,7 +75,7 @@ entered in the standalone app, never placed in a link or copied from host settin
 - Storage: built-in `node:sqlite`, verified on Node 22.23.2 / SQLite 3.51.3. This Node
   release labels it experimental; the jobs runtime is constrained to the tested minor
   line rather than assuming all Node 22 releases expose the same API. SQL uses prepared
-  statements, transactions, foreign keys and a busy timeout. Schema 3 stores versioned settings, workflow evidence, task leases and durable attention items. The storage
+  statements, transactions, foreign keys and a busy timeout. Schema 6 stores versioned settings, workflow evidence, stage runs and sessions, the stage history and durable attention items; earlier pre-release layouts are refused. The storage
   APIs are implemented; workflow execution remains disabled until its later stages.
 - HTTP: Fastify **5.12.4**. Browser/PDF engine: `puppeteer-core` **25.11.0**, chosen for
   both page evidence and HTML-template PDF rendering. It does not install or start a
@@ -98,12 +98,14 @@ are returned in settings. `GET /api/status` reports actual capabilities and disp
 state. Settings/source/integration exports never include secrets.
 
 `GET /api/dashboard` returns up to 100 rows per list. Detail reads are
-`/api/tasks/:id`, `/api/agents/:id`, `/api/jobs/:id`, `/api/applications/:id`, and
-`/api/reviews/:id`. `POST /api/reviews/:id/decision` accepts `expectedVersion`,
+`/api/jobs/:id`, `/api/applications/:id` and `/api/reviews/:id`. Work items are
+`GET /api/work?view=active|history|all` (most recently updated first) and `GET /api/work/:id`
+(the stage history, agent stages, what waits on you, reviews, résumés and events). Agent
+stages are `GET /api/stages/:id`, plus `POST …/resume`, `…/handoff`, `…/retry` and
+`…/cancel`. `GET /api/stats` summarises the stage history. `POST /api/reviews/:id/decision` accepts `expectedVersion`,
 `expectedSettingsRevision`, `decision` (`approve`, `deny`, `request_changes`) and
-`reason`. Decisions require an open item, unchanged settings and a task still waiting
-for review. Workflow code alone creates review items; recording approval does not
-dispatch work. Saved decisions and reviewed inputs survive restart.
+`reason`. Decisions require an open item and unchanged settings. Workflow code alone creates
+review items. Approving a résumé puts it to use for its application. Saved decisions and reviewed inputs survive restart.
 
 `GET /api/artifacts/:hash` verifies the stored bytes and forces an inert download.
 `GET /api/diagnostics` caches full integrity inspection for 60 seconds and returns
@@ -227,8 +229,7 @@ operator's explicit outcome and never resends. `GET|PUT /api/policies` manages a
 per-site revisions (permit/forbid submission, automatic opt-in, daily cap).
 
 `GET /api/health` reports storage health and every known gap (including "no backup has ever
-been recorded"); `POST /api/queue/repair` blocks tasks whose lease expired for reconciliation (their agent
-child may still be running) and never retries an interrupted submission. `GET /api/applications/:id/record` is the complete record and
+been recorded"); an interrupted submission is made explicitly unknown and never retried. `GET /api/applications/:id/record` is the complete record and
 `POST /api/applications/:id/export` writes a self-contained directory that
 `node packages/jobs/dist/data-cli.js reconstruct <dir>` verifies with no database and no
 service. `data-cli.js` also has `health`, `export-application` and
@@ -308,36 +309,22 @@ the server; the spawner must still be able to configure MCP for its harness.
 Placeholders ship in `packages/jobs/personas/`; the live copies are machine-local under
 `~/.switchboard/personas/` and are never fleet-synced.
 
-`src/worker.ts` is the service's single background worker. It holds the one scheduler
-lease, runs discovery on its interval, and claims queued tasks one at a time — claims are
-refused while jobs are disabled or paused. `POST /api/tailoring` queues the assembly stage;
-an accepted assembly queues the edit stage. Each stage runs under a task lease that is
-heartbeated while the agent runs and checked again before its result is accepted, so a
-cancelled or recovered stage never takes a late result. Stopping the service never kills an
-agent. On start, a new lease generation blocks everything the previous worker was running,
-and each pass reconciles those stages: an unreachable host changes nothing, a live child is
-waited on, a finished child's valid result is accepted without spawning again, and a dead or
-unusable one is retried from the stage's saved inputs (a new run and session key, at most two
-attempts).
+`src/worker.ts` is the service's single background worker. It holds the scheduler lease,
+runs discovery on its interval, and on every tick asks the stage engine (`src/stages.ts`) to
+start sessions for pending stages, up to `spawner.maxConcurrent`. Nothing is waited on or
+polled. A stage finishes when its agent's submit tool succeeds, so a service restart loses
+nothing and recovers nothing. Each stage is one row in `stage_runs` with a snapshot of its
+persona and inputs. Each attempt at it is a disposable session with its own token. The
+lifecycle, resume after a crash or an exhausted agent, review policies and the stage
+history are described in [AGENT-BRIDGE.md](AGENT-BRIDGE.md).
 
-`src/runner.ts` performs each stage: it snapshots the persona into `agent_runs`,
-writes a `0700` run directory and task file, passes the invocation argv through the
-host's literal `extraArgs`, polls retained exit state to a deadline, validates the
-result against the run's exact snapshot/profile/template revisions (`src/agent-result.ts`:
-heading, facts and skills must be what the profile renders, every bullet line must be the
-stored prose of a selected revision, and the edit pass may change bullet prose only through
-a declared edit whose `before` is the assembled line — the saved version is rebuilt from
-stored data, never the model's copy), and saves the
-build and edit resume versions with their tool events, messages and a durable review
-item. A successful exit without a valid result artifact is a failed stage. Failure
-modes (missing/malformed output, changed inputs, unsupported bullet, invented lines or
-headings, undeclared edits, nonzero exit, lost
-or hung session) are covered by fake-agent tests.
-
-Each stage sends a generic `idempotencyKey` (`jobs:<taskId>:<stage>`) on create, so a
-lost create *response* is rediscovered by key rather than spawning a second agent, and a
-result whose run is no longer `running` is refused as `run_superseded`. The key is a
-plain string on the host's `POST /sessions` — no jobs knowledge in the daemon.
+Results are validated against the stage's exact snapshot, profile and template revisions
+(`src/agent-result.ts` and `checkResult` in `src/stages.ts`):
+- the heading, facts and skills must be what the profile renders;
+- every bullet line must be the stored prose of a selected revision;
+- the edit stage may change bullet prose only through a declared edit whose `before` is the
+  assembled line;
+- the saved version is rebuilt from stored data, never from the model's copy.
 
 ```sh
 node packages/jobs/acceptance/personas.mjs
@@ -352,11 +339,10 @@ black box behind one contract.
 | Contract | Registry | Selected by |
 |---|---|---|
 | `AgentSpawner` (`src/adapters/spawner.ts`) | `registerSpawnerProvider` / `createSpawner` | `settings.spawner.provider` |
-| `AgentInvocationAdapter` (`src/invocation.ts`) | `registerInvocationAdapter` / `createInvocationAdapter` | `settings.spawner.invocationAdapter` |
 | `JobSourceAdapter` (`src/adapters/source.ts`) | `registerSourceAdapter` / `createSourceAdapter` | a source's `adapterId` |
 | `ApplicationAdapter`, `NotificationTransport` | — | planned (steps 9/10, 5) |
 
-`GET /api/sources` lists source adapters; `GET /api/personas` lists invocation adapters.
+`GET /api/sources` lists source adapters.
 Unknown provider ids are rejected when settings are saved
 (`error.code: "unknown_provider"`), never silently ignored. Provider config is validated
 before any work is scheduled, and secrets stay in private machine-local files, never in
@@ -364,18 +350,17 @@ settings, exports or responses.
 
 ### Add a different agent-spawning service (e.g. not Switchboard)
 
-1. Implement `AgentSpawner` in one file: `provider`, `health`, `list`, `inspect`, and
-   optionally `create`/`stop` (a spawner without control is reported as such, not faked).
+1. Implement `AgentSpawner` in one file: `provider`, `create` (start a session from the
+   generic request and return its id) and `stop`. No status or listing is needed.
 2. Call `registerSpawnerProvider("<id>", options => new YourSpawner(options))`.
 3. Set `spawner.provider` to `<id>` in settings.
 
-That is the whole change. `src/runner.ts`, the API routes and the workflow need no edits,
+That is the whole change. `src/stages.ts`, the API routes and the workflow need no edits,
 and the same works in reverse: Switchboard does not import jobs, and jobs imports no host
 source. If a different agent-spawning app replaced Switchboard tomorrow, the diff is one
-adapter file. `AgentInvocationAdapter` follows the identical shape for a different CLI or
-model API.
+adapter file.
 
-## Local data operations (schema 3)
+## Local data operations (schema 6)
 
 Use the same Node 22 runtime and `JOBS_DIR` as the service:
 

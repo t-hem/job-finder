@@ -5,13 +5,14 @@ import { transaction } from "./database.js";
 import { event } from "./events.js";
 import { AppError } from "./errors.js";
 import type { ArtifactStore } from "./artifacts.js";
-import { Reviews } from "./reviews.js";
-import { TaskQueue } from "./queue.js";
+import { AUTO_REASON, Reviews } from "./reviews.js";
+import { reviewPolicy } from "./applications.js";
 import type { HttpClient } from "./net.js";
 import { createApplicationAdapter, type ApplicationAdapter, type FormSession } from "./adapters/application.js";
 import { MAX_CAPTURE_AGE_MS, jsonDigest as digest, resumeUpload } from "./evidence.js";
 import { policyScope } from "./policies.js";
 import { assertApplicationEditable } from "./applications.js";
+import { enterStage, finishStage } from "./history.js";
 
 export { MAX_CAPTURE_AGE_MS } from "./evidence.js";
 
@@ -125,6 +126,23 @@ export class PreparationService {
         db.prepare("UPDATE applications SET state='review_required',block_reason=NULL,updated_at=? WHERE id=? AND state IN('discovered','captured','screened','preparing','needs_input','review_required','approved')")
           .run(time, String(application["id"]));
         event(db, "application.prepared", "application", String(application["id"]), { attemptId, manifestHash, adapterId: adapter.id }, this.now());
+        finishStage(db, { applicationId: String(application["id"]), producedBy: `${adapter.id} adapter`, outcome: "done", result: `Form filled (${prepared.filled.length} field(s))`,
+          resultData: { attemptId, manifestHash, formUrl: inspection.formUrl }, at: this.now() });
+        enterStage(db, { applicationId: String(application["id"]), stage: "approve", by: `${adapter.id} adapter`, at: this.now() });
+        // With this application's review set to auto, the prepared attempt is approved now and
+        // the approval recorded as automatic; sending still checks the site's own policy.
+        const settings = this.deps.store.current().value;
+        if (settings.mode !== "review" && reviewPolicy(db, settings, String(application["id"]), "application") === "auto") {
+          db.prepare("UPDATE application_attempts SET state='approved' WHERE id=?").run(attemptId);
+          db.prepare("UPDATE applications SET state='approved',updated_at=? WHERE id=?").run(time, String(application["id"]));
+          db.prepare(`INSERT INTO review_decisions(id,subject_type,subject_id,subject_version,decision,reason,before_json,after_json,settings_revision,created_at)
+            VALUES(?,?,?,?,'approve',?,?,?,?,?)`).run(randomUUID(), "application-attempt", attemptId, manifestHash, AUTO_REASON,
+            JSON.stringify({ state: "draft" }), JSON.stringify({ state: "approved" }), input.settingsRevision, time);
+          event(db, "review.auto_approved", "application", String(application["id"]), { subjectType: "application-attempt", subjectId: attemptId }, this.now());
+          finishStage(db, { applicationId: String(application["id"]), stage: "approve", producedBy: "auto", outcome: "approved", result: AUTO_REASON, resultData: { attemptId, manifestHash }, at: this.now() });
+          enterStage(db, { applicationId: String(application["id"]), stage: "ready_to_send", by: "auto", at: this.now() });
+          return { attemptId, created: true, state: "approved", manifest: { ...manifest, manifestHash } };
+        }
         return { attemptId, created: true, state: "draft", manifest: { ...manifest, manifestHash } };
       });
     } finally {
@@ -161,7 +179,7 @@ export class PreparationService {
   #recordNeedsInput(input: { applicationId: string; formUrl: string; answers: Record<string, string>; settingsRevision: number },
     adapter: ApplicationAdapter, code: string, detail: string, context: Record<string, unknown>): PreparationOutcome {
     const db = this.deps.db;
-    const queue = new TaskQueue(db), reviews = new Reviews(db);
+    const reviews = new Reviews(db, this.now);
     const time = new Date(this.now()).toISOString();
     const markNeedsInput = (): void => {
       db.prepare("UPDATE applications SET state='needs_input',block_reason=?,updated_at=? WHERE id=? AND state IN('discovered','captured','screened','preparing','needs_input','review_required')")
@@ -173,15 +191,15 @@ export class PreparationService {
       transaction(db, markNeedsInput);
       return { attemptId: null, created: false, state: "needs_input", code, detail };
     }
-    // The task, the inbox item and the application's state commit together.
+    // The inbox item, the application's state and its stage commit together.
     transaction(db, () => {
       markNeedsInput();
-      const task = queue.enqueue({ kind: "application:needs-input", input: { applicationId: input.applicationId, code, ...context }, settingsRevision: input.settingsRevision, maxAttempts: 1, state: "waiting_review" }, this.now());
-      reviews.open({ taskId: task.id, subjectType: "application-handoff", subjectId: input.applicationId, subjectVersion,
+      enterStage(db, { applicationId: input.applicationId, stage: "needs_input", by: `${adapter.id} adapter`, detail: `${code}: ${detail}`.slice(0, 500), at: this.now() });
+      reviews.open({ applicationId: input.applicationId, subjectType: "application-handoff", subjectId: input.applicationId, subjectVersion,
         title: `${adapter.id}: ${code}`, detail,
         context: { ...context, code, formUrl: context["formUrl"] ?? input.formUrl, answers: input.answers, adapterId: adapter.id, adapterVersion: adapter.version },
         settingsRevision: input.settingsRevision });
-      event(db, "application.needs_input", "application", input.applicationId, { code, taskId: task.id }, this.now());
+      event(db, "application.needs_input", "application", input.applicationId, { code }, this.now());
     });
     return { attemptId: null, created: true, state: "needs_input", code, detail };
   }

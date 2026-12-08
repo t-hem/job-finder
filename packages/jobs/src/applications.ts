@@ -2,10 +2,12 @@ import { randomUUID } from "node:crypto";
 import { jsonDigest as digest } from "./evidence.js";
 import type { DatabaseSync } from "node:sqlite";
 import { transaction } from "./database.js";
-import { TaskQueue } from "./queue.js";
+import type { ReviewPolicy, Settings } from "./settings.js";
 import { event } from "./events.js";
 import { AppError } from "./errors.js";
 import { type ArtifactStore } from "./artifacts.js";
+import { artifact, enterStage, finishStage } from "./history.js";
+import { LAZY_REASON } from "./reviews.js";
 
 /** Stable hash of any JSON value; used to detect a changed manifest or reviewed field. */
 
@@ -55,6 +57,9 @@ export class Applications {
         throw new AppError("attempt_superseded", "Review a new preparation using the currently selected resume", 409);
       db.prepare("UPDATE application_attempts SET state='approved' WHERE id=? AND state='draft'").run(attemptId);
       db.prepare("UPDATE applications SET state='approved', block_reason=NULL, updated_at=? WHERE id=?").run(time, String(attempt["application_id"]));
+      const by = input.reason === LAZY_REASON ? "lazy pass" : "you";
+      finishStage(db, { applicationId: String(attempt["application_id"]), stage: "approve", producedBy: by, outcome: "approved", result: input.reason, resultData: { attemptId, manifestHash }, at: this.now() });
+      enterStage(db, { applicationId: String(attempt["application_id"]), stage: "ready_to_send", by, at: this.now() });
       db.prepare(`INSERT INTO review_decisions(id,subject_type,subject_id,subject_version,decision,reason,before_json,after_json,settings_revision,created_at)
         VALUES(?,?,?,?,?,?,?,?,?,?)`).run(randomUUID(), "application-attempt", attemptId, manifestHash, "approve", input.reason,
         JSON.stringify({ state: "draft" }), JSON.stringify({ state: "approved" }), input.settingsRevision, time);
@@ -68,7 +73,7 @@ export class Applications {
    * have been built for a capture of this same job, so a resume can never be crossed over
    * between postings by mistake.
    */
-  selectResume(applicationId: string, resumeVersionId: string): { applicationId: string; resumeVersionId: string } {
+  selectResume(applicationId: string, resumeVersionId: string, by = "you"): { applicationId: string; resumeVersionId: string } {
     const db = this.deps.db;
     const application = db.prepare("SELECT id,job_id FROM applications WHERE id=?").get(applicationId) as Record<string, unknown> | undefined;
     if (!application) throw new AppError("application_missing", "Application not found", 404);
@@ -87,10 +92,31 @@ export class Applications {
           event(db, "application.approval_invalidated", "application", applicationId, { reason: "resume_changed", resumeVersionId }, this.now());
         }
       }
+      const changed = current["selected_resume_id"] !== resumeVersionId;
       db.prepare("UPDATE applications SET selected_resume_id=?, updated_at=? WHERE id=?").run(resumeVersionId, time, applicationId);
-      event(db, "application.resume_selected", "application", applicationId, { resumeVersionId }, this.now());
+      event(db, "application.resume_selected", "application", applicationId, { resumeVersionId, by }, this.now());
+      if (changed) enterStage(db, { applicationId, stage: "ready_to_prepare", by, detail: `Résumé ${resumeVersionId} selected`, at: this.now() });
     });
     return { applicationId, resumeVersionId };
+  }
+
+  /**
+   * This application's own review policies. A kind left out (or null) follows the global
+   * setting again. Changing them is recorded in the application's history.
+   */
+  setReviewOverrides(applicationId: string, overrides: Partial<Record<keyof Settings["reviews"], ReviewPolicy | null>>): Partial<Settings["reviews"]> {
+    const db = this.deps.db;
+    return transaction(db, () => {
+      const row = db.prepare("SELECT review_overrides_json FROM applications WHERE id=?").get(applicationId) as Record<string, unknown> | undefined;
+      if (!row) throw new AppError("application_missing", "Application not found", 404);
+      const next = { ...(JSON.parse(String(row["review_overrides_json"])) as Partial<Settings["reviews"]>) };
+      for (const [kind, policy] of Object.entries(overrides) as [keyof Settings["reviews"], ReviewPolicy | null][]) {
+        if (policy === null) delete next[kind]; else next[kind] = policy;
+      }
+      db.prepare("UPDATE applications SET review_overrides_json=?, updated_at=? WHERE id=?").run(JSON.stringify(next), new Date(this.now()).toISOString(), applicationId);
+      event(db, "application.review_policy_changed", "application", applicationId, { overrides: next }, this.now());
+      return next;
+    });
   }
 
   /** An operator-reported completion is evidence, not an inference: the receipt is stored verbatim. */
@@ -117,6 +143,8 @@ export class Applications {
         VALUES(?,?,?,'manual','submitted',?,?,?,?,?,?,?,?,?,?,?)`).run(attemptId, applicationId, idempotencyKey, String(snapshot["id"]), resumeId, input.settingsRevision, policyId,
         JSON.stringify(manifest), time, time, time, JSON.stringify({ outcome: "submitted", method: "manual", detail: input.detail }), receipt?.hash ?? null, time);
       db.prepare("UPDATE applications SET state='submitted', block_reason=NULL, updated_at=? WHERE id=?").run(time, applicationId);
+      finishStage(db, { applicationId, producedBy: "you", outcome: "done", result: `Applied by hand: ${input.detail}`, artifacts: receipt ? [artifact("receipt", receipt.hash)] : [], at: this.now() });
+      enterStage(db, { applicationId, stage: "submitted", by: "you", detail: input.detail, at: this.now() });
       event(db, "application.manual_completion", "application", applicationId, { attemptId, receiptHash: receipt?.hash ?? null }, this.now());
       return { attemptId, created: true };
     });
@@ -134,7 +162,7 @@ export class Applications {
       FROM jobs j WHERE j.id=?`).get(String(application["job_id"]));
     const snapshot = db.prepare("SELECT id,purpose,completeness,content_hash,screenshot_hash,description_text,fetched_url,final_url,captured_at,failure_detail FROM job_snapshots WHERE job_id=? ORDER BY captured_at DESC, rowid DESC LIMIT 1").get(String(application["job_id"]));
     const resume = application["selected_resume_id"] === null ? null : db.prepare("SELECT * FROM resume_versions WHERE id=?").get(String(application["selected_resume_id"]));
-    const agentRun = resume ? db.prepare("SELECT id,state,agent,model,spawner_provider,spawner_session_id,created_at,finished_at FROM agent_runs WHERE id=?").get(String((resume as Record<string, unknown>)["agent_run_id"] ?? "")) ?? null : null;
+    const stageRun = resume ? db.prepare("SELECT id,stage,state,harness,model,created_at,finished_at FROM stage_runs WHERE id=?").get(String((resume as Record<string, unknown>)["stage_run_id"] ?? "")) ?? null : null;
     const attemptRow = db.prepare("SELECT * FROM application_attempts WHERE application_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1").get(applicationId) as Record<string, unknown> | undefined;
     const attempt = attemptRow ? { ...attemptRow, manifest: JSON.parse(String(attemptRow["manifest_json"])) as Record<string, unknown> } : null;
     const current = attemptRow?.["manifest_json"] ? JSON.parse(String(attemptRow["manifest_json"])) as Record<string, unknown> : null;
@@ -149,10 +177,10 @@ export class Applications {
         current: String(decision["subject_id"]) === String(attemptRow?.["id"]) && attemptRow?.["state"] === "approved" }
       : null;
     // Every resume built for this job's captures, so the operator can choose one.
-    const availableResumes = db.prepare(`SELECT r.id,r.phase,r.created_at,r.parent_resume_id,r.agent_run_id,r.text_artifact_hash,r.pdf_artifact_hash
+    const availableResumes = db.prepare(`SELECT r.id,r.phase,r.created_at,r.parent_resume_id,r.stage_run_id,r.text_artifact_hash,r.pdf_artifact_hash
       FROM resume_versions r JOIN job_snapshots s ON s.id=r.job_snapshot_id WHERE s.job_id=? ORDER BY r.created_at DESC, r.rowid DESC LIMIT 50`).all(String(application["job_id"]));
     return {
-      application, job: job ?? null, snapshot: snapshot ?? null, resume: resume ?? null, availableResumes, agentRun, attempt, approval,
+      application, job: job ?? null, snapshot: snapshot ?? null, resume: resume ?? null, availableResumes, stageRun, attempt, approval,
       changesSinceReview: approvedManifest && current ? this.#changes(approvedManifest, current) : null,
       handoff: this.openHandoff(applicationId),
     };
@@ -169,15 +197,14 @@ export class Applications {
   /** Resolving a block is an operator decision recorded as an event; the caller re-prepares. */
   resolveHandoff(applicationId: string, input: { code?: string; note: string }): { handoffId: string } {
     const db = this.deps.db;
-    const row = db.prepare(`SELECT id,task_id,context_json FROM attention_items WHERE subject_type='application-handoff' AND subject_id=? AND state='open'
+    const row = db.prepare(`SELECT id,context_json FROM attention_items WHERE subject_type='application-handoff' AND subject_id=? AND state='open'
       ORDER BY created_at DESC LIMIT 1`).get(applicationId) as Record<string, unknown> | undefined;
     if (!row) throw new AppError("handoff_missing", "There is no open handoff for this application", 404);
     const time = new Date(this.now()).toISOString();
     const handoffId = String(row["id"]);
     transaction(db, () => {
       db.prepare("UPDATE attention_items SET state='resolved', version=version+1, updated_at=? WHERE id=? AND state='open'").run(time, handoffId);
-      // The task existed only to wait on this handoff, so resolving it finishes the task.
-      new TaskQueue(db).settleReview(String(row["task_id"]), "succeeded", this.now());
+      db.prepare("UPDATE applications SET updated_at=? WHERE id=?").run(time, applicationId);
       event(db, "application.handoff_resolved", "application", applicationId, { handoffId, code: input.code ?? null, note: input.note }, this.now());
     });
     return { handoffId };
@@ -199,4 +226,11 @@ export class Applications {
       JSON.stringify({ submission: "operator-reported only; the service never sends" }), new Date(this.now()).toISOString());
     return id;
   }
+}
+
+/** The review policy for one application: its own override, else the global setting. */
+export function reviewPolicy(db: DatabaseSync, settings: Settings, applicationId: string, kind: keyof Settings["reviews"]): ReviewPolicy {
+  const row = db.prepare("SELECT review_overrides_json FROM applications WHERE id=?").get(applicationId) as Record<string, unknown> | undefined;
+  const overrides = row ? JSON.parse(String(row["review_overrides_json"])) as Partial<Settings["reviews"]> : {};
+  return overrides[kind] ?? settings.reviews[kind];
 }

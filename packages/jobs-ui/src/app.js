@@ -2,11 +2,10 @@
 // rendered as text (never as HTML), and the token lives only in this browser's storage.
 
 const LAZY_REASON = 'Lazy pass: approved in bulk without individual review';
-const STAGE_LABELS = {
-  new: 'New', ready_to_tailor: 'Ready to tailor', tailoring: 'Tailoring', pick_resume: 'Pick résumé',
-  ready_to_prepare: 'Ready to prepare', approve_application: 'Approve application', ready_to_send: 'Ready to send',
-  needs_you: 'Needs you', submitted: 'Submitted', closed: 'Closed',
-};
+// Stages are free strings written by the server; this only prettifies them.
+const stageName = stage => String(stage ?? '—').replaceAll('_', ' ');
+const duration = ms => ms === null || ms === undefined ? '—' : ms < 60000 ? `${Math.round(ms / 1000)}s` : ms < 3600000 ? `${Math.round(ms / 60000)}m` : ms < 86400000 ? `${(ms / 3600000).toFixed(1)}h` : `${(ms / 86400000).toFixed(1)}d`;
+const outcomeKind = outcome => ({ done: 'good', approved: 'good', denied: 'bad', failed: 'bad', cancelled: 'bad' })[outcome] ?? '';
 
 // ---------- tiny helpers ----------
 
@@ -84,14 +83,15 @@ function showConnect(note = '') {
 // ---------- router ----------
 
 const routes = [
-  [/^#?\/?$/, pipelinePage], [/^#\/review$/, reviewPage], [/^#\/app\/(.+)$/, applicationPage], [/^#\/run\/(.+)$/, runPage],
-  [/^#\/sources$/, sourcesPage], [/^#\/library$/, libraryPage], [/^#\/activity$/, activityPage], [/^#\/settings$/, settingsPage],
+  [/^#?\/?$/, () => workPage('active')], [/^#\/history$/, () => workPage('history')], [/^#\/app\/(.+)$/, applicationPage],
+  [/^#\/stage\/(.+)$/, stagePage], [/^#\/stats$/, statsPage], [/^#\/sources$/, sourcesPage], [/^#\/library$/, libraryPage],
+  [/^#\/activity$/, activityPage], [/^#\/settings$/, settingsPage],
 ];
 let rendering = 0;
 async function render() {
   if (!token()) return showConnect();
   const hash = location.hash || '#/';
-  for (const link of $('nav').querySelectorAll('a')) link.classList.toggle('active', link.getAttribute('href') === hash || (hash.startsWith('#/app') && link.getAttribute('href') === '#/'));
+  for (const link of $('nav').querySelectorAll('a')) link.classList.toggle('active', link.getAttribute('href') === hash || (/^#\/(app|stage)\//.test(hash) && link.getAttribute('href') === '#/'));
   const ticket = ++rendering;
   for (const [pattern, page] of routes) {
     const match = hash.match(pattern);
@@ -107,179 +107,161 @@ async function render() {
 }
 async function refreshHeader() {
   try {
-    const [status, pipeline, dashboard] = await Promise.all([api('/api/status'), api('/api/pipeline'), api('/api/dashboard')]);
+    const [status, work] = await Promise.all([api('/api/status'), api('/api/work?view=active')]);
     $('service-state').textContent = status.scheduler?.reason ?? '';
-    const ids = new Set(pipeline.items.flatMap(item => item.reviews.map(review => String(review.id ?? review.attemptId))));
-    const reviews = ids.size + dashboard.attention.filter(row => !ids.has(row.id)).length;
-    $('review-count').textContent = String(reviews); $('review-count').hidden = reviews === 0;
+    $('review-count').textContent = String(work.needsYou); $('review-count').hidden = work.needsYou === 0;
   } catch { /* the page itself reports errors */ }
 }
 window.addEventListener('hashchange', () => void render());
 
-// ---------- pipeline ----------
+// ---------- work items ----------
 
-let pipelineStage = sessionStorage.getItem('jobs.stage') ?? 'ready_to_tailor';
+let onlyNeedsYou = sessionStorage.getItem('jobs.needsYou') === '1';
 
-async function pipelinePage() {
-  const data = await api('/api/pipeline');
-  const items = data.items.filter(item => item.stage === pipelineStage);
+/** Runs one action per item, carrying on past failures, and reports both. */
+async function runBulk(label, items, fn) {
+  const failures = [];
+  let done = 0;
+  for (const item of items) {
+    try { if (await fn(item) !== false) done++; } catch (error) { failures.push(`${item.company} — ${item.title}: ${error.message}`); }
+  }
+  toast(failures.length ? `${label}: ${done} done, ${failures.length} failed\n${failures.join('\n')}` : `${label}: ${done} done${done < items.length ? `, ${items.length - done} had nothing to do` : ''}`, failures.length > 0);
+}
+/** Approves whatever this item is waiting on you to approve. Returns false if nothing was. */
+async function approveWaiting(item, reason, settingsRevision) {
+  let any = false;
+  for (const entry of item.waiting) {
+    if (entry.reviewId) {
+      await api(`/api/reviews/${entry.reviewId}/decision`, { expectedVersion: entry.version, expectedSettingsRevision: settingsRevision, decision: 'approve', reason });
+      any = true;
+    } else if (entry.kind === 'application-approval') {
+      await api(`/api/attempts/${entry.attemptId}/approve`, { expectedManifestHash: entry.manifestHash, reason });
+      any = true;
+    }
+  }
+  return any;
+}
+const skipItem = (item, reason) => api(`/api/work/${item.id}/skip`, { reason });
+const policyLabel = item => `résumé ${item.policies.resume} · application ${item.policies.application}`;
+
+function waitingLine(item) {
+  if (item.waiting.length) return item.waiting.map(entry => h('div', {}, pill(entry.kind.replace('-', ' '), entry.kind.startsWith('agent') ? 'bad' : 'warn'), ' ', entry.detail));
+  if (item.agent) return h('span', { class: 'muted' }, `agent ${item.agent.state}${item.agent.sessions ? ` · session ${item.agent.sessions}` : ''} · ${item.agent.toolCalls} tool calls`);
+  if (item.blockReason) return h('span', { class: 'muted' }, item.blockReason);
+  return h('span', { class: 'muted' }, item.state);
+}
+
+async function workPage(view) {
+  const [data, settings] = await Promise.all([api(`/api/work?view=${view}`), api('/api/settings')]);
+  const items = view === 'active' && onlyNeedsYou ? data.items.filter(item => item.needsYou) : data.items;
   const selected = new Set();
   const checkAll = h('input', { type: 'checkbox', onchange: () => {
     for (const box of document.querySelectorAll('input[data-app]')) { box.checked = checkAll.checked; box.dispatchEvent(new Event('change')); }
   } });
   const chosen = () => items.filter(item => selected.has(item.id));
   const bulk = (label, fn, opts = {}) => h('button', { class: opts.class, onclick: () => {
-    const picked = chosen();
-    if (!picked.length) return toast('Select at least one application.', true);
+    const picked = opts.all ? items : chosen();
+    if (!picked.length) return toast(opts.all ? 'Nothing to do.' : 'Select at least one application.', true);
     if (opts.confirm && !confirm(opts.confirm(picked.length))) return;
     void act(null, () => runBulk(label, picked, fn));
-  } }, label);
-
-  const actions = {
-    ready_to_tailor: [bulk('Tailor selected', item => tailor(item, data.defaults), { class: 'primary' })],
-    new: [bulk('Tailor selected', item => tailor(item, data.defaults))],
-    pick_resume: [bulk('Use latest résumé', item => api(`/api/applications/${item.id}/resume`, { resumeVersionId: item.latestResume.id }), { class: 'primary' })],
-    approve_application: [
-      bulk('Approve selected', item => approveAttempt(item, 'Approved from the pipeline'), { class: 'primary' }),
-      bulk('Lazy pass', item => approveAttempt(item, LAZY_REASON), { class: 'lazy' }),
-    ],
-    ready_to_send: [bulk('Send selected', item => api(`/api/attempts/${item.attempt.id}/submit`, {}), {
-      class: 'primary', confirm: n => `Send ${n} application(s) to the employer now? This is an external action.` })],
-  }[pipelineStage] ?? [];
-  const skip = ['closed', 'submitted'].includes(pipelineStage) ? null
-    : bulk('Skip selected', item => api(`/api/jobs/${item.jobId}/skip`, { reason: 'Skipped from the pipeline' }));
+  } }, typeof opts.text === 'function' ? opts.text() : label);
+  const waitingApprovals = items.filter(item => item.waiting.some(entry => entry.reviewId || entry.kind === 'application-approval'));
 
   return [
-    h('h1', {}, 'Pipeline'),
-    h('div', { class: 'tabs' }, data.stages.map(stage => h('button', {
-      class: stage === pipelineStage ? 'active' : '',
-      onclick: () => { pipelineStage = stage; sessionStorage.setItem('jobs.stage', stage); void render(); },
-    }, `${STAGE_LABELS[stage]} (${data.counts[stage]})`))),
-    pipelineStage === 'ready_to_prepare' ? h('p', { class: 'muted' }, 'Preparing fills the employer form; open an application to prepare it.') : null,
-    h('div', { class: 'row' }, h('label', { class: 'inline' }, checkAll, 'Select all'), actions, skip),
-    table(['', 'Company', 'Role', 'Screening', 'Status', 'Updated'], items.map(item => {
+    h('h1', {}, view === 'active' ? `Applications (${data.counts.active})` : `History (${data.counts.history})`),
+    view === 'active' ? h('div', { class: 'row' },
+      h('label', { class: 'inline' }, h('input', { type: 'checkbox', checked: onlyNeedsYou, onchange: e => { onlyNeedsYou = e.target.checked; sessionStorage.setItem('jobs.needsYou', onlyNeedsYou ? '1' : '0'); void render(); } }),
+        `Only what needs me (${data.needsYou})`),
+      h('span', { class: 'muted' }, `Default reviews: résumé ${settings.value.reviews.resume}, application ${settings.value.reviews.application}. Most recently updated first.`)) : null,
+    view === 'active' ? h('div', { class: 'row' },
+      h('label', { class: 'inline' }, checkAll, 'Select all'),
+      bulk('Tailor', item => api(`/api/work/${item.id}/tailor`, {}), { class: 'primary' }),
+      bulk('Approve', item => approveWaiting(item, 'Approved from the list', settings.revision)),
+      bulk('Skip', item => skipItem(item, 'Skipped from the list'), { confirm: n => `Skip ${n} application(s)?` }),
+      bulk('Lazy pass', item => approveWaiting(item, LAZY_REASON, settings.revision), {
+        class: 'lazy', all: true, text: () => `Lazy pass: approve all ${waitingApprovals.length} waiting`,
+        confirm: () => `Approve everything waiting on ${waitingApprovals.length} application(s) without reviewing it? Each is recorded as a lazy pass.` })) : null,
+    table(view === 'active' ? ['', 'Company', 'Role', 'Stage', 'Waiting on', 'Updated'] : ['Company', 'Role', 'Ended as', 'Stages', 'Updated'], items.map(item => {
       const box = h('input', { type: 'checkbox', 'data-app': item.id, onchange: () => box.checked ? selected.add(item.id) : selected.delete(item.id) });
-      return h('tr', {},
-        h('td', { class: 'check' }, box),
-        h('td', {}, item.company),
-        h('td', {}, h('a', { href: `#/app/${item.id}` }, item.title), item.location ? h('div', { class: 'muted' }, item.location) : null),
-        h('td', {}, item.screening ? [pill(item.screening.decision, item.screening.decision === 'eligible' ? 'good' : item.screening.decision === 'excluded' ? 'bad' : 'warn'), ' ', item.screening.score] : '—'),
-        h('td', {}, statusLine(item)),
-        h('td', { class: 'muted' }, when(item.updatedAt)));
+      const role = h('td', {}, h('a', { href: `#/app/${item.id}` }, item.title), item.location ? h('div', { class: 'muted' }, item.location) : null);
+      const stage = h('td', {}, pill(stageName(item.stage?.stage), item.needsYou ? 'warn' : ''), item.stage ? h('div', { class: 'muted' }, `since ${when(item.stage.enteredAt)}`) : null);
+      return view === 'active'
+        ? h('tr', { class: item.needsYou ? 'needs-you' : '' }, h('td', { class: 'check' }, box), h('td', {}, item.company), role, stage, h('td', {}, waitingLine(item)), h('td', { class: 'muted' }, when(item.updatedAt)))
+        : h('tr', {}, h('td', {}, item.company), role, stage, h('td', {}, item.stages), h('td', { class: 'muted' }, when(item.updatedAt)));
     })),
   ];
 }
-function statusLine(item) {
-  if (item.blockReason) return h('span', { class: 'muted' }, item.blockReason);
-  if (item.tailoring && ['queued', 'running', 'blocked', 'failed'].includes(item.tailoring.state)) return `${item.tailoring.kind.replace('resume:', '')}: ${item.tailoring.state}`;
-  if (item.attempt) return `attempt ${item.attempt.state}`;
-  return item.state;
-}
-/** Runs one action per item, carrying on past failures, and reports both. */
-async function runBulk(label, items, fn) {
-  const failures = [];
-  for (const item of items) {
-    try { await fn(item); } catch (error) { failures.push(`${item.company} — ${item.title}: ${error.message}`); }
-  }
-  toast(failures.length ? `${label}: ${items.length - failures.length} done, ${failures.length} failed\n${failures.join('\n')}` : `${label}: ${items.length} done`, failures.length > 0);
-}
-function tailor(item, defaults) {
-  if (!item.snapshotId) throw new Error('No captured posting yet');
-  if (!defaults.profile || !defaults.template) throw new Error('Add a profile and a template in the library first');
-  return api('/api/tailoring', { applicationId: item.id, jobSnapshotId: item.snapshotId, profileRevisionId: defaults.profile, templateRevisionId: defaults.template });
-}
-function approveAttempt(item, reason) {
-  if (!item.attempt?.manifestHash) throw new Error('No prepared attempt to approve');
-  return api(`/api/attempts/${item.attempt.id}/approve`, { expectedManifestHash: item.attempt.manifestHash, reason });
-}
 
-// ---------- review queue ----------
-
-async function reviewPage() {
-  const [data, settings, dashboard] = await Promise.all([api('/api/pipeline'), api('/api/settings'), api('/api/dashboard')]);
-  const fromPipeline = data.items.flatMap(item => item.reviews.map(review => ({ item, review, label: `${item.company} — ${item.title}` })));
-  // Any other open review item still shows up, so nothing waits unseen.
-  const covered = new Set(fromPipeline.map(entry => entry.review.id));
-  const other = dashboard.attention.filter(row => !covered.has(row.id))
-    .map(row => ({ item: null, review: { kind: 'other', id: row.id, version: row.version, title: row.title }, label: row.detail }));
-  const queue = [...fromPipeline, ...other];
-  const selected = new Set();
-  const decide = async ({ item, review }, reason, decision = 'approve') => {
-    if (review.kind === 'application') {
-      if (decision !== 'approve') throw new Error('Skip the job instead of denying a prepared application');
-      return approveAttempt(item, reason);
-    }
-    await api(`/api/reviews/${review.id}/decision`, { expectedVersion: review.version, expectedSettingsRevision: settings.revision, decision, reason });
-    if (review.kind !== 'resume' || decision !== 'approve') return;
-    // Approving a résumé also puts it to use when it is the newest version for this job. An
-    // older one is used only if nothing is selected and the newest is not waiting for review.
-    const newest = item.latestResume?.id;
-    const newestPending = item.reviews.some(r => r.kind === 'resume' && r.resumeId === newest);
-    if (review.resumeId === newest || (!item.selectedResumeId && !newestPending))
-      await api(`/api/applications/${item.id}/resume`, { resumeVersionId: review.resumeId });
-  };
-  const named = entries => entries.map(e => ({ ...e, company: e.label, title: e.review.title }));
-  const rows = queue.map((entry, index) => {
-    const box = h('input', { type: 'checkbox', onchange: () => box.checked ? selected.add(index) : selected.delete(index) });
-    return h('tr', {},
-      h('td', { class: 'check' }, box),
-      h('td', {}, pill({ resume: 'résumé', application: 'application', other: 'other' }[entry.review.kind])),
-      h('td', {}, entry.item ? h('a', { href: `#/app/${entry.item.id}` }, entry.label) : entry.label),
-      h('td', {}, entry.review.title),
-      h('td', {}, h('div', { class: 'row' },
-        h('button', { onclick: () => void act('Approved', () => decide(entry, 'Approved individually')) }, 'Approve'),
-        entry.review.kind === 'application' ? null : h('button', { onclick: () => void act('Denied', () => decide(entry, 'Denied individually', 'deny')) }, 'Deny'))));
-  });
-  return [
-    h('h1', {}, `Review queue (${queue.length})`),
-    h('p', { class: 'muted' }, 'Approving a résumé also selects it for its application. A lazy pass is recorded as such in each application\'s history.'),
-    h('div', { class: 'row' },
-      h('button', { class: 'primary', onclick: () => {
-        const picked = [...selected].map(i => queue[i]);
-        if (!picked.length) return toast('Select at least one item.', true);
-        void act(null, () => runBulk('Approve', named(picked), e => decide(e, 'Approved in bulk after review')));
-      } }, 'Approve selected'),
-      h('button', { class: 'lazy', disabled: queue.length === 0, onclick: () => {
-        if (!confirm(`Approve all ${queue.length} items without reviewing them? Each is recorded as a lazy pass.`)) return;
-        void act(null, () => runBulk('Lazy pass', named(queue), e => decide(e, LAZY_REASON)));
-      } }, `Lazy pass: approve all ${queue.length}`)),
-    table(['', 'Type', 'Application', 'What', ''], rows),
-  ];
-}
-
-// ---------- application ----------
+// ---------- one application ----------
 
 async function applicationPage(id) {
-  const [record, pkg, pipeline, adapters] = await Promise.all([
-    api(`/api/applications/${id}/record`), api(`/api/applications/${id}/package`), api('/api/pipeline'), api('/api/application-adapters'),
+  const [item, record, pkg, adapters, settings] = await Promise.all([
+    api(`/api/work/${id}`), api(`/api/applications/${id}/record`), api(`/api/applications/${id}/package`), api('/api/application-adapters'), api('/api/settings'),
   ]);
-  const item = pipeline.items.find(entry => entry.id === id);
-  const job = record.job;
-  const selectedId = record.application.selected_resume_id;
   const attempt = pkg.attempt;
+  const open = !item.closed;
 
-  const resumes = [...record.resumes].reverse().map(resume => h('details', { class: 'card', open: resume.id === selectedId || undefined },
+  // Review policies for this application: inherit the default, or set it here.
+  const policySelect = kind => h('select', { onchange: e => void act('Review setting saved', () => api(`/api/work/${id}/policy`, { [kind]: e.target.value === 'default' ? null : e.target.value })) },
+    h('option', { value: 'default', selected: item.policies.overrides[kind] === undefined || undefined }, `default (${item.policies.global[kind]})`),
+    ['required', 'auto'].map(value => h('option', { value, selected: item.policies.overrides[kind] === value || undefined }, value)));
+
+  const history = table(['Stage', 'Entered', 'By', 'Finished', 'Took', 'Outcome', 'Produced by', 'Result', 'Artifacts'], item.history.map(row => h('tr', { class: row.finishedAt ? '' : 'current' },
+    h('td', {}, row.stageRunId ? h('a', { href: `#/stage/${row.stageRunId}` }, stageName(row.stage)) : stageName(row.stage), row.detail ? h('div', { class: 'muted' }, row.detail) : null),
+    h('td', { class: 'muted' }, when(row.enteredAt)), h('td', {}, row.enteredBy),
+    h('td', { class: 'muted' }, row.finishedAt ? when(row.finishedAt) : 'now'), h('td', {}, duration(row.durationMs ?? (Date.now() - Date.parse(row.enteredAt)))),
+    h('td', {}, row.outcome ? pill(row.outcome, outcomeKind(row.outcome)) : pill('in progress', 'warn')),
+    h('td', {}, row.producedBy === 'lazy pass' ? pill('lazy pass', 'lazy') : row.producedBy ?? '—'),
+    h('td', {}, row.result ?? '', row.resultData ? h('details', {}, h('summary', {}, 'data'), json(row.resultData)) : null),
+    h('td', {}, row.artifacts.map(a => h('div', {}, h('a', { href: '#', onclick: e => { e.preventDefault(); void download(a.hash, `${a.kind}-${short(a.hash)}`); } }, a.kind), ' ', h('code', { class: 'muted' }, a.path)))))));
+
+  const agent = item.agent;
+  const resumes = record.resumes.slice().reverse().map(resume => h('details', { class: 'card', open: resume.id === item.selectedResumeId || undefined },
     h('summary', {}, `${resume.phase === 'edit' ? 'Edited' : resume.phase === 'build' ? 'Assembled' : 'Rendered'} résumé · ${when(resume.created_at)} `,
-      resume.id === selectedId ? pill('selected', 'good') : null),
+      resume.id === item.selectedResumeId ? pill('selected', 'good') : null),
     h('div', { class: 'row' },
-      resume.id === selectedId ? null : h('button', { onclick: () => void act('Résumé selected', () => api(`/api/applications/${id}/resume`, { resumeVersionId: resume.id })) }, 'Use this résumé'),
-      resume.agent_run_id ? h('a', { href: `#/run/${resume.agent_run_id}` }, 'Agent run') : null,
+      resume.id === item.selectedResumeId || !open ? null : h('button', { onclick: () => void act('Résumé selected', () => api(`/api/applications/${id}/resume`, { resumeVersionId: resume.id })) }, 'Use this résumé'),
+      resume.stage_run_id ? h('a', { href: `#/stage/${resume.stage_run_id}` }, 'Stage') : null,
       h('button', { onclick: () => void download(resume.text_artifact_hash, `resume-${short(resume.id)}.txt`) }, 'Download')),
     h('pre', {}, resume.text)));
 
   const answers = h('textarea', { rows: 6, spellcheck: false }, JSON.stringify(attempt?.manifest?.answers ?? {}, null, 2));
   const adapter = h('select', {}, adapters.adapters.map(a => h('option', { value: a.id, selected: a.id === attempt?.adapter_id || undefined }, a.id)));
-  const formUrl = h('input', { type: 'url', size: 60, value: attempt?.manifest?.formUrl ?? job?.canonical_url ?? '' });
+  const formUrl = h('input', { type: 'url', size: 60, value: attempt?.manifest?.formUrl ?? item.url ?? '' });
+  const snapshot = record.snapshots?.at(-1);
 
   return [
-    h('p', {}, h('a', { href: '#/' }, '← Pipeline')),
-    h('h1', {}, `${job?.company} — ${job?.title}`),
-    h('div', { class: 'row' }, item ? pill(STAGE_LABELS[item.stage]) : null, pill(record.application.state),
-      job?.canonical_url ? h('a', { href: job.canonical_url, target: '_blank', rel: 'noopener noreferrer' }, 'Posting') : null,
-      record.application.block_reason ? h('span', { class: 'muted' }, record.application.block_reason) : null),
+    h('p', {}, h('a', { href: item.closed ? '#/history' : '#/' }, item.closed ? '← History' : '← Applications')),
+    h('h1', {}, `${item.company} — ${item.title}`),
+    h('div', { class: 'row' }, pill(stageName(item.stage?.stage), item.needsYou ? 'warn' : ''), pill(item.state),
+      item.url ? h('a', { href: item.url, target: '_blank', rel: 'noopener noreferrer' }, 'Posting') : null,
+      item.blockReason ? h('span', { class: 'muted' }, item.blockReason) : null),
     h('div', { class: 'row' },
-      item?.snapshotId && !['closed', 'submitted'].includes(item.stage) ? h('button', { onclick: () => void act('Tailoring queued', () => tailor(item, pipeline.defaults)) }, 'Tailor résumé') : null,
-      !['closed', 'submitted'].includes(item?.stage) ? h('button', { onclick: () => void act('Skipped', () => api(`/api/jobs/${record.job.id}/skip`, { reason: prompt('Reason for skipping?') || 'Skipped' })) }, 'Skip') : null),
+      h('label', { class: 'inline' }, 'Résumé review ', policySelect('resume')),
+      h('label', { class: 'inline' }, 'Application review ', policySelect('application')),
+      open && !agent ? h('button', { onclick: () => void act('Tailoring started', () => api(`/api/work/${id}/tailor`, {})) }, item.selectedResumeId ? 'Tailor again' : 'Tailor résumé') : null,
+      open ? h('button', { onclick: () => { const reason = prompt('Reason for skipping?'); if (reason !== null) void act('Skipped', () => skipItem(item, reason || 'Skipped')); } }, 'Skip') : null),
+
+    item.waiting.length ? h('div', { class: 'card attention' }, h('h3', {}, 'Waiting on you'),
+      item.waiting.map(entry => h('div', { class: 'row' }, pill(entry.kind.replace('-', ' '), 'warn'), entry.detail,
+        entry.reviewId ? [
+          h('button', { class: 'primary', onclick: () => void act('Approved', () => api(`/api/reviews/${entry.reviewId}/decision`, { expectedVersion: entry.version, expectedSettingsRevision: settings.revision, decision: 'approve', reason: 'Approved individually' })) }, 'Approve'),
+          h('button', { class: 'lazy', onclick: () => void act('Approved (lazy pass)', () => api(`/api/reviews/${entry.reviewId}/decision`, { expectedVersion: entry.version, expectedSettingsRevision: settings.revision, decision: 'approve', reason: LAZY_REASON })) }, 'Lazy pass'),
+          h('button', { onclick: () => void act('Denied', () => api(`/api/reviews/${entry.reviewId}/decision`, { expectedVersion: entry.version, expectedSettingsRevision: settings.revision, decision: 'deny', reason: prompt('Why?') || 'Denied' })) }, 'Deny'),
+        ] : entry.kind === 'application-approval' ? [
+          h('button', { class: 'primary', onclick: () => void act('Approved', () => api(`/api/attempts/${entry.attemptId}/approve`, { expectedManifestHash: entry.manifestHash, reason: 'Approved individually' })) }, 'Approve'),
+          h('button', { class: 'lazy', onclick: () => void act('Approved (lazy pass)', () => api(`/api/attempts/${entry.attemptId}/approve`, { expectedManifestHash: entry.manifestHash, reason: LAZY_REASON })) }, 'Lazy pass'),
+        ] : entry.kind === 'send' ? h('button', { class: 'primary', onclick: () => {
+          if (confirm('Send this application to the employer now?')) void act('Sent', () => api(`/api/attempts/${entry.attemptId}/submit`, {}));
+        } }, 'Send application') : entry.stageRunId ? h('a', { href: `#/stage/${entry.stageRunId}` }, 'Open stage') : null))) : null,
+
+    agent ? h('div', { class: 'card' }, h('h3', {}, `Agent: ${agent.label}`),
+      h('p', {}, pill(agent.state, agent.idle ? 'bad' : 'warn'), ` session ${agent.sessions || '—'} · ${agent.toolCalls} tool calls · last activity ${when(agent.lastActivityAt)}`,
+        agent.nextAttemptAt && agent.dispatchFailures ? ` · next try ${when(agent.nextAttemptAt)}` : ''),
+      agent.lastError ? h('p', { class: 'muted' }, agent.lastError) : null,
+      stageControls(agent)) : null,
+
+    h('h2', {}, 'Stage history'), history,
 
     h('h2', {}, 'Résumés'), resumes.length ? resumes : h('p', { class: 'empty' }, 'No résumé yet.'),
 
@@ -288,33 +270,34 @@ async function applicationPage(id) {
       h('div', { class: 'row' }, 'Latest attempt: ', pill(attempt.state, attempt.state === 'submitted' ? 'good' : attempt.state === 'unknown' ? 'bad' : ''), h('span', { class: 'muted' }, when(attempt.created_at))),
       pkg.changesSinceReview ? h('details', {}, h('summary', {}, 'Changes since last approval'), json(pkg.changesSinceReview)) : null,
       h('details', {}, h('summary', {}, 'Filled fields, uploads and answers'), json(attempt.manifest)),
-      h('div', { class: 'row' },
-        attempt.state === 'draft' ? [
-          h('button', { class: 'primary', onclick: () => void act('Approved', () => approveAttempt(item, 'Approved individually')) }, 'Approve'),
-          h('button', { class: 'lazy', onclick: () => void act('Approved (lazy pass)', () => approveAttempt(item, LAZY_REASON)) }, 'Lazy pass'),
-        ] : null,
-        attempt.state === 'approved' ? h('button', { class: 'primary', onclick: () => {
-          if (confirm('Send this application to the employer now?')) void act('Sent', () => api(`/api/attempts/${attempt.id}/submit`, {}));
-        } }, 'Send application') : null,
-        attempt.state === 'unknown' ? reconcileControls(attempt.id) : null))
+      attempt.state === 'unknown' ? h('div', { class: 'row' }, reconcileControls(attempt.id)) : null)
       : h('p', { class: 'empty' }, 'Not prepared yet.'),
     pkg.handoff ? h('div', { class: 'card' }, h('h3', {}, 'Needs your input'), json(pkg.handoff),
       h('button', { onclick: () => void act('Resolved', () => api(`/api/applications/${id}/resolve`, { note: prompt('What did you do?') || 'Resolved', answers: parseAnswers(answers.value) })) }, 'Mark resolved and continue')) : null,
-    selectedId && !['submitted', 'closed'].includes(item?.stage) ? h('details', { class: 'card', open: item?.stage === 'ready_to_prepare' || undefined },
+    item.selectedResumeId && open ? h('details', { class: 'card', open: item.stage?.stage === 'ready_to_prepare' || undefined },
       h('summary', {}, attempt ? 'Prepare again' : 'Prepare application'),
       h('p', { class: 'muted' }, 'Fills the employer form with the selected résumé and these answers, then stops. Nothing is sent.'),
       h('label', {}, 'Form adapter ', adapter), h('label', {}, 'Application form URL ', formUrl),
       h('label', {}, 'Answers (JSON: field name → value)', answers),
       h('button', { class: 'primary', onclick: () => void act('Prepared', () => api(`/api/applications/${id}/prepare`, {
         adapterId: adapter.value, ...(formUrl.value ? { formUrl: formUrl.value } : {}), answers: parseAnswers(answers.value) })) }, 'Prepare')) : null,
-    !['submitted', 'closed'].includes(item?.stage) ? h('details', {}, h('summary', {}, 'I applied by hand'), manualCompletion(id)) : null,
+    open ? h('details', {}, h('summary', {}, 'I applied by hand'), manualCompletion(id)) : null,
 
     h('h2', {}, 'Posting'),
-    record.snapshots?.length ? h('details', {}, h('summary', {}, `Captured ${when(record.snapshots.at(-1).captured_at)} (${record.snapshots.at(-1).completeness})`),
-      record.snapshots.at(-1).screenshot_hash ? h('button', { onclick: () => void download(record.snapshots.at(-1).screenshot_hash, 'posting.png') }, 'Download screenshot') : null,
-      h('pre', {}, record.snapshots.at(-1).description_text)) : h('p', { class: 'empty' }, 'Not captured.'),
+    snapshot ? h('details', {}, h('summary', {}, `Captured ${when(snapshot.captured_at)} (${snapshot.completeness})`),
+      snapshot.screenshot_hash ? h('button', { onclick: () => void download(snapshot.screenshot_hash, 'posting.png') }, 'Download screenshot') : null,
+      h('pre', {}, snapshot.description_text)) : h('p', { class: 'empty' }, 'Not captured.'),
 
-    h('h2', {}, 'History'), timeline(record),
+    h('h2', {}, 'Agent stages'),
+    table(['Stage', 'State', 'Sessions', 'Tool calls', 'Started', 'Finished'], item.stageRuns.map(run => h('tr', {},
+      h('td', {}, h('a', { href: `#/stage/${run.id}` }, run.label)), h('td', {}, pill(run.state, run.state === 'done' ? 'good' : ['failed', 'cancelled'].includes(run.state) ? 'bad' : 'warn')),
+      h('td', {}, run.sessions), h('td', {}, run.toolCalls), h('td', { class: 'muted' }, when(run.createdAt)), h('td', { class: 'muted' }, when(run.finishedAt))))),
+    h('h2', {}, 'Decisions'),
+    table(['When', 'On', 'Decision', 'By', 'Reason'], item.decisions.map(d => h('tr', {},
+      h('td', { class: 'muted' }, when(d.created_at)), h('td', {}, d.subject_type), h('td', {}, pill(d.decision, d.decision === 'approve' ? 'good' : 'bad')),
+      h('td', {}, d.by === 'lazy' ? pill('lazy pass', 'lazy') : d.by), h('td', {}, d.reason)))),
+    h('details', {}, h('summary', {}, `Event log (${item.events.length})`),
+      table(['When', 'Event', 'Detail'], item.events.map(e => h('tr', {}, h('td', { class: 'muted' }, when(e.at)), h('td', {}, e.kind), h('td', {}, h('details', {}, h('summary', {}, 'show'), json(e.payload))))))),
     h('details', {}, h('summary', {}, 'Full record (JSON)'), json(record)),
   ];
 }
@@ -333,48 +316,52 @@ function manualCompletion(id) {
   const receipt = h('textarea', { rows: 3, placeholder: 'Confirmation text (optional)' });
   return h('div', {}, detail, receipt, h('button', { onclick: () => void act('Recorded', () => api(`/api/applications/${id}/manual-completion`, { detail: detail.value || 'Applied manually', ...(receipt.value ? { receiptText: receipt.value } : {}) })) }, 'Record manual application'));
 }
-/** One chronological list of everything that happened to this application. */
-function timeline(record) {
-  const entries = [
-    ...(record.screening ?? []).map(row => [row.created_at, `Screened: ${row.decision} (score ${row.score}, by ${row.actor})`]),
-    ...(record.snapshots ?? []).map(row => [row.captured_at, `Posting captured (${row.completeness})`]),
-    ...(record.tasks ?? []).map(row => [row.created_at, `Task ${row.kind} created; now ${row.state}`]),
-    ...(record.agentRuns ?? []).map(row => [row.created_at, h('span', {}, `Agent run (${row.agent}, ${row.model}) — ${row.state} `, h('a', { href: `#/run/${row.id}` }, 'details'))]),
-    ...(record.resumes ?? []).map(row => [row.created_at, `Résumé version saved (${row.phase})`]),
-    ...(record.attempts ?? []).map(row => [row.created_at, `Application prepared; attempt now ${row.state}`]),
-    ...(record.decisions ?? []).map(row => [row.created_at, h('span', {}, `Decision: ${row.decision} on ${row.subject_type} — `, row.reason === LAZY_REASON ? pill('lazy pass', 'lazy') : row.reason)]),
-    ...(record.events ?? []).map(row => [row.occurred_at, `Event: ${row.kind}`]),
-  ].sort((a, b) => String(a[0]).localeCompare(String(b[0])));
-  return h('ul', { class: 'timeline' }, entries.map(([at, text]) => h('li', {}, h('span', { class: 'muted' }, when(at)), ' — ', text)));
+
+// ---------- one agent stage ----------
+
+/** Controls for a stage that is still to be done: start a new session, hand it off, retry, cancel. */
+function stageControls(stage) {
+  if (!['pending', 'dispatched'].includes(stage.state)) return null;
+  const handoff = h('div', {});
+  return [h('div', { class: 'row' },
+    h('button', { onclick: () => void act('New session started', () => api(`/api/stages/${stage.id}/resume`, {})) }, stage.sessions ? 'Resume in a new session' : 'Start now'),
+    h('button', { onclick: async () => {
+      try {
+        const data = await api(`/api/stages/${stage.id}/handoff`, {});
+        const config = JSON.stringify({ mcpServers: { [data.mcp.name]: { type: 'http', url: data.mcp.url, headers: data.mcp.headers } } }, null, 2);
+        handoff.replaceChildren(h('div', { class: 'card' },
+          h('p', { class: 'muted' }, 'Paste into any agent with MCP support. This replaces any running session; the stage finishes when the agent submits. The token is shown only now.'),
+          h('div', { class: 'row' }, 'Prompt', copyButton(data.prompt)), h('pre', {}, data.prompt),
+          h('div', { class: 'row' }, 'Claude Code setup', copyButton(data.setup.claudeCode)), h('pre', {}, data.setup.claudeCode),
+          h('div', { class: 'row' }, 'MCP config', copyButton(config))));
+      } catch (error) { toast(error.message, true); }
+    } }, 'Hand off (paste into an agent)'),
+    stage.state === 'pending' && stage.dispatchFailures ? h('button', { onclick: () => void act('Queued', () => api(`/api/stages/${stage.id}/retry`, {})) }, 'Retry now') : null,
+    h('button', { onclick: () => { if (confirm('Cancel this stage?')) void act('Cancelled', () => api(`/api/stages/${stage.id}/cancel`, {})); } }, 'Cancel')), handoff];
 }
 
-// ---------- agent run ----------
-
-async function runPage(id) {
-  const data = await api(`/api/runs/${id}`);
-  const run = data.run;
-  const open = ['prepared', 'starting', 'running'].includes(run.state) && run.result_json === null;
-  const handoff = open ? await api(`/api/runs/${id}/handoff`).catch(() => null) : null;
+async function stagePage(id) {
+  const data = await api(`/api/stages/${id}`);
+  const stage = data.stage;
+  const application = await api(`/api/work/${data.applicationId}`).catch(() => null);
   return [
-    h('h1', {}, `Agent run ${short(id)}`),
-    h('div', { class: 'row' }, pill(run.state, run.state === 'exited' ? 'good' : ['lost', 'cancelled'].includes(run.state) ? 'bad' : 'warn'),
-      `${run.agent} · ${run.model} · via ${run.spawner_provider}`, h('span', { class: 'muted' }, `started ${when(run.created_at)}, deadline ${when(run.deadline_at)}`)),
-    data.resumes.length ? h('p', {}, 'Produced: ', data.resumes.map(r => `${r.phase} résumé ${short(r.id)}`).join(', ')) : null,
-    handoff ? h('div', { class: 'card' },
-      h('h3', {}, 'Run this by hand'),
-      h('p', { class: 'muted' }, 'Paste into any agent with MCP support. The run finishes when the agent submits.'),
-      h('div', { class: 'row' }, 'Prompt', copyButton(handoff.prompt)), h('pre', {}, handoff.prompt),
-      h('div', { class: 'row' }, 'Claude Code setup', copyButton(handoff.setup.claudeCode)), h('pre', {}, handoff.setup.claudeCode),
-      h('div', { class: 'row' }, 'MCP config', copyButton(JSON.stringify({ mcpServers: { 'job-finder-run': { type: 'http', url: handoff.mcp.url, headers: handoff.mcp.headers } } }, null, 2))),
-    ) : null,
+    h('h1', {}, `${stage.label} stage ${short(id)}`),
+    application ? h('p', {}, h('a', { href: `#/app/${application.id}` }, `← ${application.company} — ${application.title}`)) : null,
+    h('div', { class: 'row' }, pill(stage.state, stage.state === 'done' ? 'good' : ['failed', 'cancelled'].includes(stage.state) ? 'bad' : 'warn'),
+      `${data.persona.id} · ${data.persona.harness} · ${data.persona.model}`, h('span', { class: 'muted' }, `created ${when(stage.createdAt)}, last activity ${when(stage.lastActivityAt)}`)),
+    stageControls(stage),
+    h('h2', {}, `Sessions (${data.sessions.length})`),
+    table(['#', 'State', 'Why', 'Via', 'External id', 'Started', 'Closed', 'Error'], data.sessions.map(s => h('tr', {},
+      h('td', {}, s.sequence), h('td', {}, pill(s.state, s.state === 'closed' ? 'good' : ['failed'].includes(s.state) ? 'bad' : '')), h('td', {}, s.reason),
+      h('td', {}, s.provider), h('td', {}, s.external_id ?? '—'), h('td', { class: 'muted' }, when(s.created_at)), h('td', { class: 'muted' }, when(s.closed_at)), h('td', {}, s.error ?? '')))),
     h('h2', {}, `Tool calls (${data.tools.length})`),
     table(['#', 'Tool', 'State', 'Request', 'Result', 'When'], data.tools.map(t => h('tr', {},
       h('td', {}, t.sequence), h('td', {}, t.tool_id), h('td', {}, pill(t.state, t.state === 'succeeded' ? 'good' : 'bad')),
       h('td', {}, h('details', {}, h('summary', {}, 'show'), h('pre', {}, t.request_json))),
       h('td', {}, h('details', {}, h('summary', {}, 'show'), h('pre', {}, t.result_json))), h('td', { class: 'muted' }, when(t.occurred_at))))),
     h('h2', {}, `Spawner requests (${data.exchanges.length})`), exchangesTable(data.exchanges),
-    h('details', {}, h('summary', {}, 'Full instructions sent'), h('pre', {}, run.prompt_text)),
-    run.outcome_json ? h('details', {}, h('summary', {}, 'Outcome'), h('pre', {}, run.outcome_json)) : null,
+    h('details', {}, h('summary', {}, 'Instructions sent'), h('pre', {}, data.instructions)),
+    data.result ? h('details', {}, h('summary', {}, 'Submitted result'), json(data.result)) : null,
   ];
 }
 function exchangesTable(rows) {
@@ -383,6 +370,21 @@ function exchangesTable(rows) {
     h('td', {}, x.error ? pill(x.error, 'bad') : pill(String(x.status), x.status < 400 ? 'good' : 'bad'), ` ${x.duration_ms} ms`),
     h('td', {}, x.request_json ? h('details', {}, h('summary', {}, 'show'), h('pre', {}, x.request_json)) : '—'),
     h('td', {}, x.response_text ? h('details', {}, h('summary', {}, 'show'), h('pre', {}, x.response_text)) : '—'))));
+}
+
+
+// ---------- stats ----------
+
+async function statsPage() {
+  const data = await api('/api/stats');
+  const first = data.stages[0]?.entered ?? 0;
+  return [
+    h('h1', {}, 'Stats'),
+    h('p', { class: 'muted' }, 'Straight from the stage history: how many applications reached each stage, how many are there now, and how long a stage usually takes.'),
+    table(['Stage', 'Entered', 'Of first stage', 'In it now', 'Median time', 'Outcomes'], data.stages.map(row => h('tr', {},
+      h('td', {}, stageName(row.stage)), h('td', {}, row.entered), h('td', {}, first ? `${Math.round(100 * row.entered / first)}%` : '—'), h('td', {}, row.current),
+      h('td', {}, duration(row.medianMs)), h('td', {}, Object.entries(row.outcomes).map(([outcome, n]) => [pill(`${outcome} ${n}`, outcomeKind(outcome)), ' '])))))
+  ];
 }
 
 // ---------- sources ----------
@@ -467,16 +469,14 @@ async function activityPage() {
   const [dashboard, exchanges] = await Promise.all([api('/api/dashboard'), api('/api/spawner/exchanges?limit=50')]);
   return [
     h('h1', {}, 'Activity'),
+    h('h2', {}, 'Agent stages'),
+    table(['Updated', 'Application', 'Stage', 'State', 'Harness / model'], dashboard.stages.map(r => h('tr', {},
+      h('td', { class: 'muted' }, when(r.finished_at ?? r.created_at)), h('td', {}, h('a', { href: `#/app/${r.application_id}` }, `${r.company} — ${r.title}`)),
+      h('td', {}, h('a', { href: `#/stage/${r.id}` }, r.stage)), h('td', {}, r.state), h('td', {}, `${r.harness} · ${r.model}`)))),
     h('h2', {}, 'Decisions'),
     table(['When', 'Decision', 'On', 'Reason'], dashboard.decisions.map(d => h('tr', {},
       h('td', { class: 'muted' }, when(d.created_at)), h('td', {}, pill(d.decision, d.decision === 'approve' ? 'good' : 'bad')),
       h('td', {}, d.subject_type), h('td', {}, d.reason === LAZY_REASON ? pill('lazy pass', 'lazy') : d.reason)))),
-    h('h2', {}, 'Agent runs'),
-    table(['Started', 'State', 'Harness / model', 'Via'], dashboard.agents.map(r => h('tr', {},
-      h('td', {}, h('a', { href: `#/run/${r.id}` }, when(r.created_at))), h('td', {}, r.state), h('td', {}, `${r.agent} · ${r.model}`), h('td', {}, r.spawner_provider)))),
-    h('h2', {}, 'Tasks'),
-    table(['Updated', 'Kind', 'State', 'Attempt'], dashboard.tasks.map(t => h('tr', {},
-      h('td', { class: 'muted' }, when(t.updated_at)), h('td', {}, t.kind), h('td', {}, t.state), h('td', {}, `${t.attempt}/${t.max_attempts}`)))),
     h('h2', {}, 'Spawner requests'), exchangesTable(exchanges.exchanges),
   ];
 }
@@ -489,6 +489,8 @@ async function settingsPage() {
   const check = (obj, key, label) => h('label', { class: 'inline' }, h('input', { type: 'checkbox', checked: Boolean(obj[key]), onchange: e => { obj[key] = e.target.checked; } }), label);
   const text = (obj, key, label, attrs = {}) => h('label', {}, label, ' ', h('input', { size: 50, value: obj[key] ?? '', ...attrs, onchange: e => {
     const v = e.target.value.trim(); if (v === '') delete obj[key]; else obj[key] = attrs.type === 'number' ? Number(v) : v; } }));
+  const choice = (obj, key, label, options) => h('label', { class: 'inline' }, label, ' ', h('select', { onchange: e => { obj[key] = e.target.value; } },
+    options.map(option => h('option', { value: option, selected: obj[key] === option || undefined }, option))));
   const raw = h('textarea', { rows: 18, spellcheck: false }, JSON.stringify(saved.value, null, 2));
   const save = body => act('Settings saved', () => api('/api/settings', { expectedRevision: saved.revision, value: body }, 'PUT'));
   return [
@@ -497,17 +499,19 @@ async function settingsPage() {
     h('h2', {}, 'Running'),
     h('div', { class: 'row' }, check(value, 'enabled', 'Enabled'), check(value, 'paused', 'Paused')),
     h('label', {}, 'Mode ', h('select', { onchange: e => { value.mode = e.target.value; } }, ['draft', 'review', 'automatic'].map(m => h('option', { value: m, selected: value.mode === m || undefined }, m)))),
-    h('h2', {}, 'Review gates'),
-    h('p', { class: 'muted' }, 'Only the submission gate is enforced today; the others are recorded but do not pause work yet.'),
-    h('div', { class: 'row' }, Object.keys(value.reviewGates).map(key => check(value.reviewGates, key, key))),
-    h('h2', {}, 'Agent runs'),
+    h('h2', {}, 'Reviews'),
+    h('p', { class: 'muted' }, 'Required: work stops until you approve (one by one, in bulk, or by lazy pass). Auto: approved and recorded as automatic. Each application can override these on its own page.'),
+    h('div', { class: 'row' }, choice(value.reviews, 'resume', 'Résumé', ['required', 'auto']), choice(value.reviews, 'application', 'Application', ['required', 'auto'])),
+    h('h2', {}, 'Agents'),
     h('label', {}, 'Provider ', h('select', { onchange: e => { value.spawner.provider = e.target.value; } },
       ['switchboard', 'manual'].concat(value.spawner.provider && !['switchboard', 'manual'].includes(value.spawner.provider) ? [value.spawner.provider] : [])
         .map(p => h('option', { value: p, selected: value.spawner.provider === p || undefined }, p)))),
     text(value.spawner, 'baseUrl', 'Spawner URL', { type: 'url' }),
     text(value.spawner, 'bridgeUrl', 'MCP address agents use (blank = this service)', { type: 'url', placeholder: 'http://127.0.0.1:7780/mcp' }),
-    text(value.spawner, 'agentCwd', 'Agent working directory (blank = run directory)'),
-    text(value.spawner, 'timeoutMinutes', 'Run timeout, minutes (blank = default)', { type: 'number', min: 1 }),
+    text(value.spawner, 'agentCwd', 'Agent working directory (blank = one per stage)'),
+    text(value.spawner, 'maxConcurrent', 'Agents at once', { type: 'number', min: 1, max: 64 }),
+    text(value.spawner, 'idleMinutes', 'Idle after (minutes without a tool call)', { type: 'number', min: 1 }),
+    h('div', { class: 'row' }, check(value.spawner, 'autoResume', 'Resume idle stages in a new session automatically (at most 3 times)')),
     text(value, 'personaDirectory', 'Persona directory'),
     h('p', { class: 'muted' }, `Personas: ${personas.personas.map(p => `${p.id} (${p.harness} · ${p.model})`).join(', ') || 'none'}${personas.errors?.length ? ` · ${personas.errors.length} with errors` : ''}`),
     h('div', { class: 'row' }, h('button', { class: 'primary', onclick: () => void save(value) }, 'Save settings')),

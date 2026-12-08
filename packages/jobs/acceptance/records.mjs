@@ -37,7 +37,6 @@ try{
  const {ArtifactStore}=await import('../dist/artifacts.js');
  const {Postings}=await import('../dist/postings.js');
  const {Library}=await import('../dist/library.js');
- const {TaskQueue}=await import('../dist/queue.js');
  const {event}=await import('../dist/events.js');
  const store=new SettingsStore(path.join(dir,'jobs.sqlite'));
  const artifacts=new ArtifactStore(store.db,dir);
@@ -48,17 +47,24 @@ try{
  const profile=library.addProfile({profileId:'primary',data:{contact:{name:'Ada'},facts:[],suggestions:[]}});
  const template=library.addTemplate({templateId:'base',data:{name:'Base',sections:[{id:'summary',title:'Summary',type:'facts',factKeys:['summary'],optional:true}]}});
  const applicationId=String(store.db.prepare('SELECT id FROM applications WHERE job_id=?').get(jobId).id);
- const task=new TaskQueue(store.db).enqueue({kind:'resume:tailor',input:{jobId},settingsRevision:store.current().revision});
- const runId=randomUUID();
- store.db.prepare(`INSERT INTO agent_runs(id,task_id,attempt,state,spawner_provider,spawner_instance,spawner_session_id,process_identity,parent_run_id,run_directory,deadline_at,created_at,finished_at,
-  persona_text,skills_json,prompt_text,agent,model,tools_json,permissions_json,revision_hashes_json,settings_revision,outcome_json)
-  VALUES(?,?,1,'exited','switchboard','inst-1','sess-1',NULL,NULL,?,?,?,?,'You are the resume assembler.','["bullet-selection"]','Tailor the resume.','claude','deepseek-v4.1-flash','["draft.write"]','{"mode":"restricted"}','{"persona":"abc"}',?,'{"pass":"build"}')`)
-  .run(runId,task.id,path.join(dir,'runs',runId),Date.now()+60000,new Date().toISOString(),new Date().toISOString(),store.current().revision);
- store.db.prepare("INSERT INTO tool_events(run_id,sequence,call_id,tool_id,tool_version,request_json,result_json,state,occurred_at) VALUES(?,1,'c1','draft.write','1','{\"field\":\"summary\"}','{\"ok\":true}','succeeded',?)").run(runId,new Date().toISOString());
+ // A finished stage run, its session and one tool call, as the stage engine records them.
+ const runId=randomUUID(),sessionId=randomUUID();
+ store.db.prepare(`INSERT INTO stage_runs(id,application_id,stage,state,input_json,persona_id,persona_text,skills_json,instructions,harness,model,tools_json,permissions_json,revision_hashes_json,
+  settings_revision,available_at,created_at,updated_at,finished_at,outcome_json)
+  VALUES(?,?,'assemble','done','{}','resume-assembler','You are the resume assembler.','["bullet-selection"]','Tailor the resume.','claude','deepseek-v4.1-flash','["select_bullet"]','{"mode":"restricted"}','{"persona":"abc"}',?,?,?,?,?,'{"pass":"build"}')`)
+  .run(runId,applicationId,store.current().revision,Date.now(),new Date().toISOString(),new Date().toISOString(),new Date().toISOString());
+ store.db.prepare(`INSERT INTO agent_sessions(id,stage_run_id,sequence,provider,instance,external_id,token_hash,state,reason,created_at) VALUES(?,?,1,'switchboard','inst-1','sess-1',?,'closed','dispatch',?)`)
+  .run(sessionId,runId,'h'.repeat(64),new Date().toISOString());
+ store.db.prepare("INSERT INTO tool_events(stage_run_id,session_id,sequence,tool_id,tool_version,request_json,result_json,state,occurred_at) VALUES(?,?,1,'select_bullet','1','{}','{\"ok\":true}','succeeded',?)").run(runId,sessionId,new Date().toISOString());
+ // A second stage still pending: a restart leaves it exactly where it was.
+ const pendingId=randomUUID();
+ store.db.prepare(`INSERT INTO stage_runs(id,application_id,stage,parent_stage_run_id,state,input_json,persona_id,persona_text,skills_json,instructions,harness,model,tools_json,permissions_json,revision_hashes_json,
+  settings_revision,available_at,created_at,updated_at)
+  VALUES(?,?,'edit',?,'pending','{}','resume-editor','p','[]','i','claude','m','[]','{}','{}',?,?,?,?)`).run(pendingId,applicationId,runId,store.current().revision,Date.now()+3600000,new Date().toISOString(),new Date().toISOString());
  const buildHash=artifacts.put(Buffer.from('BUILD RESUME','utf8'),'text/plain','resume-text').hash;
  const editHash=artifacts.put(Buffer.from('EDITED RESUME','utf8'),'text/plain','resume-text').hash;
  const receiptHash=artifacts.put(Buffer.from('Confirmation REF-9','utf8'),'text/plain','application-receipt').hash;
- const addResume=(id,phase,parent,hash)=>store.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,agent_run_id,phase,source_json,selected_bullets_json,edits_json,text_artifact_hash,pdf_artifact_hash,created_at)
+ const addResume=(id,phase,parent,hash)=>store.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,stage_run_id,phase,source_json,selected_bullets_json,edits_json,text_artifact_hash,pdf_artifact_hash,created_at)
   VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL,?)`).run(id,snapshotId,profile.id,template.id,parent,runId,phase,'{"source":"profile"}','["b1"]',phase==='edit'?'{"tightened":true}':'{}',hash,new Date().toISOString());
  addResume('resume-build','build',null,buildHash);addResume('resume-edit','edit','resume-build',editHash);
  store.db.prepare('UPDATE applications SET selected_resume_id=? WHERE id=?').run('resume-edit',applicationId);
@@ -71,11 +77,6 @@ try{
   new Date().toISOString(),new Date().toISOString(),new Date().toISOString(),JSON.stringify({outcome:'submitted',observedBy:'service',externalId:'REF-9'}),receiptHash,new Date().toISOString());
  store.db.prepare(`INSERT INTO review_decisions(id,subject_type,subject_id,subject_version,decision,reason,before_json,after_json,settings_revision,created_at)
   VALUES(?,?,?,?,?,?,?,?,?,?)`).run(randomUUID(),'application-attempt',attemptId,'a'.repeat(64),'approve','reviewed','{}','{}',store.current().revision,new Date().toISOString());
- // A stale lease and an interrupted submission, for the repair path.
- const stale= new TaskQueue(store.db).enqueue({kind:'discovery:run',input:{},settingsRevision:store.current().revision});
- store.db.prepare("UPDATE tasks SET state='running', lease_owner='worker', lease_expires_at=? WHERE id=?").run(Date.now()-1000,stale.id);
- const interrupted=new TaskQueue(store.db).enqueue({kind:'application:submit',effectClass:'submission',input:{},settingsRevision:store.current().revision});
- store.db.prepare("UPDATE tasks SET state='submitting', lease_owner='worker', lease_expires_at=?, updated_at=? WHERE id=?").run(Date.now()+60000,new Date(Date.now()-3600000).toISOString(),interrupted.id);
  event(store.db,'archive.backup','database','main',{destination:'fixture'});
  store.close();
 
@@ -91,8 +92,10 @@ try{
  assert.deepEqual(record.resumes.map(r=>r.phase),['build','edit']);
  assert.equal(record.resumes[1].parent.phase,'build');
  assert.equal(record.resumes[1].text,'EDITED RESUME');
- assert.equal(record.agentRuns[0].persona_text,'You are the resume assembler.');
- assert.equal(record.agentRuns[0].model,'deepseek-v4.1-flash');
+ assert.equal(record.stageRuns[0].persona_text,'You are the resume assembler.');
+ assert.equal(record.stageRuns[0].model,'deepseek-v4.1-flash');
+ assert.equal(record.sessions[0].external_id,'sess-1');
+ assert.equal(record.toolEvents.length,1);
  assert.equal(record.toolEvents.length,1);
  assert.equal(record.attempts[0].receiptText,'Confirmation REF-9');
  assert.equal(record.decisions[0].decision,'approve');
@@ -140,14 +143,11 @@ try{
  health=(await api(base,'/api/health')).body;
  assert.deepEqual(health.problems.filter(p=>p.severity==='error'),[],'the store is healthy again once the artifact is restored');
 
- // The worker's startup recovery already blocked the dead owner's task for reconciliation and
- // made the interrupted submission unknown, so the manual repair has nothing left to do.
- await until(async()=>(await api(base,`/api/tasks/${stale.id}`)).body.task.state==='blocked','worker recovery');
- assert.equal(JSON.parse((await api(base,`/api/tasks/${stale.id}`)).body.task.error_json).code,'reconciliation_required');
- assert.equal((await api(base,`/api/tasks/${interrupted.id}`)).body.task.state,'unknown','an interrupted submission is never retried');
- const repaired=await api(base,'/api/queue/repair',{});
- assert.deepEqual(repaired.body.releasedLeases,[]);
- assert.deepEqual(repaired.body.unconfirmed,[]);
+ // Nothing is recovered or reattached on startup: there is no process to recover. A stage
+ // keeps its state, and a pending one waits for its time (and an enabled spawner).
+ const stage=(await api(base,`/api/stages/${pendingId}`)).body.stage;
+ assert.equal(stage.state,'pending');
+ assert.equal(stage.sessions,0);
 
  // A read-only restore in a clean directory never dispatches anything.
  const archive=path.join(root,'archive');
@@ -168,7 +168,7 @@ try{
  assert.equal(restoredStatus.readOnly,true);
  assert.equal(restoredStatus.scheduler.state,'disabled','restore lands disabled with no dispatch');
  assert.equal(restoredStatus.scheduler.dispatchAvailable,false);
- const refused=await api(restoredBase,'/api/queue/repair',{});
+ const refused=await api(restoredBase,`/api/work/${applicationId}/tailor`,{});
  assert.equal(refused.status,409);
  assert.equal(refused.body.error.code,'read_only_archive');
  const restoredSettings=(await api(restoredBase,'/api/settings')).body;

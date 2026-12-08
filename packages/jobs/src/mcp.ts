@@ -1,10 +1,10 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { AppError } from "./errors.js";
-import type { RunBridge } from "./bridge.js";
+import type { Caller, RunBridge } from "./bridge.js";
 
 /**
  * MCP over Streamable HTTP, stateless and JSON-only: `POST /mcp` with a run token as its
- * bearer. It implements the subset every tool-using client needs (initialize, ping,
+ * bearer (one session of one stage). It implements the subset every tool-using client needs (initialize, ping,
  * tools/list, tools/call). No server-initiated stream is offered, so GET is 405.
  */
 const SUPPORTED = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -18,7 +18,7 @@ export function mcpRoutes(app: FastifyInstance, bridge: () => RunBridge): void {
     let run;
     try { run = bridge().authenticate(auth.startsWith("Bearer ") ? auth.slice(7).trim() : undefined); }
     catch (error) {
-      const failure = error instanceof AppError ? error : new AppError("bridge_unauthorized", "A valid run token is required", 401);
+      const failure = error instanceof AppError ? error : new AppError("bridge_unauthorized", "A valid session token is required", 401);
       return reply.code(failure.status).send({ jsonrpc: "2.0", id: null, error: { code: -32001, message: failure.message, data: { code: failure.code } } });
     }
     const body = req.body as Rpc | Rpc[] | undefined;
@@ -33,7 +33,7 @@ function send(reply: FastifyReply, payload: unknown) {
   return reply.code(200).header("Content-Type", "application/json").send(payload);
 }
 
-function handle(bridge: RunBridge, run: Record<string, unknown>, message: Rpc | undefined): object | null {
+function handle(bridge: RunBridge, run: Caller, message: Rpc | undefined): object | null {
   if (!message || typeof message !== "object" || message.jsonrpc !== "2.0" || typeof message.method !== "string") {
     return { jsonrpc: "2.0", id: message && "id" in message ? message.id ?? null : null, error: { code: -32600, message: "Invalid JSON-RPC request" } };
   }
@@ -47,7 +47,7 @@ function handle(bridge: RunBridge, run: Record<string, unknown>, message: Rpc | 
       const requested = typeof params["protocolVersion"] === "string" ? params["protocolVersion"] : SUPPORTED[0]!;
       return ok({ protocolVersion: SUPPORTED.includes(requested) ? requested : SUPPORTED[0], capabilities: { tools: { listChanged: false } },
         serverInfo: { name: "job-finder-run", version: "1" },
-        instructions: "Tools for one job-finder agent run. Call get_task first; finish with the submit tool it names." });
+        instructions: "Tools for one job-finder stage. Call get_task first; finish with the submit tool it names." });
     }
     case "ping": return ok({});
     case "tools/list": return ok({ tools: bridge.tools(run).map(tool => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema })) });

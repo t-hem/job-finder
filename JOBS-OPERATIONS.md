@@ -158,14 +158,13 @@ node packages/jobs/dist/data-cli.js reconstruct /path/to/export
   however recently, and becomes `unknown` with a reconciliation inbox item. Before each send,
   attempts stuck in `submitting` for more than ten minutes are swept the same way. Run one jobs
   service per data directory.
-- The worker holds the single scheduler lease. When the service starts it blocks whatever the
-  previous process was running, then reconciles those tailoring stages against the host: an
-  unreachable host changes nothing, a still-running agent is waited on, a finished agent's
-  valid result is accepted, and a dead one is retried from its saved inputs (two attempts at
-  most). Stopping the service never kills an agent session.
-- Queue repair (`POST /api/queue/repair`) blocks tasks whose lease expired so the worker can
-  reconcile their agents (it never re-queues them blindly) and turns an interrupted submission
-  into an explicit `unknown` — never a silent retry.
+- The worker holds the single scheduler lease and starts agent sessions for pending stages,
+  up to `spawner.maxConcurrent`. Nothing is waited on: a stage finishes when its agent submits
+  over MCP, so restarting the service loses and recovers nothing. Stopping the service never
+  kills an agent session.
+- A stage whose agent died or ran out of tokens shows as idle. "Resume in a new session" (or
+  `spawner.autoResume`) starts a fresh session that continues from the recorded tool calls.
+- An interrupted submission becomes an explicit `unknown`, never a silent retry.
 
 ## Upgrades
 
@@ -195,10 +194,9 @@ the jobs data directory. `.gitignore` covers `dist/`, `.env`, `node_modules/`.
 
 ## Limitations to know before real use
 
-- **The model-driven tailoring pass cannot run yet.** The runner invokes the agent with
-  `[--extension <bridge>] [--tools …] @<taskfile>` and that bridge does not exist, so a live
-  model cannot call the draft tools. The real `--mode json` envelope is also unverified. Every
-  other stage works; see PERSONAS.md.
+- **Switchboard does not yet pass `model`, `prompt`, `mcpServers` or `tools` to the
+  harness**, so a Switchboard-started session gets no instructions or tools. Until it does,
+  use the manual handoff (any MCP-capable agent); see AGENT-BRIDGE.md.
 - Personas, prompts and resume content are placeholders until authored.
 - No PDF output (structured text only), no notifications (the inbox is the notification).
 - Only the fixture form adapter exists. On a real site, use the manual handoff and record the

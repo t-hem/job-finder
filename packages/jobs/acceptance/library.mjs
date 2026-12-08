@@ -7,6 +7,10 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
+const connectUi=async(page,base,tokenValue)=>{await page.goto(base);await page.waitForSelector('input[type=password]');await page.type('input[type=password]',tokenValue);
+ await page.evaluate(()=>[...document.querySelectorAll('button')].find(b=>b.textContent==='Connect').click());};
+const toastOf=page=>page.$eval('#toast',e=>e.hidden?'':e.textContent);
+const clickButton=(page,text)=>page.evaluate(text=>{const b=[...document.querySelectorAll('button')].find(x=>x.textContent===text);b?.click();return !!b;},text);
 import puppeteer from 'puppeteer-core';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'jobs-library-'));
@@ -110,17 +114,11 @@ try{
  if(process.env.JOBS_BROWSER_EXECUTABLE){
   browser=await puppeteer.launch({headless:true,executablePath:process.env.JOBS_BROWSER_EXECUTABLE,args:['--no-sandbox','--disable-dev-shm-usage']});
   const page=await browser.newPage();const errors=[];page.on('pageerror',error=>errors.push(error.message));
-  await page.goto(first.url);await page.type('#token',token);await page.click('#connect button');
-  await page.waitForSelector('#dashboard:not([hidden])');
-  await until(async()=> (await page.$eval('#library-summary',e=>e.textContent)).includes('profile(s)'),'library summary');
-  await until(async()=> (await page.$$eval('#render-snapshot option',options=>options.length))>0,'snapshot options');
-  await page.select('#render-profile',profile2.id);
-  await page.click('#render-form button');
-  await until(async()=> (await page.$eval('#render-text',e=>e.textContent)).includes('Ada Lovelace'),'rendered preview');
-  assert.match(await page.$eval('#render-note',e=>e.textContent),/Resume version/);
-  assert.ok((await page.$$eval('#render-bullets p',rows=>rows.length))>=2,'selected bullets are explained');
+  await connectUi(page,`${first.url}/#/library`,token);
+  await until(async()=>page.evaluate(()=>document.body.textContent.includes('profile revision(s)')),'library summary');
+  assert.ok(await page.evaluate(id=>[...document.querySelectorAll('textarea')].some(t=>t.value.includes('Ada Lovelace')),profile2.id),'the latest profile revision is in the editor');
   assert.deepEqual(errors,[]);
-  console.log('PASS career-library revisions, deterministic render, preserved history and client preview (Chromium)');
+  console.log('PASS career-library revisions, deterministic render, preserved history and library page (Chromium)');
  }
  if(!process.env.JOBS_BROWSER_EXECUTABLE)console.log('PASS career-library revisions, deterministic render, preserved history and JSON round-trip (HTTP)');
 }catch(error){console.error(error);throw error;}finally{

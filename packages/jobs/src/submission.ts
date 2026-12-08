@@ -5,11 +5,13 @@ import { event } from "./events.js";
 import { AppError, NothingSentError, SourceError } from "./errors.js";
 import type { ArtifactStore } from "./artifacts.js";
 import { Reviews } from "./reviews.js";
-import { TaskQueue } from "./queue.js";
+import { reviewPolicy } from "./applications.js";
+import { AUTO_REASON } from "./reviews.js";
 import type { HttpClient } from "./net.js";
 import { Policies, type Policy } from "./policies.js";
 import { createApplicationAdapter, type ApplicationAdapter, type FormSession, type SubmitOutcome } from "./adapters/application.js";
 import { MAX_CAPTURE_AGE_MS, resumeUpload } from "./evidence.js";
+import { artifact, enterStage, finishStage } from "./history.js";
 
 /** How long a `submitting` attempt may stay unresolved before it is honestly called unknown. */
 export const SUBMISSION_GRACE_MS = 10 * 60 * 1000;
@@ -140,6 +142,10 @@ export class SubmissionService {
           receiptTextHash: textHash, receiptImageHash: imageHash, observedAt: finishedAt, observedBy: "service" }), receiptHash, attemptId);
       db.prepare("UPDATE applications SET state=?, block_reason=NULL, updated_at=? WHERE id=?")
         .run(state === "submitted" ? "submitted" : state === "rejected" ? "rejected" : "submission_unknown", finishedAt, applicationId);
+      const stage = state === "submitted" ? "submitted" : state === "rejected" ? "rejected" : "outcome_unknown";
+      finishStage(db, { applicationId, producedBy: "browser send", outcome: state === "unknown" ? "failed" : "done", result: `Send ${stage.replace("_", " ")}`,
+        resultData: { attemptId, externalId: result.externalId ?? null }, artifacts: receiptHash ? [artifact("receipt", receiptHash)] : [], at: this.now() });
+      enterStage(db, { applicationId, stage, by: "browser send", detail: result.detail ?? undefined, at: this.now() });
     });
     event(db, state === "submitted" ? "application.submitted" : state === "rejected" ? "application.rejected" : "application.submission_unknown",
       "application", applicationId, { attemptId, externalId: result.externalId ?? null, receiptHash }, this.now());
@@ -166,6 +172,9 @@ export class SubmissionService {
         JSON.stringify({ ...previous, outcome: input.outcome, reconciledBy: input.actor, reconciledAt: time, detail: input.detail,
           externalId: input.externalId ?? previous["externalId"] ?? null, receiptTextHash: textHash, observedBy: "operator" }), receiptHash, attemptId);
       db.prepare("UPDATE applications SET state=?, updated_at=? WHERE id=?").run(input.outcome, time, applicationId);
+      finishStage(db, { applicationId, producedBy: input.actor === "operator" ? "you" : input.actor, outcome: "done", result: `Outcome recorded: ${input.outcome}`,
+        resultData: { attemptId, detail: input.detail }, artifacts: receiptHash ? [artifact("receipt", receiptHash)] : [], at: this.now() });
+      enterStage(db, { applicationId, stage: input.outcome, by: "you", detail: input.detail, at: this.now() });
       // The reconciliation item is closed by this decision, not by the passage of time.
       db.prepare("UPDATE attention_items SET state='resolved', version=version+1, updated_at=? WHERE subject_type='submission-reconcile' AND subject_id=? AND state='open'").run(time, applicationId);
       event(db, "application.reconciled", "application", applicationId, { attemptId, outcome: input.outcome, actor: input.actor, receiptHash }, this.now());
@@ -195,6 +204,7 @@ export class SubmissionService {
         db.prepare("UPDATE application_attempts SET state='unknown', finished_at=?, outcome_json=? WHERE id=? AND state='submitting'").run(time,
           JSON.stringify({ outcome: "unknown", detail: "The service stopped after the send began; the outcome is unconfirmed", interruptedAt: row["send_started_at"], observedBy: "service" }), attemptId);
         db.prepare("UPDATE applications SET state='submission_unknown', updated_at=? WHERE id=?").run(time, applicationId);
+        enterStage(db, { applicationId, stage: "outcome_unknown", by: "system", detail: "The service stopped after the send began", at: this.now() });
       });
       event(db, "application.submission_unknown", "application", applicationId, { attemptId, swept: true }, this.now());
       this.#openReconciliation(applicationId, attemptId, "The service stopped after the send began; confirm the outcome before another attempt", revision);
@@ -223,12 +233,15 @@ export class SubmissionService {
     if (state === "submitting") return { code: "already_in_progress", detail: "This attempt is already being sent" };
     if (state !== "approved" && state !== "draft") return { code: "attempt_not_submittable", detail: `An attempt in ${state} cannot be sent` };
     // The gate that first sends must be an explicit approval, unless automatic sending is on.
-    const requiresApproval = settings.mode === "review" || settings.reviewGates.submission === true;
+    const requiresApproval = settings.mode === "review" || reviewPolicy(db, settings, applicationId, "application") === "required";
     if (state === "approved") {
-      const decision = db.prepare(`SELECT subject_version FROM review_decisions WHERE subject_type='application-attempt' AND subject_id=? AND decision='approve'
+      const decision = db.prepare(`SELECT subject_version,reason FROM review_decisions WHERE subject_type='application-attempt' AND subject_id=? AND decision='approve'
         ORDER BY created_at DESC LIMIT 1`).get(String(attempt["id"])) as Record<string, unknown> | undefined;
       const manifestHash = String((JSON.parse(String(attempt["manifest_json"])) as Record<string, unknown>)["manifestHash"]);
       if (!decision || String(decision["subject_version"]) !== manifestHash) return { code: "approval_missing", detail: "The recorded approval does not match this manifest" };
+      // An approval made by policy is unattended sending: the site must allow that too.
+      if (decision["reason"] === AUTO_REASON && policy.restrictions.autoSubmit !== true)
+        return { code: "automatic_not_enabled", detail: "This attempt was auto-approved, but automatic submission is not enabled for this site; approve it yourself or enable it" };
     } else if (requiresApproval) {
       return { code: "approval_required", detail: "The submission review gate is on: approve this exact manifest before sending" };
     } else if (policy.restrictions.autoSubmit !== true) {
@@ -271,11 +284,10 @@ export class SubmissionService {
 
   #openReconciliation(applicationId: string, attemptId: string, detail: string, settingsRevision: number): void {
     const db = this.deps.db;
-    const queue = new TaskQueue(db), reviews = new Reviews(db);
+    const reviews = new Reviews(db, this.now);
     if (reviews.openItem("submission-reconcile", applicationId, attemptId)) return;
     transaction(db, () => {
-      const task = queue.enqueue({ kind: "application:reconcile", input: { applicationId, attemptId }, settingsRevision, maxAttempts: 1, state: "waiting_review" }, this.now());
-      reviews.open({ taskId: task.id, subjectType: "submission-reconcile", subjectId: applicationId, subjectVersion: attemptId,
+      reviews.open({ applicationId, subjectType: "submission-reconcile", subjectId: applicationId, subjectVersion: attemptId,
         title: "Confirm the submission outcome", detail,
         context: { applicationId, attemptId, hint: "Check the site or your email, then record what you found. Nothing is retried automatically." }, settingsRevision });
     });
@@ -283,8 +295,7 @@ export class SubmissionService {
 
   #resolveReconcileTask(applicationId: string): void {
     const db = this.deps.db;
-    const item = db.prepare("SELECT task_id FROM attention_items WHERE subject_type='submission-reconcile' AND subject_id=? ORDER BY created_at DESC LIMIT 1").get(applicationId) as Record<string, unknown> | undefined;
-    if (!item) return;
-    new TaskQueue(db).settleReview(String(item["task_id"]), "succeeded", this.now());
+    for (const item of db.prepare("SELECT id FROM attention_items WHERE subject_type='submission-reconcile' AND subject_id=? AND state='open'").all(applicationId))
+      new Reviews(db, this.now).resolve(String(item["id"]), "Outcome recorded");
   }
 }

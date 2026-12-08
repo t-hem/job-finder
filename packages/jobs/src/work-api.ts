@@ -1,0 +1,218 @@
+import type { FastifyInstance } from "fastify";
+import type { DatabaseSync } from "node:sqlite";
+import type { Services } from "./services.js";
+import { AppError } from "./errors.js";
+import { AUTO_REASON, LAZY_REASON } from "./reviews.js";
+import { reviewPolicy } from "./applications.js";
+import { STAGES, type StageEngine } from "./stages.js";
+import type { Settings } from "./settings.js";
+
+/**
+ * Applications as work items. The list is every application, most recently updated first;
+ * one item is its stage history (one row per stage entered: what produced it, its result and
+ * artifacts), the agent work in flight, and whatever waits on you.
+ */
+
+type Row = Record<string, unknown>;
+
+const CLOSED_STATES = ["submitted", "rejected", "skipped", "cancelled", "terminal_failure"];
+const decidedBy = (reason: unknown): "auto" | "lazy" | "you" => reason === AUTO_REASON ? "auto" : reason === LAZY_REASON ? "lazy" : "you";
+
+export function workRoutes(app: FastifyInstance, services: Services): void {
+  const { db, store, engine, library, screening } = services;
+
+  app.get<{ Querystring: { view?: string; limit?: string } }>("/api/work", async req => {
+    const view = req.query.view ?? "active";
+    if (!["active", "history", "all"].includes(view)) throw new AppError("invalid_request", "view must be active, history or all", 400);
+    const limit = req.query.limit === undefined ? 500 : Number(req.query.limit);
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 2000) throw new AppError("invalid_request", "limit must be 1–2000", 400);
+    const placeholders = CLOSED_STATES.map(() => "?").join(",");
+    const filter = view === "active" ? `WHERE a.state NOT IN(${placeholders})` : view === "history" ? `WHERE a.state IN(${placeholders})` : "";
+    const rows = db.prepare(`SELECT a.id FROM applications a ${filter} ORDER BY a.updated_at DESC, a.rowid DESC LIMIT ?`)
+      .all(...(view === "all" ? [] : CLOSED_STATES), limit) as Row[];
+    const settings = store.current().value;
+    const items = rows.map(row => summary(db, engine, settings, String(row["id"])));
+    const counts = Object.fromEntries(["active", "history"].map(name => [name, Number((db.prepare(`SELECT count(*) AS n FROM applications WHERE state ${name === "active" ? "NOT " : ""}IN(${placeholders})`)
+      .get(...CLOSED_STATES) as Row)["n"])]));
+    return { view, counts, needsYou: items.filter(item => item.needsYou).length, items };
+  });
+
+  app.get<{ Params: { id: string } }>("/api/work/:id", async req => detail(db, engine, store.current().value, req.params.id));
+
+  /** Starts tailoring with the latest library revisions and the newest usable capture. */
+  app.post<{ Params: { id: string }; Body: { profileRevisionId?: string; templateRevisionId?: string } }>("/api/work/:id/tailor", {
+    schema: { body: { type: "object", additionalProperties: false, properties: { profileRevisionId: { type: "string", minLength: 1 }, templateRevisionId: { type: "string", minLength: 1 } } } },
+  }, async req => {
+    const application = db.prepare("SELECT job_id FROM applications WHERE id=?").get(req.params.id) as Row | undefined;
+    if (!application) throw new AppError("application_missing", "Application not found", 404);
+    const snapshot = db.prepare("SELECT id FROM job_snapshots WHERE job_id=? AND completeness!='failed' ORDER BY completeness='complete' DESC, captured_at DESC, rowid DESC LIMIT 1")
+      .get(String(application["job_id"])) as Row | undefined;
+    if (!snapshot) throw new AppError("snapshot_missing", "Capture the posting (or paste its text) before tailoring", 409);
+    const profileRevisionId = req.body?.profileRevisionId ?? library.profiles().at(-1)?.id;
+    const templateRevisionId = req.body?.templateRevisionId ?? library.templates().at(-1)?.id;
+    if (!profileRevisionId || !templateRevisionId) throw new AppError("library_missing", "Import a profile and a template first", 409);
+    const started = engine.tailor({ applicationId: req.params.id, jobSnapshotId: String(snapshot["id"]), profileRevisionId, templateRevisionId });
+    const settings = store.current().value;
+    const dispatch = settings.spawner.provider === "manual" ? "hand it off from the application page"
+      : !settings.enabled ? "starts once jobs are enabled" : settings.paused ? "starts once jobs are unpaused" : "starts shortly";
+    return { ...started, dispatch };
+  });
+
+  /** This application's own review policies; null returns a kind to the global setting. */
+  app.post<{ Params: { id: string }; Body: { resume?: "auto" | "required" | null; application?: "auto" | "required" | null } }>("/api/work/:id/policy", {
+    schema: { body: { type: "object", additionalProperties: false, minProperties: 1, properties: {
+      resume: { enum: ["auto", "required", null] }, application: { enum: ["auto", "required", null] } } } },
+  }, async req => ({ overrides: services.applications.setReviewOverrides(req.params.id, req.body) }));
+
+  /** Skips the job: screening records the decision and any agent work in flight is cancelled. */
+  app.post<{ Params: { id: string }; Body: { reason: string } }>("/api/work/:id/skip", {
+    schema: { body: { type: "object", additionalProperties: false, required: ["reason"], properties: { reason: { type: "string", minLength: 1, maxLength: 2000 } } } },
+  }, async req => {
+    const application = db.prepare("SELECT job_id FROM applications WHERE id=?").get(req.params.id) as Row | undefined;
+    if (!application) throw new AppError("application_missing", "Application not found", 404);
+    const cancelled = engine.cancelForApplication(req.params.id, `Skipped: ${req.body.reason}`);
+    screening.skip(String(application["job_id"]), req.body.reason, store.current().revision);
+    return { skipped: true, cancelledStages: cancelled };
+  });
+
+  app.get<{ Params: { id: string } }>("/api/stages/:id", async req => {
+    const run = engine.get(req.params.id);
+    if (!run) throw new AppError("stage_missing", "Stage run not found", 404);
+    return { applicationId: run["application_id"], stage: stageView(db, engine, store.current().value, run),
+      sessions: db.prepare("SELECT id,sequence,provider,instance,external_id,state,reason,error,created_at,closed_at,last_activity_at FROM agent_sessions WHERE stage_run_id=? ORDER BY sequence").all(req.params.id),
+      tools: db.prepare("SELECT * FROM tool_events WHERE stage_run_id=? ORDER BY sequence").all(req.params.id),
+      exchanges: db.prepare("SELECT * FROM spawner_exchanges WHERE stage_run_id=? ORDER BY id").all(req.params.id),
+      instructions: run["instructions"], persona: { id: run["persona_id"], harness: run["harness"], model: run["model"], tools: JSON.parse(String(run["tools_json"])) },
+      result: run["result_json"] === null ? null : JSON.parse(String(run["result_json"])) };
+  });
+  app.post<{ Params: { id: string } }>("/api/stages/:id/resume", async req => engine.spawn(req.params.id, "resume"));
+  app.post<{ Params: { id: string } }>("/api/stages/:id/handoff", async req => engine.handoff(req.params.id));
+  app.post<{ Params: { id: string } }>("/api/stages/:id/retry", async req => { engine.retryNow(req.params.id); return { queued: true }; });
+  app.post<{ Params: { id: string }; Body: { reason?: string } }>("/api/stages/:id/cancel", async req => {
+    engine.cancel(req.params.id, (req.body as { reason?: string } | undefined)?.reason ?? "Cancelled by you");
+    return { cancelled: true };
+  });
+
+  /**
+   * Stats straight from the stage history: per stage, how many applications entered it, how
+   * many are in it now, how long it took, and how it ended. Stages are whatever was written.
+   */
+  app.get<{ Querystring: { since?: string } }>("/api/stats", async req => {
+    const since = req.query.since ?? "0000";
+    const rows = db.prepare(`SELECT stage, count(*) AS entered, sum(finished_at IS NULL) AS current,
+        min(entered_at) AS first_entered, max(entered_at) AS last_entered
+      FROM stage_history WHERE entered_at>=? GROUP BY stage ORDER BY min(id)`).all(since) as Row[];
+    const durations = db.prepare(`SELECT stage, (julianday(finished_at)-julianday(entered_at))*86400000 AS ms FROM stage_history
+      WHERE entered_at>=? AND finished_at IS NOT NULL ORDER BY stage, ms`).all(since) as Row[];
+    const outcomes = db.prepare(`SELECT stage, coalesce(outcome,'open') AS outcome, count(*) AS n FROM stage_history WHERE entered_at>=? GROUP BY stage, outcome`).all(since) as Row[];
+    return { since, stages: rows.map(row => {
+      const ms = durations.filter(entry => entry["stage"] === row["stage"]).map(entry => Number(entry["ms"]));
+      return { stage: row["stage"], entered: Number(row["entered"]), current: Number(row["current"]),
+        medianMs: ms.length ? Math.round(ms[Math.floor(ms.length / 2)]!) : null,
+        outcomes: Object.fromEntries(outcomes.filter(entry => entry["stage"] === row["stage"]).map(entry => [String(entry["outcome"]), Number(entry["n"])])) };
+    }) };
+  });
+
+  /** Recent spawner requests and responses, newest first. */
+  app.get<{ Querystring: { limit?: string } }>("/api/spawner/exchanges", async req => {
+    const limit = req.query.limit === undefined ? 100 : Number(req.query.limit);
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw new AppError("invalid_request", "limit must be 1–500", 400);
+    return { exchanges: db.prepare("SELECT * FROM spawner_exchanges ORDER BY id DESC LIMIT ?").all(limit) };
+  });
+}
+
+// ---------- derivation ----------
+
+function stageView(db: DatabaseSync, engine: StageEngine, settings: Settings, run: Row) {
+  const id = String(run["id"]);
+  const session = db.prepare("SELECT id,sequence,provider,state,external_id,created_at FROM agent_sessions WHERE stage_run_id=? ORDER BY sequence DESC LIMIT 1").get(id) as Row | undefined;
+  const failure = db.prepare("SELECT error FROM agent_sessions WHERE stage_run_id=? AND state='failed' ORDER BY sequence DESC LIMIT 1").get(id) as Row | undefined;
+  const calls = Number((db.prepare("SELECT count(*) AS n FROM tool_events WHERE stage_run_id=?").get(id) as Row)["n"]);
+  const last = run["last_activity_at"] === null ? null : Number(run["last_activity_at"]);
+  const idle = run["state"] === "dispatched" && (last ?? 0) < engine.now() - settings.spawner.idleMinutes * 60_000;
+  return { id, stage: run["stage"], label: (STAGES as Record<string, { label: string } | undefined>)[String(run["stage"])]?.label ?? String(run["stage"]), state: run["state"], idle,
+    lastActivityAt: last === null ? null : new Date(last).toISOString(), createdAt: run["created_at"], finishedAt: run["finished_at"],
+    sessions: session ? Number(session["sequence"]) : 0, session: session ?? null, toolCalls: calls,
+    dispatchFailures: Number(run["dispatch_failures"]), lastError: failure?.["error"] ?? null,
+    nextAttemptAt: run["state"] === "pending" ? new Date(Number(run["available_at"])).toISOString() : null,
+    resumeVersionId: run["resume_version_id"] ?? null };
+}
+
+/** One stage history row, as the client shows it. */
+function historyRow(row: Row) {
+  const entered = Date.parse(String(row["entered_at"])), finished = row["finished_at"] ? Date.parse(String(row["finished_at"])) : null;
+  return { id: row["id"], stage: row["stage"], enteredAt: row["entered_at"], enteredBy: row["entered_by"], detail: row["detail"] ?? null,
+    stageRunId: row["stage_run_id"] ?? null, finishedAt: row["finished_at"] ?? null, outcome: row["outcome"] ?? null,
+    producedBy: row["produced_by"] ?? null, result: row["result"] ?? null,
+    resultData: row["result_json"] ? JSON.parse(String(row["result_json"])) : null,
+    artifacts: row["artifacts_json"] ? JSON.parse(String(row["artifacts_json"])) : [],
+    durationMs: finished === null ? null : finished - entered };
+}
+
+/**
+ * Where an application stands: its open history row, the agent work in flight, and whatever
+ * waits on you. Nothing here knows the list of stages; it reads what was written.
+ */
+function build(db: DatabaseSync, engine: StageEngine, settings: Settings, id: string) {
+  const application = db.prepare(`SELECT a.*,j.company,j.title,j.location,j.canonical_url FROM applications a JOIN jobs j ON j.id=a.job_id WHERE a.id=?`).get(id) as Row | undefined;
+  if (!application) throw new AppError("application_missing", "Application not found", 404);
+  const state = String(application["state"]);
+  const closed = CLOSED_STATES.includes(state);
+  const open = db.prepare("SELECT * FROM stage_history WHERE application_id=? AND finished_at IS NULL ORDER BY id DESC LIMIT 1").get(id) as Row | undefined;
+  const last = open ?? db.prepare("SELECT * FROM stage_history WHERE application_id=? ORDER BY id DESC LIMIT 1").get(id) as Row | undefined;
+  const activeRun = db.prepare("SELECT * FROM stage_runs WHERE application_id=? AND state IN('pending','dispatched') ORDER BY created_at DESC LIMIT 1").get(id) as Row | undefined;
+  const agent = activeRun ? stageView(db, engine, settings, activeRun) : null;
+  const reviews = db.prepare("SELECT id,subject_type,subject_id,subject_version,title,detail,version,created_at FROM attention_items WHERE application_id=? AND state='open' ORDER BY created_at").all(id) as Row[];
+  const attempt = db.prepare("SELECT id,state,manifest_json,created_at,finished_at FROM application_attempts WHERE application_id=? AND state!='cancelled' ORDER BY created_at DESC, rowid DESC LIMIT 1").get(id) as Row | undefined;
+  const policies = { resume: reviewPolicy(db, settings, id, "resume"), application: reviewPolicy(db, settings, id, "application") };
+  // Each thing that cannot move without you, in words.
+  const waiting: { kind: string; detail: string; reviewId?: string; version?: number; stageRunId?: string; attemptId?: string; manifestHash?: string }[] = [];
+  if (!closed) {
+    for (const review of reviews) waiting.push({ kind: String(review["subject_type"]), detail: String(review["title"]), reviewId: String(review["id"]), version: Number(review["version"]) });
+    if (attempt?.["state"] === "draft") waiting.push({ kind: "application-approval", detail: "Approve the filled application", attemptId: String(attempt["id"]),
+      manifestHash: String((JSON.parse(String(attempt["manifest_json"])) as Row)["manifestHash"]) });
+    if (attempt?.["state"] === "approved") waiting.push({ kind: "send", detail: "Approved and ready to send", attemptId: String(attempt["id"]) });
+    if (agent?.idle) waiting.push({ kind: "agent-idle", detail: `${agent.label}: no tool call since ${agent.lastActivityAt}`, stageRunId: agent.id });
+    if (agent && agent.state === "pending" && agent.dispatchFailures) waiting.push({ kind: "agent-failed", detail: `${agent.label}: ${agent.lastError}`, stageRunId: agent.id });
+  }
+  const stage = last ? { stage: String(last["stage"]), enteredAt: last["entered_at"], enteredBy: last["entered_by"], detail: last["detail"] ?? null, open: Boolean(open) } : null;
+  return { application, state, closed, stage, agent, reviews, attempt, policies, waiting, needsYou: waiting.length > 0 };
+}
+
+function summary(db: DatabaseSync, engine: StageEngine, settings: Settings, id: string) {
+  const { application, state, closed, stage, agent, waiting, needsYou, policies } = build(db, engine, settings, id);
+  const stages = Number((db.prepare("SELECT count(*) AS n FROM stage_history WHERE application_id=?").get(id) as Row)["n"]);
+  return { id, company: application["company"], title: application["title"], location: application["location"], url: application["canonical_url"],
+    state, closed, needsYou, waiting, updatedAt: application["updated_at"], createdAt: application["created_at"], blockReason: application["block_reason"],
+    stage, stages, agent: agent ? { id: agent.id, stage: agent.stage, state: agent.state, idle: agent.idle, toolCalls: agent.toolCalls, sessions: agent.sessions } : null, policies };
+}
+
+function detail(db: DatabaseSync, engine: StageEngine, settings: Settings, id: string) {
+  const built = build(db, engine, settings, id);
+  const { application } = built;
+  const overrides = JSON.parse(String(application["review_overrides_json"])) as Partial<Settings["reviews"]>;
+  const attempts = (db.prepare("SELECT id FROM application_attempts WHERE application_id=?").all(id) as Row[]).map(row => String(row["id"]));
+  const items = (db.prepare("SELECT id FROM attention_items WHERE application_id=?").all(id) as Row[]).map(row => String(row["id"]));
+  const subjects = [...attempts, ...items];
+  const events = db.prepare(`SELECT id,occurred_at,kind,subject_type,subject_id,payload_json FROM events
+    WHERE (subject_type='application' AND subject_id=?) ${subjects.length ? `OR subject_id IN(${subjects.map(() => "?").join(",")})` : ""}
+    ORDER BY id`).all(id, ...subjects) as Row[];
+  const resumes = db.prepare(`SELECT r.id,r.phase,r.parent_resume_id,r.stage_run_id,r.text_artifact_hash,r.created_at FROM resume_versions r JOIN job_snapshots s ON s.id=r.job_snapshot_id
+    WHERE s.job_id=? ORDER BY r.created_at DESC, r.rowid DESC`).all(String(application["job_id"])) as Row[];
+  const decisions = db.prepare(`SELECT id,subject_type,subject_id,decision,reason,created_at FROM review_decisions WHERE subject_id IN(${["?", ...resumes.map(() => "?"), ...attempts.map(() => "?")].join(",")}) ORDER BY created_at`)
+    .all(id, ...resumes.map(row => String(row["id"])), ...attempts) as Row[];
+  const snapshot = db.prepare("SELECT id,completeness,captured_at FROM job_snapshots WHERE job_id=? ORDER BY completeness='complete' DESC, captured_at DESC, rowid DESC LIMIT 1").get(String(application["job_id"])) ?? null;
+  return {
+    id, company: application["company"], title: application["title"], location: application["location"], url: application["canonical_url"],
+    state: built.state, closed: built.closed, needsYou: built.needsYou, waiting: built.waiting, blockReason: application["block_reason"], updatedAt: application["updated_at"],
+    selectedResumeId: application["selected_resume_id"] ?? null, snapshot, stage: built.stage, agent: built.agent,
+    // The stage history: one row per stage entered, oldest first.
+    history: (db.prepare("SELECT * FROM stage_history WHERE application_id=? ORDER BY id").all(id) as Row[]).map(historyRow),
+    policies: { effective: built.policies, overrides, global: settings.reviews },
+    stageRuns: (db.prepare("SELECT * FROM stage_runs WHERE application_id=? ORDER BY created_at DESC, rowid DESC").all(id) as Row[]).map(run => stageView(db, engine, settings, run)),
+    reviews: built.reviews,
+    attempt: built.attempt ? { id: built.attempt["id"], state: built.attempt["state"], manifestHash: (JSON.parse(String(built.attempt["manifest_json"])) as Row)["manifestHash"] ?? null } : null,
+    resumes, decisions: decisions.map(row => ({ ...row, by: decidedBy(row["reason"]) })),
+    events: events.map(row => ({ id: row["id"], at: row["occurred_at"], kind: row["kind"], subjectType: row["subject_type"], subjectId: row["subject_id"], payload: JSON.parse(String(row["payload_json"])) })),
+  };
+}

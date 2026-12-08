@@ -91,7 +91,7 @@ const profile = library.addProfile({ profileId: 'primary', data: { contact: { na
 const template = library.addTemplate({ templateId: 'base', data: { name: 'Base', sections: [{ id: 'summary', title: 'Summary', type: 'facts', factKeys: ['summary'], optional: true }] } });
 const resumeHash = artifacts.put(Buffer.from(resumeText, 'utf8'), 'text/plain', 'resume-text').hash;
 const resumeId = 'resume-1';
-store.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,agent_run_id,phase,source_json,selected_bullets_json,edits_json,text_artifact_hash,pdf_artifact_hash,created_at)
+store.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,stage_run_id,phase,source_json,selected_bullets_json,edits_json,text_artifact_hash,pdf_artifact_hash,created_at)
   VALUES(?,?,?,?,NULL,NULL,'render','{}','[]','{}',?,NULL,?)`).run(resumeId, snapshotId, profile.id, template.id, resumeHash, new Date().toISOString());
 const applicationId = String(store.db.prepare('SELECT id FROM applications WHERE job_id=?').get(jobId).id);
 store.db.prepare('UPDATE applications SET selected_resume_id=? WHERE id=?').run(resumeId, applicationId);

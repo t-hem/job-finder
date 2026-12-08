@@ -27,7 +27,7 @@ function fixture(t: TestContext) {
   const profile = library.addProfile({ profileId: "primary", data: { contact: { name: "Ada" }, facts: [], suggestions: [] } });
   const template = library.addTemplate({ templateId: "base", data: { name: "Base", sections: [{ id: "summary", title: "Summary", type: "facts", factKeys: ["summary"], optional: true }] } });
   const hash = artifacts.put(Buffer.from("resume text", "utf8"), "text/plain", "resume-text").hash;
-  store.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,agent_run_id,phase,source_json,selected_bullets_json,edits_json,text_artifact_hash,pdf_artifact_hash,created_at)
+  store.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,stage_run_id,phase,source_json,selected_bullets_json,edits_json,text_artifact_hash,pdf_artifact_hash,created_at)
     VALUES('resume-1',?,?,?,NULL,NULL,'render','{}','[]','{}',?,NULL,?)`).run(snapshotId, profile.id, template.id, hash, new Date(NOW).toISOString());
   const applicationId = String(store.db.prepare("SELECT id FROM applications WHERE job_id=?").get(jobId)!.id);
   store.db.prepare("UPDATE applications SET selected_resume_id='resume-1' WHERE id=?").run(applicationId);
@@ -45,7 +45,7 @@ test("a resume change invalidates an existing approval and a superseded draft ca
   const first = await f.preparation.prepare(run(f.applicationId));
   f.applications.approve(first.attemptId!, {expectedManifestHash:hashOf(first.manifest),reason:"ok",settingsRevision:1});
   assert.equal((await f.preparation.prepare(run(f.applicationId))).state,"approved");
-  f.store.db.exec(`INSERT INTO resume_versions SELECT 'resume-2',job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,agent_run_id,phase,source_json,selected_bullets_json,edits_json,text_artifact_hash,pdf_artifact_hash,created_at FROM resume_versions WHERE id='resume-1'`);
+  f.store.db.exec(`INSERT INTO resume_versions SELECT 'resume-2',job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,stage_run_id,phase,source_json,selected_bullets_json,edits_json,text_artifact_hash,pdf_artifact_hash,created_at FROM resume_versions WHERE id='resume-1'`);
   f.applications.selectResume(f.applicationId,"resume-2");
   assert.equal(f.store.db.prepare("SELECT state FROM application_attempts WHERE id=?").get(first.attemptId!)!.state,"cancelled");
   const newer = await f.preparation.prepare(run(f.applicationId,{phone:"123"}));
@@ -120,7 +120,7 @@ test("choosing a resume is recorded, and one built for another posting is refuse
   const otherSnapshot = postings.recordSnapshot({ jobId: other.jobId, purpose: "discovery", fetchedUrl: "u", finalUrl: "u", descriptionText: "Other body",
     screenshot: Buffer.from("png"), captureVersion: "browser:1", capture: {}, completeness: "complete" }).snapshotId;
   const hash = artifacts.put(Buffer.from("other resume", "utf8"), "text/plain", "resume-text").hash;
-  store.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,agent_run_id,phase,source_json,selected_bullets_json,edits_json,text_artifact_hash,pdf_artifact_hash,created_at)
+  store.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,stage_run_id,phase,source_json,selected_bullets_json,edits_json,text_artifact_hash,pdf_artifact_hash,created_at)
     VALUES('resume-other',?,?,?,NULL,NULL,'render','{}','[]','{}',?,NULL,?)`).run(otherSnapshot,
     String(store.db.prepare("SELECT id FROM profile_revisions LIMIT 1").get()!.id), String(store.db.prepare("SELECT id FROM template_revisions LIMIT 1").get()!.id), hash, new Date(NOW).toISOString());
   assert.throws(() => applications.selectResume(applicationId, "resume-other"), /different posting/);
@@ -137,7 +137,7 @@ test("a handoff block is resolved with the recorded context and can continue", a
   assert.ok(handoff.formUrl && handoff.answers && handoff.resumeVersionId, "the handoff carries URL, answers and resume");
   applications.resolveHandoff(applicationId, { code: "captcha", note: "Solved the challenge by hand" });
   assert.equal(applications.openHandoff(applicationId), null, "the resolved handoff is closed");
-  assert.equal(store.db.prepare("SELECT state FROM tasks WHERE kind='application:needs-input'").get()!.state, "succeeded", "its waiting task is finished too");
+  assert.equal(store.db.prepare("SELECT state FROM attention_items WHERE subject_type='application-handoff'").get()!.state, "resolved", "its inbox item is closed");
   assert.equal(store.db.prepare("SELECT count(*) AS n FROM events WHERE kind='application.handoff_resolved'").get()!.n, 1);
   assert.throws(() => applications.resolveHandoff(applicationId, { note: "again" }), /no open handoff/);
 });

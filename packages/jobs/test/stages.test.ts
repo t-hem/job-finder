@@ -1,0 +1,380 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test, { type TestContext } from "node:test";
+import { SettingsStore } from "../src/store.js";
+import { buildServer } from "../src/server.js";
+import { createServices, logExchange } from "../src/services.js";
+import { SwitchboardSpawner, type AgentSpawner, type SpawnerCreateRequest } from "../src/adapters/spawner.js";
+import { checkResult, lineDiff } from "../src/stages.js";
+import { AUTO_REASON } from "../src/reviews.js";
+import type { StructuredResume } from "../src/resume.js";
+import type { Settings } from "../src/settings.js";
+
+const personasDir = new URL("../personas/", import.meta.url).pathname;
+const TOKEN = "stages-fixture-token-0123456789";
+
+/**
+ * A spawner that only records what it is asked. It has no way to report a session's state:
+ * the engine must never need one. `onCreate` plays whatever happens on the host while the
+ * create request is out (an agent racing ahead, a refusal).
+ */
+class RecordingSpawner implements AgentSpawner {
+  readonly provider = "fake";
+  readonly created: SpawnerCreateRequest[] = [];
+  readonly stopped: string[] = [];
+  onCreate?: (request: SpawnerCreateRequest) => void | Promise<void>;
+  async create(request: SpawnerCreateRequest) {
+    this.created.push(request);
+    await this.onCreate?.(request);
+    return { id: `ext-${this.created.length}` };
+  }
+  async stop(id: string) { this.stopped.push(id); }
+}
+const tokenOf = (request: SpawnerCreateRequest) => request.mcpServers![0]!.headers!["Authorization"]!.replace(/^Bearer /, "");
+
+function fixture(t: TestContext, options: { applications?: number; provider?: "fake" | "manual"; spawner?: Partial<Settings["spawner"]>; reviews?: Partial<Settings["reviews"]> } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jobs-stages-"));
+  const store = new SettingsStore(path.join(dir, "jobs.sqlite"));
+  const config = { port: 7796, token: TOKEN, allowedOrigins: [] };
+  let clock = 1_800_000_000_000;
+  const spawner = new RecordingSpawner();
+  const services = createServices(config, store, dir, { now: () => clock,
+    spawner: ({ provider }) => provider === "manual" ? { provider, instance: "paste", spawner: { provider } } : { provider, instance: "test", spawner } });
+  const app = buildServer(config, store, dir, { services });
+  t.after(async () => { await app.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const { library, postings } = services;
+  const profile = library.addProfile({ profileId: "primary", data: { contact: { name: "Ada Lovelace", email: "ada@example.com" }, summary: "Platform engineer.", facts: [], suggestions: [] } });
+  const bullets = library.addBullets({ profileRevisionId: profile.id, bullets: [
+    { bulletId: "b-go", prose: "Built Go services.", tags: ["go"] }, { bulletId: "b-db", prose: "Tuned PostgreSQL.", tags: ["postgresql"] }] });
+  const template = library.addTemplate({ templateId: "base", data: { name: "Base", sections: [
+    { id: "summary", title: "Summary", type: "facts", factKeys: ["summary"] }, { id: "experience", title: "Experience", type: "bullets", limit: 2 }] } });
+  const applications: { applicationId: string; snapshotId: string }[] = [];
+  for (let i = 0; i < (options.applications ?? 1); i++) {
+    const { jobId, applicationId } = postings.ingest({ adapterId: "fixture", company: `Acme ${i}`, title: "Platform Engineer", originalUrl: `https://acme.example/${i}`, descriptionText: "Go and PostgreSQL", provenance: "browser" });
+    const snapshotId = postings.recordSnapshot({ jobId, purpose: "discovery", fetchedUrl: "u", finalUrl: "u", descriptionText: "We need Go and PostgreSQL.",
+      screenshot: Buffer.from("png"), captureVersion: "browser:1", capture: {}, completeness: "complete" }).snapshotId;
+    applications.push({ applicationId, snapshotId });
+  }
+  const current = store.current();
+  store.update(current.revision, { ...current.value, enabled: true, paused: false, personaDirectory: personasDir,
+    reviews: { ...current.value.reviews, ...options.reviews },
+    spawner: { ...current.value.spawner, provider: options.provider ?? "fake", ...options.spawner } });
+  const api = async (url: string, payload?: unknown) => {
+    const response = await app.inject({ url, method: payload === undefined ? "GET" : "POST", headers: { authorization: `Bearer ${TOKEN}` }, ...(payload === undefined ? {} : { payload }) });
+    return { status: response.statusCode, body: response.json() };
+  };
+  const mcp = async (token: string, method: string, params: unknown = {}) => {
+    const response = await app.inject({ url: "/mcp", method: "POST", headers: { authorization: `Bearer ${token}` }, payload: { jsonrpc: "2.0", id: 1, method, params } });
+    return { status: response.statusCode, body: response.statusCode === 202 ? null : response.json() };
+  };
+  const call = async (token: string, name: string, args: Record<string, unknown> = {}) => {
+    const response = await mcp(token, "tools/call", { name, arguments: args });
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    return response.body.result as { isError: boolean; structuredContent: Record<string, unknown>; content: { text: string }[] };
+  };
+  const tailor = async (index = 0) => {
+    const response = await api(`/api/work/${applications[index]!.applicationId}/tailor`, {});
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    return String(response.body.stageRunId);
+  };
+  const stage = (id: string) => services.db.prepare("SELECT * FROM stage_runs WHERE id=?").get(id)!;
+  const stagesOf = (index = 0) => services.db.prepare("SELECT * FROM stage_runs WHERE application_id=? ORDER BY created_at, rowid").all(applications[index]!.applicationId);
+  const advance = (ms: number) => { clock += ms; };
+  return { dir, store, services, app, spawner, applications, profile, template, bullets, api, mcp, call, tailor, stage, stagesOf, advance, engine: services.engine };
+}
+type Fixture = ReturnType<typeof fixture>;
+
+/** Plays a complete, honest agent for whichever stage the token belongs to. */
+async function finishStage(f: Fixture, token: string) {
+  const task = (await f.call(token, "get_task")).structuredContent;
+  if (task["stage"] === "assemble") {
+    assert.equal((await f.call(token, "select_bullet", { sectionId: "experience", bulletId: "b-go" })).isError, false);
+    return f.call(token, "finalize_resume");
+  }
+  const resume = (await f.call(token, "get_assembled_resume")).structuredContent as { bullets: { bulletId: string }[] };
+  return f.call(token, "submit_edits", { edits: [{ bulletId: resume.bullets[0]!.bulletId, after: "Built and operated Go services." }] });
+}
+
+test("a stage handed off by paste is worked entirely over MCP, and finishing it creates the next stage", async t => {
+  const f = fixture(t, { provider: "manual" });
+  const assembleId = await f.tailor();
+  assert.equal((await f.engine.dispatch()).started.length, 0, "the manual provider never spawns");
+  assert.equal(f.stage(assembleId).state, "pending");
+
+  const handoff = (await f.api(`/api/stages/${assembleId}/handoff`, {})).body;
+  assert.equal(handoff.mcp.name, "job-finder");
+  assert.match(handoff.setup.claudeCode, /claude mcp add --transport http job-finder/);
+  const token = handoff.mcp.headers.Authorization.replace("Bearer ", "");
+  assert.equal(f.stage(assembleId).state, "dispatched");
+  const tools = (await f.mcp(token, "tools/list")).body.result.tools.map((tool: { name: string }) => tool.name);
+  assert.ok(tools.includes("finalize_resume") && !tools.includes("submit_edits"), "only the stage's own tools are offered");
+
+  const finished = await finishStage(f, token);
+  assert.equal(finished.isError, false, finished.content[0]?.text);
+  assert.equal(f.stage(assembleId).state, "done", "the submitting call completed the stage itself");
+  assert.equal((await f.mcp(token, "tools/call", { name: "get_task", arguments: {} })).status, 410, "a finished stage's token stops working");
+
+  const [, edit] = f.stagesOf();
+  assert.equal(edit!.stage, "edit");
+  assert.equal(edit!.state, "pending");
+  assert.equal(edit!.parent_stage_run_id, assembleId);
+  const editToken = (await f.api(`/api/stages/${String(edit!.id)}/handoff`, {})).body.mcp.headers.Authorization.replace("Bearer ", "");
+  assert.equal((await finishStage(f, editToken)).isError, false);
+
+  // The résumé review defaults to auto: approved by policy and put to use, all on record.
+  const application = f.services.db.prepare("SELECT selected_resume_id FROM applications WHERE id=?").get(f.applications[0]!.applicationId)!;
+  assert.equal(application.selected_resume_id, f.stage(String(edit!.id)).resume_version_id);
+  assert.equal(f.services.db.prepare("SELECT reason FROM review_decisions WHERE subject_type='resume'").get()!.reason, AUTO_REASON);
+  assert.equal(f.services.db.prepare("SELECT count(*) AS n FROM attention_items WHERE state='open'").get()!.n, 0, "nothing waits for you");
+
+  // The stage history: one row per stage entered, each with what produced it.
+  const item = (await f.api(`/api/work/${f.applications[0]!.applicationId}`)).body;
+  type Row = { stage: string; enteredBy: string; producedBy: string | null; outcome: string | null; result: string | null; artifacts: { kind: string; path: string }[]; finishedAt: string | null };
+  const history = item.history as Row[];
+  assert.deepEqual(history.map(row => row.stage), ["new", "captured", "assemble", "edit", "resume_review", "ready_to_prepare"]);
+  const byStage = Object.fromEntries(history.map(row => [row.stage, row]));
+  assert.match(String(byStage["assemble"]!.producedBy), /^agent pi\/.+\(session 1, pasted\)$/);
+  assert.match(String(byStage["assemble"]!.result), /assembled from 1 bullet/);
+  assert.equal(byStage["assemble"]!.artifacts[0]!.kind, "resume");
+  assert.match(byStage["assemble"]!.artifacts[0]!.path, /^artifacts\/[0-9a-f]{64}$/);
+  assert.equal(byStage["edit"]!.enteredBy, "previous stage");
+  assert.equal(byStage["resume_review"]!.producedBy, "auto");
+  assert.equal(byStage["resume_review"]!.outcome, "approved");
+  assert.equal(byStage["ready_to_prepare"]!.finishedAt, null, "the open row is where the application is now");
+  assert.equal(item.stage.stage, "ready_to_prepare");
+  assert.equal(item.needsYou, false);
+  assert.ok(item.events.some((entry: { kind: string }) => entry.kind === "review.auto_approved"), "the raw event log is there too");
+  assert.throws(() => f.services.db.exec("UPDATE stage_history SET result='changed' WHERE stage='assemble'"), /stage already finished/, "a finished row never changes");
+  const stats = (await f.api("/api/stats")).body;
+  assert.deepEqual(stats.stages.map((row: { stage: string }) => row.stage), ["new", "captured", "assemble", "edit", "resume_review", "ready_to_prepare"]);
+  assert.equal(stats.stages.find((row: { stage: string }) => row.stage === "ready_to_prepare").current, 1);
+});
+
+test("stages for different applications run in parallel up to the limit, and finishing one frees its slot", async t => {
+  const f = fixture(t, { applications: 3, spawner: { maxConcurrent: 2 } });
+  const ids = [await f.tailor(0), await f.tailor(1), await f.tailor(2)];
+  const first = await f.engine.dispatch();
+  assert.deepEqual(first.started.sort(), [ids[0], ids[1]].sort(), "two start at once; nothing waits on either");
+  assert.equal(f.stage(ids[2]!).state, "pending");
+  assert.equal((await f.engine.dispatch()).started.length, 0, "no capacity is left");
+
+  const request = f.spawner.created[0]!;
+  assert.deepEqual(Object.keys(request).sort(), ["cwd", "harness", "idempotencyKey", "label", "mcpServers", "model", "prompt", "tools"]);
+  assert.equal(request.mcpServers![0]!.url, "http://127.0.0.1:7796/mcp");
+  assert.ok(request.prompt!.includes("Call get_task first"));
+  assert.deepEqual(request.tools!.sort(), ["finalize_resume", "find_bullets", "get_task", "list_templates", "order_sections", "render_preview", "select_bullet"].sort());
+
+  // One agent finishes: its stage completes, its session is closed, and its edit stage is next in line.
+  assert.equal((await finishStage(f, tokenOf(request))).isError, false);
+  assert.deepEqual(f.spawner.stopped, ["ext-1"], "the finished session is closed at the spawner");
+  const second = await f.engine.dispatch();
+  assert.equal(second.started.length, 1, "the freed slot is used");
+  assert.equal(f.services.db.prepare("SELECT count(*) AS n FROM stage_runs WHERE state='dispatched'").get()!.n, 2);
+});
+
+test("a crashed session is replaced, and the new one continues from the recorded progress", async t => {
+  const f = fixture(t);
+  const id = await f.tailor();
+  await f.engine.dispatch();
+  const first = tokenOf(f.spawner.created[0]!);
+  assert.equal((await f.call(first, "select_bullet", { sectionId: "experience", bulletId: "b-db" })).isError, false);
+  // The PTY dies here. A day later the stage is resumed in a new session.
+  f.advance(24 * 3600_000);
+  const resumed = (await f.api(`/api/stages/${id}/resume`, {})).body;
+  assert.equal(resumed.externalId, "ext-2");
+  assert.deepEqual(f.spawner.stopped, ["ext-1"], "the old session is asked to close");
+  const request = f.spawner.created[1]!;
+  assert.match(request.prompt!, /earlier session started this stage/);
+  const second = tokenOf(request);
+  assert.notEqual(second, first);
+
+  const old = await f.mcp(first, "tools/call", { name: "get_task", arguments: {} });
+  assert.equal(old.status, 410, "the replaced session's token no longer works");
+  assert.match(JSON.stringify(old.body), /replaced by a newer one/);
+
+  const task = (await f.call(second, "get_task")).structuredContent as { progress: { session: number; earlierToolCalls: number; draft: { text: string } } };
+  assert.equal(task.progress.session, 2);
+  assert.equal(task.progress.earlierToolCalls, 1);
+  assert.match(task.progress.draft.text, /Tuned PostgreSQL/, "the draft already holds what the first session selected");
+  const finished = await f.call(second, "finalize_resume");
+  assert.equal(finished.isError, false, finished.content[0]?.text);
+  assert.equal(f.stage(id).state, "done");
+  const sessions = f.services.db.prepare("SELECT sequence,state,reason FROM agent_sessions WHERE stage_run_id=? ORDER BY sequence").all(id);
+  assert.deepEqual(sessions.map(row => `${row.sequence}:${row.state}:${row.reason}`), ["1:replaced:dispatch", "2:closed:resume"]);
+  const calls = f.services.db.prepare("SELECT tool_id,session_id FROM tool_events WHERE stage_run_id=? ORDER BY sequence").all(id);
+  assert.equal(new Set(calls.map(row => row.session_id)).size, 2, "every call is recorded against the session that made it");
+});
+
+test("an idle session stops counting against the limit and, when enabled, is resumed automatically a bounded number of times", async t => {
+  const f = fixture(t, { applications: 2, spawner: { maxConcurrent: 1, idleMinutes: 30, autoResume: true } });
+  const a = await f.tailor(0), b = await f.tailor(1);
+  assert.deepEqual((await f.engine.dispatch()).started, [a]);
+  assert.equal((await f.engine.dispatch()).started.length, 0);
+  // A tool call keeps it alive...
+  f.advance(20 * 60_000);
+  await f.call(tokenOf(f.spawner.created[0]!), "get_task");
+  f.advance(20 * 60_000);
+  assert.equal((await f.engine.dispatch()).started.length, 0, "active within the idle window");
+  // ...and silence makes it idle: b starts, then a is resumed with the next free slot.
+  f.advance(31 * 60_000);
+  const next = await f.engine.dispatch();
+  assert.deepEqual(next.started, [b]);
+  assert.deepEqual(next.resumed, [], "no slot was left for a resume");
+  const item = (await f.api(`/api/work/${f.applications[0]!.applicationId}`)).body;
+  assert.equal(item.agent.idle, true);
+  assert.equal(item.waiting[0].kind, "agent-idle");
+  assert.equal(item.needsYou, true);
+
+  f.advance(31 * 60_000);
+  for (let i = 0; i < 5; i++) { await f.engine.dispatch(); f.advance(31 * 60_000); }
+  assert.equal(f.stage(a).auto_resumes, 3, "automatic resumes stop after three");
+  assert.equal(f.services.db.prepare("SELECT count(*) AS n FROM agent_sessions WHERE stage_run_id=?").get(a)!.n, 4);
+});
+
+test("a refused create puts the stage back in line with a growing delay, and retry starts it now", async t => {
+  const f = fixture(t);
+  const id = await f.tailor();
+  f.spawner.onCreate = () => { throw new Error("Spawner rejected the request (503)"); };
+  assert.deepEqual((await f.engine.dispatch()).failed, [id]);
+  const after = f.stage(id);
+  assert.equal(after.state, "pending");
+  assert.equal(after.dispatch_failures, 1);
+  assert.ok(Number(after.available_at) > f.engine.now(), "it waits before trying again");
+  assert.equal(f.services.db.prepare("SELECT state FROM agent_sessions WHERE stage_run_id=?").get(id)!.state, "failed");
+  const item = (await f.api(`/api/work/${f.applications[0]!.applicationId}`)).body;
+  assert.equal(item.waiting[0].kind, "agent-failed");
+  assert.match(item.waiting[0].detail, /503/);
+  assert.equal((await f.engine.dispatch()).failed.length, 0, "not retried before its time");
+  f.spawner.onCreate = undefined;
+  assert.equal((await f.api(`/api/stages/${id}/retry`, {})).status, 200);
+  assert.deepEqual((await f.engine.dispatch()).started, [id]);
+  assert.equal(f.stage(id).dispatch_failures, 0);
+});
+
+test("an agent that finishes before the create response arrives leaves no session running", async t => {
+  const f = fixture(t);
+  const id = await f.tailor();
+  f.spawner.onCreate = async request => { await finishStage(f, tokenOf(request)); };
+  await f.engine.dispatch();
+  assert.equal(f.stage(id).state, "done");
+  assert.deepEqual(f.spawner.stopped, ["ext-1"], "the session that turned out to be finished is closed");
+});
+
+test("a per-application required review opens an item, and approving it puts the résumé to use", async t => {
+  const f = fixture(t, { applications: 2 });
+  const applicationId = f.applications[0]!.applicationId;
+  assert.equal((await f.api(`/api/work/${applicationId}/policy`, { resume: "required" })).status, 200);
+  for (const index of [0, 1]) {
+    await f.tailor(index);
+    await f.engine.dispatch();
+  }
+  for (const request of [...f.spawner.created]) await finishStage(f, tokenOf(request));
+  await f.engine.dispatch();
+  for (const request of f.spawner.created.slice(2)) await finishStage(f, tokenOf(request));
+
+  const other = f.services.db.prepare("SELECT selected_resume_id FROM applications WHERE id=?").get(f.applications[1]!.applicationId)!;
+  assert.ok(other.selected_resume_id, "the application without an override follows the global auto setting");
+  assert.equal(f.services.db.prepare("SELECT selected_resume_id FROM applications WHERE id=?").get(applicationId)!.selected_resume_id, null);
+  const item = (await f.api(`/api/work/${applicationId}`)).body;
+  assert.deepEqual(item.policies.overrides, { resume: "required" });
+  assert.equal(item.stage.stage, "resume_review");
+  const review = item.waiting.find((entry: { kind: string }) => entry.kind === "resume");
+  const open = item.reviews.find((row: { id: string }) => row.id === review.reviewId);
+  const settings = f.store.current().revision;
+  const decided = await f.api(`/api/reviews/${review.reviewId}/decision`, { expectedVersion: open.version, expectedSettingsRevision: settings, decision: "approve", reason: "Looks right" });
+  assert.equal(decided.status, 200, JSON.stringify(decided.body));
+  assert.equal(decided.body.resumeSelected, true);
+  const again = (await f.api(`/api/work/${applicationId}`)).body;
+  const reviewed = again.history.find((row: { stage: string }) => row.stage === "resume_review");
+  assert.equal(reviewed.producedBy, "you");
+  assert.equal(reviewed.outcome, "approved");
+  assert.equal(again.stage.stage, "ready_to_prepare");
+  assert.equal((await f.api(`/api/work/${applicationId}/policy`, { resume: null })).body.overrides.resume, undefined, "null returns it to the global setting");
+});
+
+test("skipping an application cancels its stage and closes its session; the list is sorted by last update", async t => {
+  const f = fixture(t, { applications: 3 });
+  const id = await f.tailor(1);
+  await f.engine.dispatch();
+  const token = tokenOf(f.spawner.created[0]!);
+  f.advance(1000);
+  const skipped = await f.api(`/api/work/${f.applications[1]!.applicationId}/skip`, { reason: "Not a fit" });
+  assert.equal(skipped.body.cancelledStages, 1);
+  assert.equal(f.stage(id).state, "cancelled");
+  assert.deepEqual(f.spawner.stopped, ["ext-1"]);
+  assert.equal((await f.mcp(token, "tools/call", { name: "get_task", arguments: {} })).status, 410);
+
+  f.advance(1000);
+  await f.tailor(2);
+  const active = (await f.api("/api/work")).body;
+  assert.deepEqual(active.items.map((item: { company: string }) => item.company), ["Acme 2", "Acme 0"], "most recently updated first; closed ones are history");
+  assert.equal(active.counts.history, 1);
+  const history = (await f.api("/api/work?view=history")).body;
+  assert.equal(history.items[0].company, "Acme 1");
+  assert.equal(history.items[0].stage.stage, "skipped");
+  const rows = (await f.api(`/api/work/${f.applications[1]!.applicationId}`)).body.history;
+  assert.deepEqual(rows.map((row: { stage: string; outcome: string }) => `${row.stage}:${row.outcome}`), ["new:done", "captured:left", "assemble:cancelled", "skipped:null"]);
+});
+
+test("results are checked against the stage's stored inputs: invented content and undeclared edits are refused", async t => {
+  const f = fixture(t);
+  const { snapshotId } = f.applications[0]!;
+  const input = { applicationId: f.applications[0]!.applicationId, jobSnapshotId: snapshotId, profileRevisionId: f.profile.id, templateRevisionId: f.template.id };
+  const bullet = f.services.library.bullets(f.profile.id).find(entry => entry.bulletId === "b-go")!;
+  const structured = (lines: string[], summary = ["Platform engineer."]): StructuredResume => ({ jobSnapshotId: snapshotId, profileRevisionId: f.profile.id, templateRevisionId: f.template.id,
+    heading: { name: "Ada Lovelace", contact: ["ada@example.com"] }, sections: [{ id: "summary", title: "Summary", lines: summary }, { id: "experience", title: "Experience", lines }], missing: [] });
+  const selected = [{ bulletId: bullet.bulletId, revisionId: bullet.id, prose: bullet.prose, tags: bullet.tags, matched: [], score: 0 }];
+  const check = (result: unknown, extra: Record<string, unknown> = {}, stage: "assemble" | "edit" = "assemble") => checkResult(f.services, stage, { ...input, ...extra }, result);
+  assert.throws(() => check({ structured: structured(["Led a team of 40 engineers at Google."]), selectedBullets: selected }), /not the stored prose of a selected bullet/);
+  assert.throws(() => check({ structured: structured([bullet.prose], ["Staff engineer with 15 years at Google."]), selectedBullets: selected }), /only the profile's own facts/);
+  assert.throws(() => check({ structured: { ...structured([bullet.prose]), heading: { name: "Ada Lovelace, PhD", contact: ["ada@example.com"] } }, selectedBullets: selected }), /heading must be the profile's own/);
+  assert.throws(() => check({ structured: { ...structured([bullet.prose]), sections: [] }, selectedBullets: selected }), /every template section exactly once/);
+  const valid = check({ structured: structured([bullet.prose]), selectedBullets: selected });
+  const parent = f.services.renderer.persist({ jobSnapshotId: snapshotId, profileId: f.profile.id, templateId: f.template.id, structured: valid.structured, selectedBullets: valid.selectedBullets, text: "t", phase: "build" });
+  const edited = "Built and operated Go services.";
+  assert.throws(() => check({ structured: structured([edited]), selectedBullets: selected, edits: [] }, { parentResumeId: parent.resumeVersionId }, "edit"), /no declared edit/);
+  assert.throws(() => check({ structured: structured([bullet.prose]), selectedBullets: selected, edits: [{ bulletId: bullet.bulletId, before: bullet.prose, after: edited }] }, { parentResumeId: parent.resumeVersionId }, "edit"), /were not applied/);
+  assert.ok(check({ structured: structured([edited]), selectedBullets: selected, edits: [{ bulletId: bullet.bulletId, before: bullet.prose, after: edited }] }, { parentResumeId: parent.resumeVersionId }, "edit"));
+});
+
+test("the spawner gets one generic request per session, and every exchange is logged against its session with tokens redacted", async t => {
+  const f = fixture(t);
+  const id = await f.tailor();
+  await f.engine.dispatch();
+  const session = f.services.db.prepare("SELECT id FROM agent_sessions WHERE stage_run_id=?").get(id)!;
+  const sent: { url: string; init: RequestInit }[] = [];
+  const fakeFetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    sent.push({ url: String(input), init: init ?? {} });
+    return init?.method === "POST" ? new Response(JSON.stringify({ id: "s-1" }), { status: 201 }) : new Response(null, { status: 204 });
+  }) as typeof fetch;
+  const spawner = new SwitchboardSpawner({ baseUrl: "http://127.0.0.1:7777", token: "host-token-for-tests",
+    onExchange: exchange => logExchange(f.store.db, "switchboard", "http://127.0.0.1:7777", exchange) }, fakeFetch);
+  const request = { harness: "claude", model: "anthropic/claude-sonnet", cwd: "/tmp", label: `jobs:a:assemble:${String(session.id)}`, prompt: "Do the task.",
+    mcpServers: [{ name: "job-finder", transport: "http" as const, url: "http://127.0.0.1:7796/mcp", headers: { Authorization: "Bearer jrt_secretvalue" } }],
+    tools: ["get_task", "finalize_resume"], idempotencyKey: String(session.id) };
+  assert.deepEqual(await spawner.create(request), { id: "s-1" });
+  const { cwd, harness, label, model, prompt, mcpServers, tools, idempotencyKey } = request;
+  assert.deepEqual(JSON.parse(String(sent[0]!.init.body)), { harness, cwd, label, model, prompt, mcpServers, tools, idempotencyKey }, "no command line: the spawner adapts it");
+  assert.equal(typeof (spawner as unknown as Record<string, unknown>)["inspect"], "undefined", "there is nothing to poll");
+
+  const log = f.store.db.prepare("SELECT * FROM spawner_exchanges ORDER BY id").all();
+  assert.equal(log.length, 1);
+  assert.equal(log[0]!.session_id, session.id);
+  assert.equal(log[0]!.stage_run_id, id);
+  assert.match(String(log[0]!.request_json), /jrt_\[redacted\]/);
+  assert.doesNotMatch(JSON.stringify(log), /secretvalue|host-token-for-tests/);
+  const down = new SwitchboardSpawner({ baseUrl: "http://127.0.0.1:7777", token: "host-token-for-tests",
+    onExchange: exchange => logExchange(f.store.db, "switchboard", "http://127.0.0.1:7777", exchange) },
+    (async () => { throw new Error("connect ECONNREFUSED"); }) as typeof fetch);
+  await assert.rejects(() => down.stop("s-1"), /Spawner request failed/);
+  assert.match(String(f.store.db.prepare("SELECT error FROM spawner_exchanges ORDER BY id DESC LIMIT 1").get()!.error), /ECONNREFUSED/);
+  const stage = (await f.api(`/api/stages/${id}`)).body;
+  assert.equal(stage.sessions.length, 1);
+  assert.equal(stage.stage.state, "dispatched");
+});
+
+test("line diff marks added and removed prose", () => {
+  assert.deepEqual(lineDiff("a\nb", "a\nc"), [{ type: "same", text: "a" }, { type: "remove", text: "b" }, { type: "add", text: "c" }]);
+});

@@ -9,8 +9,7 @@ import { ArtifactStore } from "../src/artifacts.js";
 import { Library } from "../src/library.js";
 import { Postings } from "../src/postings.js";
 import { Records } from "../src/records.js";
-import { healthOf, isReadOnly, readOnlyMarker, repairQueue } from "../src/health.js";
-import { TaskQueue } from "../src/queue.js";
+import { healthOf, isReadOnly, readOnlyMarker } from "../src/health.js";
 
 const NOW = 1_800_000_000_000;
 
@@ -29,20 +28,20 @@ function fixture(t: TestContext) {
   const template = library.addTemplate({ templateId: "base", data: { name: "Base", sections: [{ id: "summary", title: "Summary", type: "facts", factKeys: ["summary"], optional: true }] } });
   const applicationId = String(db.prepare("SELECT id FROM applications WHERE job_id=?").get(jobId)!.id);
 
-  // A task and a run, exactly as the tailoring runner would record them.
-  const task = new TaskQueue(db).enqueue({ kind: "resume:tailor", input: { jobId }, settingsRevision: store.current().revision }, NOW);
-  const runId = randomUUID();
-  db.prepare(`INSERT INTO agent_runs(id,task_id,attempt,state,spawner_provider,spawner_instance,spawner_session_id,process_identity,parent_run_id,run_directory,deadline_at,created_at,finished_at,
-    persona_text,skills_json,prompt_text,agent,model,tools_json,permissions_json,revision_hashes_json,settings_revision,outcome_json)
-    VALUES(?,?,1,'exited','switchboard','inst-1','sess-1',NULL,NULL,?,?,?,?,'You are the resume assembler.','["bullet-selection"]','Tailor the resume.','claude','deepseek-v4.1-flash','["draft.write"]','{"mode":"restricted"}','{"persona":"abc"}',?,'{"pass":"build"}')`)
-    .run(runId, task.id, path.join(dir, "runs", runId), NOW + 60_000, new Date(NOW).toISOString(), new Date(NOW + 1000).toISOString(), store.current().revision);
-  db.prepare("INSERT INTO tool_events(run_id,sequence,call_id,tool_id,tool_version,request_json,result_json,state,occurred_at) VALUES(?,1,'c1','draft.write','1','{\"field\":\"summary\"}','{\"ok\":true}','succeeded',?)").run(runId, new Date(NOW).toISOString());
-  db.prepare("INSERT INTO run_messages(run_id,sequence,role,content_json,occurred_at) VALUES(?,1,'assistant','{\"text\":\"done\"}',?)").run(runId, new Date(NOW).toISOString());
+  // A stage run, its session and a tool call, exactly as the stage engine records them.
+  const runId = randomUUID(), sessionId = randomUUID();
+  db.prepare(`INSERT INTO stage_runs(id,application_id,stage,state,input_json,persona_id,persona_text,skills_json,instructions,harness,model,tools_json,permissions_json,revision_hashes_json,
+    settings_revision,available_at,created_at,updated_at,finished_at,outcome_json)
+    VALUES(?,?,'assemble','done','{}','resume-assembler','You are the resume assembler.','["bullet-selection"]','Tailor the resume.','claude','deepseek-v4.1-flash','["select_bullet"]','{"mode":"restricted"}','{"persona":"abc"}',?,?,?,?,?,'{"pass":"build"}')`)
+    .run(runId, applicationId, store.current().revision, NOW, new Date(NOW).toISOString(), new Date(NOW).toISOString(), new Date(NOW + 1000).toISOString());
+  db.prepare(`INSERT INTO agent_sessions(id,stage_run_id,sequence,provider,instance,external_id,token_hash,state,reason,created_at) VALUES(?,?,1,'switchboard','inst-1','sess-1',?,'closed','dispatch',?)`)
+    .run(sessionId, runId, "h".repeat(64), new Date(NOW).toISOString());
+  db.prepare("INSERT INTO tool_events(stage_run_id,session_id,sequence,tool_id,tool_version,request_json,result_json,state,occurred_at) VALUES(?,?,1,'select_bullet','1','{\"bulletId\":\"b1\"}','{\"ok\":true}','succeeded',?)").run(runId, sessionId, new Date(NOW).toISOString());
 
   // Both resume passes: the build, then the edit that links to it.
   const buildText = artifacts.put(Buffer.from("BUILD RESUME", "utf8"), "text/plain", "resume-text");
   const editText = artifacts.put(Buffer.from("EDITED RESUME", "utf8"), "text/plain", "resume-text");
-  const insertResume = (id: string, phase: string, parent: string | null, hash: string) => db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,agent_run_id,phase,source_json,selected_bullets_json,edits_json,text_artifact_hash,pdf_artifact_hash,created_at)
+  const insertResume = (id: string, phase: string, parent: string | null, hash: string) => db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,stage_run_id,phase,source_json,selected_bullets_json,edits_json,text_artifact_hash,pdf_artifact_hash,created_at)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL,?)`).run(id, snapshotId, profile.id, template.id, parent, runId, phase, '{"source":"profile"}', '["b1"]', phase === "edit" ? '{"tightened":true}' : '{}', hash, new Date(NOW).toISOString());
   insertResume("resume-build", "build", null, buildText.hash);
   insertResume("resume-edit", "edit", "resume-build", editText.hash);
@@ -70,12 +69,14 @@ test("a record carries both resume passes, the persona, tool results, decisions 
   assert.deepEqual(resumes.map(resume => resume["phase"]), ["build", "edit"]);
   assert.equal(resumes.find(resume => resume["phase"] === "edit")!["text"], "EDITED RESUME");
   assert.equal((resumes.find(resume => resume["phase"] === "edit")!["parent"] as Record<string, unknown>)["phase"], "build", "the edit pass links to the build pass");
-  const runs = record["agentRuns"] as Record<string, unknown>[];
+  const runs = record["stageRuns"] as Record<string, unknown>[];
   assert.equal(runs[0]!["persona_text"], "You are the resume assembler.");
   assert.deepEqual(runs[0]!["skills"], ["bullet-selection"]);
   assert.equal(runs[0]!["model"], "deepseek-v4.1-flash");
   assert.equal((record["toolEvents"] as unknown[]).length, 1);
-  assert.equal((record["runMessages"] as unknown[]).length, 1);
+  assert.equal((record["sessions"] as Record<string, unknown>[])[0]!["external_id"], "sess-1");
+  assert.ok(!JSON.stringify(record).includes("h".repeat(64)), "session token hashes stay out of records");
+  assert.deepEqual((record["stageHistory"] as Record<string, unknown>[]).map(row => row["stage"]), ["new", "captured"]);
   const attempts = record["attempts"] as Record<string, unknown>[];
   assert.equal(attempts[0]!["state"], "submitted");
   assert.equal((attempts[0]!["manifest"] as Record<string, unknown>)["formUrl"], "https://forms.example/apply");
@@ -118,13 +119,13 @@ test("an export refuses to produce an incomplete bundle", (t) => {
 
 test("records retain failed runs, resume decisions, policies and nested artifact evidence", t => {
   const f = fixture(t);
-  const task = new TaskQueue(f.db).enqueue({ kind: "resume:assemble", input: { applicationId: f.applicationId }, settingsRevision: 1 }, NOW);
-  f.db.prepare(`INSERT INTO agent_runs SELECT 'failed-run',?,attempt,'lost',spawner_provider,spawner_instance,NULL,process_identity,parent_run_id,run_directory,deadline_at,created_at,finished_at,persona_text,skills_json,prompt_text,agent,model,tools_json,permissions_json,revision_hashes_json,settings_revision,outcome_json,NULL,NULL,NULL FROM agent_runs WHERE id=?`).run(task.id, f.runId);
+  f.db.prepare(`INSERT INTO stage_runs SELECT 'failed-run',application_id,stage,parent_stage_run_id,'failed',input_json,persona_id,persona_text,skills_json,instructions,harness,model,
+    tools_json,permissions_json,revision_hashes_json,settings_revision,NULL,NULL,NULL,?,available_at,dispatch_failures,auto_resumes,last_activity_at,created_at,updated_at,finished_at FROM stage_runs WHERE id=?`)
+    .run(JSON.stringify({ diagnosticHash: f.artifacts.put(Buffer.from("tool-only evidence"), "text/plain", "tool-output").hash }), f.runId);
   f.db.prepare("INSERT INTO review_decisions SELECT 'resume-decision','resume-edit','resume-edit',subject_version,'deny',reason,before_json,after_json,settings_revision,created_at FROM review_decisions LIMIT 1").run();
-  const artifact = f.artifacts.put(Buffer.from("tool-only evidence"), "text/plain", "tool-output");
-  f.db.prepare("UPDATE agent_runs SET outcome_json=? WHERE id='failed-run'").run(JSON.stringify({ diagnosticHash: artifact.hash }));
+  const artifact = f.artifacts.get(String(JSON.parse(String(f.db.prepare("SELECT outcome_json FROM stage_runs WHERE id='failed-run'").get()!.outcome_json)).diagnosticHash))!;
   const record = f.records.recordOf(f.applicationId);
-  assert.ok((record.agentRuns as Record<string, unknown>[]).some(run => run.id === "failed-run"));
+  assert.ok((record.stageRuns as Record<string, unknown>[]).some(run => run.id === "failed-run"));
   assert.ok((record.decisions as Record<string, unknown>[]).some(row => row.id === "resume-decision"));
   assert.equal((record.attemptPolicies as unknown[]).length, 1);
   assert.equal((record.profileRevisions as Record<string, unknown>[])[0]!.id, f.profile.id);
@@ -151,27 +152,6 @@ test("health names missing artifacts, low disk, leftovers and a missing backup",
   assert.ok(broken.problems.some(problem => problem.code === "disk_low"));
   fs.writeFileSync(path.join(f.artifacts.directory, "f".repeat(64)), "orphan");
   assert.ok(healthOf(f.db, f.dir, { artifacts: f.artifacts, now: () => NOW }).problems.some(problem => problem.code === "artifact_unreferenced"));
-});
-
-test("repair blocks expired leases for reconciliation and makes an interrupted submission explicitly unknown", (t) => {
-  const f = fixture(t);
-  const queue = new TaskQueue(f.db);
-  const stale = queue.enqueue({ kind: "discovery:run", input: {}, settingsRevision: f.store.current().revision }, NOW);
-  f.db.prepare("UPDATE tasks SET state='running', lease_owner='worker', lease_expires_at=? WHERE id=?").run(NOW - 1000, stale.id);
-  const fresh = queue.enqueue({ kind: "discovery:run", input: {}, settingsRevision: f.store.current().revision }, NOW);
-  f.db.prepare("UPDATE tasks SET state='submitting', lease_owner='worker', lease_expires_at=? WHERE id=?").run(NOW + 60_000, fresh.id);
-  const veryStuck = queue.enqueue({ kind: "application:submit", effectClass: "submission", input: {}, settingsRevision: f.store.current().revision }, NOW);
-  f.db.prepare("UPDATE tasks SET state='submitting', lease_owner='worker', updated_at=? WHERE id=?").run(new Date(NOW - 60 * 60 * 1000).toISOString(), veryStuck.id);
-
-  const result = repairQueue(f.db, { now: () => NOW });
-  assert.deepEqual(result.releasedLeases, [stale.id]);
-  assert.deepEqual(result.unconfirmed, [veryStuck.id]);
-  assert.equal(f.db.prepare("SELECT state FROM tasks WHERE id=?").get(stale.id)!.state, "blocked", "an expired lease is never re-queued: its child may still be running");
-  assert.equal(JSON.parse(String(f.db.prepare("SELECT error_json FROM tasks WHERE id=?").get(stale.id)!.error_json)).code, "reconciliation_required");
-  assert.equal(Number(f.db.prepare("SELECT fence FROM tasks WHERE id=?").get(stale.id)!.fence), stale.fence + 1);
-  assert.equal(f.db.prepare("SELECT state FROM tasks WHERE id=?").get(veryStuck.id)!.state, "unknown", "an interrupted submission is never silently retried");
-  assert.equal(f.db.prepare("SELECT state FROM tasks WHERE id=?").get(fresh.id)!.state, "submitting", "a live lease is left alone");
-  assert.equal(result.left, 1);
 });
 
 test("a read-only marker is visible and creates a health note", (t) => {

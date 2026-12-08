@@ -41,13 +41,13 @@ export class Records {
     const resumes = tryRows(`SELECT r.* FROM resume_versions r JOIN job_snapshots s ON s.id=r.job_snapshot_id WHERE s.job_id=? ORDER BY r.created_at, r.rowid`, jobId);
     const attemptRows = tryRows("SELECT * FROM application_attempts WHERE application_id=? ORDER BY created_at, rowid", applicationId);
     const attemptIds = attemptRows.map(row => String(row["id"]));
-    const applicationTasks = tryRows("SELECT * FROM tasks WHERE json_extract(input_json,'$.applicationId')=? ORDER BY created_at,rowid", applicationId);
-    const taskRunIds = applicationTasks.flatMap(task => tryRows("SELECT id FROM agent_runs WHERE task_id=? ORDER BY attempt", task["id"]).map(run => String(run["id"])));
-    const runIds = [...new Set([...taskRunIds, ...resumes.map(row => row["agent_run_id"]).filter((id): id is string => typeof id === "string")])];
+    const stageRuns = tryRows("SELECT * FROM stage_runs WHERE application_id=? ORDER BY created_at,rowid", applicationId);
+    const runIds = stageRuns.map(run => String(run["id"]));
+    const inRuns = runIds.length ? runIds.map(() => "?").join(",") : "''";
     const subjects = [applicationId, ...attemptIds, ...resumes.map(row => String(row["id"]))];
     const decisions = tryRows(`SELECT * FROM review_decisions WHERE subject_id IN (${subjects.map(() => "?").join(",")}) ORDER BY created_at, rowid`, ...subjects);
     return {
-      recordVersion: 1, generatedAt: new Date(this.now()).toISOString(),
+      recordVersion: 2, generatedAt: new Date(this.now()).toISOString(),
       application, job: db.prepare("SELECT * FROM jobs WHERE id=?").get(jobId) ?? null,
       aliases: tryRows("SELECT a.*, s.adapter_id, s.source_key FROM job_aliases a LEFT JOIN sources s ON s.id=a.source_id WHERE a.job_id=?", jobId),
       policy: application["policy_id"] ? db.prepare("SELECT * FROM source_policies WHERE id=?").get(String(application["policy_id"])) ?? null : null,
@@ -63,20 +63,23 @@ export class Records {
         text: this.#text(String(resume["text_artifact_hash"])),
         parent: resume["parent_resume_id"] ? db.prepare("SELECT id,phase,text_artifact_hash FROM resume_versions WHERE id=?").get(String(resume["parent_resume_id"])) ?? null : null,
       })),
-      // The persona/prompt/skills/model that produced them, plus tool results and messages.
-      agentRuns: runIds.map(id => db.prepare("SELECT * FROM agent_runs WHERE id=?").get(id) as Record<string, unknown> | undefined).filter(Boolean).map(run => ({
-        ...run, skills: JSON.parse(String(run!["skills_json"])), tools: JSON.parse(String(run!["tools_json"])),
-        permissions: JSON.parse(String(run!["permissions_json"])), revisionHashes: JSON.parse(String(run!["revision_hashes_json"])),
-        outcome: run!["outcome_json"] === null ? null : JSON.parse(String(run!["outcome_json"])),
+      // One row per stage the application entered: what produced it, its result and artifacts.
+      stageHistory: tryRows("SELECT * FROM stage_history WHERE application_id=? ORDER BY id", applicationId),
+      // Each stage: the persona, instructions, model and harness that produced its output, every
+      // session that worked on it, every tool call, and every request sent to the spawner.
+      stageRuns: stageRuns.map(run => ({
+        ...run, input: JSON.parse(String(run["input_json"])), skills: JSON.parse(String(run["skills_json"])), tools: JSON.parse(String(run["tools_json"])),
+        permissions: JSON.parse(String(run["permissions_json"])), revisionHashes: JSON.parse(String(run["revision_hashes_json"])),
+        outcome: run["outcome_json"] === null ? null : JSON.parse(String(run["outcome_json"])),
       })),
-      toolEvents: runIds.length ? tryRows(`SELECT * FROM tool_events WHERE run_id IN (${runIds.map(() => "?").join(",")}) ORDER BY run_id, sequence`, ...runIds) : [],
-      runMessages: runIds.length ? tryRows(`SELECT * FROM run_messages WHERE run_id IN (${runIds.map(() => "?").join(",")}) ORDER BY run_id, sequence`, ...runIds) : [],
+      sessions: tryRows(`SELECT id,stage_run_id,sequence,provider,instance,external_id,state,reason,error,created_at,closed_at,last_activity_at FROM agent_sessions WHERE stage_run_id IN (${inRuns}) ORDER BY stage_run_id, sequence`, ...runIds),
+      toolEvents: tryRows(`SELECT * FROM tool_events WHERE stage_run_id IN (${inRuns}) ORDER BY stage_run_id, sequence`, ...runIds),
+      spawnerExchanges: tryRows(`SELECT * FROM spawner_exchanges WHERE stage_run_id IN (${inRuns}) ORDER BY id`, ...runIds),
       attempts: attemptRows.map(attempt => ({ ...attempt, manifest: JSON.parse(String(attempt["manifest_json"])) as unknown,
         outcome: attempt["outcome_json"] === null ? null : JSON.parse(String(attempt["outcome_json"])),
         receiptText: attempt["receipt_hash"] === null ? null : this.#text(String(attempt["receipt_hash"])) })),
       decisions,
-      attention: tryRows(`SELECT * FROM attention_items WHERE subject_id IN (${subjects.map(() => "?").join(",")}) ORDER BY created_at, rowid`, ...subjects),
-      tasks: [...new Map([...applicationTasks, ...tryRows(`SELECT t.* FROM tasks t JOIN agent_runs r ON r.task_id=t.id WHERE r.id IN (${runIds.length ? runIds.map(() => "?").join(",") : "''"}) ORDER BY t.created_at`, ...runIds)].map(task => [task["id"], task])).values()],
+      attention: tryRows(`SELECT * FROM attention_items WHERE application_id=? OR subject_id IN (${subjects.map(() => "?").join(",")}) ORDER BY created_at, rowid`, applicationId, ...subjects),
       events: [...tryRows("SELECT * FROM events WHERE subject_type='application' AND subject_id=? ORDER BY id, rowid", applicationId),
         ...attemptIds.flatMap(id => tryRows("SELECT * FROM events WHERE subject_type='attempt' AND subject_id=? ORDER BY id, rowid", id))],
     };

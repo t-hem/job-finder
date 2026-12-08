@@ -5,6 +5,7 @@ import { event } from "./events.js";
 import { AppError } from "./errors.js";
 import { ArtifactStore } from "./artifacts.js";
 import { textDigest } from "./html.js";
+import { artifact, enterStage, finishStage } from "./history.js";
 
 const TRACKING = [/^utm_/i, /^gclid$/i, /^fbclid$/i, /^msclkid$/i, /^mc_(cid|eid)$/i, /^_hsenc$/i, /^_hsmi$/i, /^gh_src$/i, /^ref$/i, /^source$/i];
 
@@ -105,7 +106,10 @@ export class Postings {
       this.db.prepare(`INSERT INTO applications(id,job_id,state,settings_revision,created_at,updated_at)
         VALUES(?,?,'discovered',(SELECT max(revision) FROM settings_revisions),?,?) ON CONFLICT(job_id) DO NOTHING`)
         .run(randomUUID(), jobId, time, time);
-      const application = this.db.prepare("SELECT id FROM applications WHERE job_id=?").get(jobId);
+      const application = this.db.prepare("SELECT id,current_stage FROM applications WHERE job_id=?").get(jobId);
+      if (application && application["current_stage"] === null)
+        enterStage(this.db, { applicationId: String(application["id"]), stage: "new", by: input.provenance === "source" ? "discovery" : "you",
+          detail: `${input.company}: ${input.title}`, at: this.now() });
       return { jobId, applicationId: String(application!["id"]), created, dedupKey, canonicalUrl };
     });
   }
@@ -142,6 +146,13 @@ export class Postings {
         // Ready for review; never advances further than captured without an explicit operator action.
         this.db.prepare("UPDATE applications SET state='captured',updated_at=? WHERE job_id=? AND state='discovered'")
           .run(new Date(this.now()).toISOString(), input.jobId);
+      }
+      // A first usable capture moves a new application on; a later recapture is only evidence.
+      const application = this.db.prepare("SELECT id,current_stage FROM applications WHERE job_id=?").get(input.jobId);
+      if (application && application["current_stage"] === "new" && input.completeness !== "failed") {
+        finishStage(this.db, { applicationId: String(application["id"]), stage: "new", producedBy: "capture", outcome: "done",
+          result: input.completeness === "complete" ? "Posting captured" : "Posting text saved", artifacts: screenshotHash ? [artifact("screenshot", screenshotHash)] : [], at: this.now() });
+        enterStage(this.db, { applicationId: String(application["id"]), stage: "captured", by: "capture", at: this.now() });
       }
       event(this.db, "snapshot.recorded", "job", input.jobId, { snapshotId, purpose: input.purpose, completeness: input.completeness, contentHash }, this.now());
       return { snapshotId, contentHash, screenshotHash, created: true };

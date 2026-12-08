@@ -4,9 +4,8 @@ import { postingsRoutes } from "./postings-api.js";
 import { createServices, type ServiceDeps, type Services } from "./services.js";
 import { libraryRoutes } from "./library-api.js";
 import { personasRoutes } from "./personas-api.js";
-import { runnerRoutes } from "./runner-api.js";
 import { mcpRoutes } from "./mcp.js";
-import { pipelineRoutes } from "./pipeline-api.js";
+import { workRoutes } from "./work-api.js";
 import { spawnerProviderRegistered } from "./adapters/spawner.js";
 import { timingSafeEqual } from "node:crypto";
 import Fastify, { type FastifyError } from "fastify";
@@ -58,7 +57,7 @@ export function buildServer(config:ServiceConfig, store:SettingsStore, dir:strin
   });
   app.get("/health", async()=>({service:"switchboard-jobs",version:"0.1.0",apiVersion:1}));
   app.get("/api/status",async()=>({scheduler:schedulerStatus(store,store.db,services.now?.()),dataDirectory:dir,
-    capabilities:{settings:true,import:true,discovery:true,screening:true,capture:Boolean(config.browserExecutablePath),resumes:true,pdf:false,agents:false,applications:true,submissions:Boolean(config.browserExecutablePath),records:true},
+    capabilities:{settings:true,import:true,discovery:true,screening:true,capture:Boolean(config.browserExecutablePath),resumes:true,pdf:false,agents:true,applications:true,submissions:Boolean(config.browserExecutablePath),records:true},
     readOnly:isReadOnly(dir),
     bootstrap:{port:config.port,allowedOrigins:config.allowedOrigins,tokenConfigured:true,allowPrivateImport:config.allowPrivateImport===true}}));
   app.get("/api/settings",async()=>store.current());
@@ -70,12 +69,12 @@ export function buildServer(config:ServiceConfig, store:SettingsStore, dir:strin
       throw new AppError("unknown_provider","Spawner provider is not registered",400,[{path:"/spawner/provider",message:"No registered spawner provider by that id"}]);
     return store.update(req.body.expectedRevision,req.body.value);
   });
-  // The run bridge authenticates with run tokens, not the operator's service token.
+  // The run bridge authenticates with session tokens, not the operator's service token.
   mcpRoutes(app, () => {
     if (isReadOnly(dir)) throw new AppError("read_only_archive", "This data directory is a read-only restore", 409);
     return services.bridge;
   });
-  for (const routes of [dashboardRoutes,postingsRoutes,applicationsRoutes,submissionRoutes,recordsRoutes,libraryRoutes,personasRoutes,schedulerRoutes,screeningRoutes,runnerRoutes,pipelineRoutes])
+  for (const routes of [dashboardRoutes,postingsRoutes,applicationsRoutes,submissionRoutes,recordsRoutes,libraryRoutes,personasRoutes,schedulerRoutes,screeningRoutes,workRoutes])
     routes(app,services);
   for (const [route,name,type] of [["/","index.html","text/html"],["/app.js","app.js","text/javascript"],["/style.css","style.css","text/css"]] as const) {
     app.get(route,async(_req,reply)=>{

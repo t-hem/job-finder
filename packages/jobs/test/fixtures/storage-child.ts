@@ -1,6 +1,6 @@
 import { SettingsStore } from '../../src/store.js';
 import { ArtifactStore } from '../../src/artifacts.js';
-import { TaskQueue } from '../../src/queue.js';
+import { SchedulerLock } from '../../src/lease.js';
 const [mode, file, root, boundary] = process.argv.slice(2) as [string,string,string,string];
 const store = new SettingsStore(file);
 if (mode === 'transaction') {
@@ -13,8 +13,7 @@ if (mode === 'transaction') {
     if (stage === boundary) process.kill(process.pid, 'SIGKILL');
   });
 } else {
-  const queue = new TaskQueue(store.db);
-  const owner = queue.acquireScheduler(root, 30000);
-  console.log(JSON.stringify({ acquired: !!owner, task: owner ? queue.claim(owner)?.task.id : null }));
+  const owner = new SchedulerLock(store.db).acquire(root, 30000);
+  console.log(JSON.stringify({ acquired: !!owner }));
 }
 store.close();

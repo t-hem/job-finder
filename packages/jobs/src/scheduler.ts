@@ -3,7 +3,7 @@ import type { SettingsStore } from "./store.js";
 import type { SourceRow, Sources } from "./sources.js";
 import type { SourceConfig } from "./adapters/source.js";
 import type { Discovery, DiscoveryOutcome } from "./discovery.js";
-import type { SchedulerLease, TaskQueue } from "./queue.js";
+import type { SchedulerLease, SchedulerLock } from "./lease.js";
 
 export const DEFAULT_INTERVAL_MINUTES = 360;
 export const MAX_SOURCES_PER_RUN = 5;
@@ -73,7 +73,7 @@ export class DiscoveryScheduler {
   private running = false;
   private timer: NodeJS.Timeout | undefined;
   private sharedLease: (() => SchedulerLease | null) | null = null;
-  constructor(private readonly deps: { store: SettingsStore; sources: Sources; discovery: Discovery; queue: TaskQueue; owner: string; now?: () => number }) {
+  constructor(private readonly deps: { store: SettingsStore; sources: Sources; discovery: Discovery; lock: SchedulerLock; owner: string; now?: () => number }) {
     this.now = deps.now ?? Date.now;
   }
 
@@ -110,15 +110,15 @@ export class DiscoveryScheduler {
     if (!settings.enabled) return { state: "disabled", ranAt, results: [] };
     if (settings.paused) return { state: "paused", ranAt, results: [] };
     const shared = this.sharedLease;
-    const lease = shared ? shared() : this.deps.queue.acquireScheduler(this.deps.owner, LEASE_MS, now);
+    const lease = shared ? shared() : this.deps.lock.acquire(this.deps.owner, LEASE_MS, now);
     if (!lease) return { state: "locked", ranAt, results: [] };
     const results: CycleSummary["results"] = [];
     try {
       for (const source of this.due(options.force === true).slice(0, MAX_SOURCES_PER_RUN)) {
         if (options.signal?.aborted) break;
         if (!this.status().dispatchAvailable) break;
-        this.deps.queue.assertScheduler(lease, this.now());
-        if (!shared) this.deps.queue.renewScheduler(lease, LEASE_MS, this.now());
+        this.deps.lock.assert(lease, this.now());
+        if (!shared) this.deps.lock.renew(lease, LEASE_MS, this.now());
         try {
           const outcome = await this.deps.discovery.run(source.id, {
             settingsRevision,
@@ -133,7 +133,7 @@ export class DiscoveryScheduler {
         }
       }
     } finally {
-      if (!shared) this.deps.queue.releaseScheduler(lease, this.now());
+      if (!shared) this.deps.lock.release(lease, this.now());
     }
     return { state: "ran", ranAt, results };
   }

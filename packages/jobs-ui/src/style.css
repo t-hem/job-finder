@@ -39,3 +39,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #1a1f27; paddi
 #toast.error { border-color: #b91c1c; }
 details > summary { cursor: pointer; margin: 6px 0; }
 .empty { color: #8e98a6; padding: 12px 0; }
+tr.needs-you td:first-child { box-shadow: inset 3px 0 #c2410c; }
+tr.current td { background: #1c2230; }
+.card.attention { border-color: #c2410c; }
+code { font-size: 12px; }

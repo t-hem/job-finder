@@ -1,6 +1,6 @@
 import { AppError } from "../errors.js";
 
-export type SpawnerSession = {id:string; state:"running"|"exited"; label:string; recovery?:string; exitCode?:number|null; idempotencyKey?:string|null};
+export type SpawnerSession = {id:string; label?:string};
 /** An MCP server the agent must be connected to; the spawner turns it into harness config. */
 export type McpServerConfig = {name:string; transport:"http"; url:string; headers?:Record<string,string>};
 /**
@@ -21,22 +21,15 @@ export type SpawnerCreateRequest = {
   /** Generic creation key: a duplicate create must return the same session, not a second agent. */
   idempotencyKey?:string};
 /**
- * Observation contract first, plus optional control. Control is optional and checked
- * explicitly, so a caller learns it cannot spawn rather than pretending it can. Creation
- * here has no host-side idempotency key yet; a duplicate retry is therefore not safe and
- * is refused at the caller (see the plan's step 7c).
+ * What this app needs from a spawner: create a session from a request, and close one. It is
+ * never polled. Whether an agent is still working is learned from its MCP calls, and a
+ * session that went quiet is replaced, not inspected. A provider without `create` (manual)
+ * spawns nothing: its stages are handed off by pasting.
  */
 export interface AgentSpawner {
   readonly provider: string;
-  health(signal?: AbortSignal): Promise<{available:boolean}>;
-  list(signal?: AbortSignal): Promise<SpawnerSession[]>;
-  inspect(id:string, signal?:AbortSignal): Promise<SpawnerSession|null>;
   create?(request:SpawnerCreateRequest, signal?:AbortSignal): Promise<SpawnerSession>;
   stop?(id:string, signal?:AbortSignal): Promise<void>;
-}
-export function requireSpawnerControl(spawner:AgentSpawner): {create(request:SpawnerCreateRequest, signal?:AbortSignal):Promise<SpawnerSession>; stop(id:string, signal?:AbortSignal):Promise<void>} {
-  if(!spawner.create||!spawner.stop)throw new AppError("spawner_capability","Configured spawner cannot create or stop sessions",409);
-  return {create:spawner.create.bind(spawner),stop:spawner.stop.bind(spawner)};
 }
 /** One HTTP request to a spawner and what came back, for the exchange log. */
 export type SpawnerExchange = {method:string; url:string; requestBody:unknown; status:number|null; responseText:string|null;
@@ -54,34 +47,6 @@ export class SwitchboardSpawner implements AgentSpawner {
     const url = new URL(options.baseUrl);
     if (!["http:","https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new AppError("invalid_provider_config","Spawner URL must be an HTTP(S) base URL without credentials/query/fragment");
     if (!options.token) throw new AppError("missing_secret","Spawner credentials have not been configured");
-  }
-  async #get(route:string, signal?:AbortSignal): Promise<unknown> {
-    const timeout = AbortSignal.timeout(5000);
-    let response: Response;
-    try {
-      response = await this.request(this.options.baseUrl.replace(/\/$/, "")+route, {
-        headers:{Authorization:`Bearer ${this.options.token}`},
-        signal:signal ? AbortSignal.any([signal,timeout]) : timeout,
-        redirect:"error",
-      });
-    } catch { throw new AppError("spawner_unavailable","Spawner request failed or was cancelled",503); }
-    if (response.status === 404) return null;
-    if (!response.ok) throw new AppError(response.status===401?"spawner_auth":"spawner_unavailable","Spawner rejected the request",503);
-    try { return await response.json(); } catch { throw new AppError("spawner_protocol","Invalid spawner response",502); }
-  }
-  async health(signal?:AbortSignal): Promise<{available:boolean}> {
-    const value = await this.#get("/health", signal);
-    if (!value || typeof value!=="object" || !("sessionCount" in value)) throw new AppError("spawner_protocol","Invalid spawner health response",502);
-    return {available:true};
-  }
-  async list(signal?:AbortSignal): Promise<SpawnerSession[]> {
-    const value = await this.#get("/sessions", signal);
-    if (!Array.isArray(value)) throw new AppError("spawner_protocol","Invalid session inventory",502);
-    return value.map(normalizeSession);
-  }
-  async inspect(id:string, signal?:AbortSignal): Promise<SpawnerSession|null> {
-    const value = await this.#get(`/sessions/${encodeURIComponent(id)}`, signal);
-    return value === null ? null : normalizeSession(value);
   }
   async create(request:SpawnerCreateRequest, signal?:AbortSignal): Promise<SpawnerSession> {
     const value = await this.#send("/sessions", "POST", {
@@ -130,14 +95,11 @@ function logged(request: typeof fetch, onExchange: (exchange: SpawnerExchange) =
     return response;
   }) as typeof fetch;
 }
+/** A create response needs only the new session's id; anything else is the spawner's business. */
 function normalizeSession(value:unknown): SpawnerSession {
-  if (!value || typeof value!=="object") throw new AppError("spawner_protocol","Invalid session",502);
-  const row = value as Record<string,unknown>;
-  if (typeof row["id"]!=="string" || typeof row["label"]!=="string" || !["running","exited"].includes(String(row["status"]))) throw new AppError("spawner_protocol","Invalid session",502);
-  return {id:String(row["id"]),label:String(row["label"]),state:row["status"] as "running"|"exited",
-    ...(typeof row["recovery"]==="string"?{recovery:row["recovery"]}:{}),
-    ...("exitCode" in row?{exitCode:row["exitCode"]===null||row["exitCode"]===undefined?null:Number(row["exitCode"])}:{}),
-    ...(typeof row["idempotencyKey"]==="string"?{idempotencyKey:row["idempotencyKey"]}:{})};
+  const row = value && typeof value==="object" ? value as Record<string,unknown> : null;
+  if (!row || typeof row["id"]!=="string" || !row["id"]) throw new AppError("spawner_protocol","Spawner response has no session id",502);
+  return {id:row["id"], ...(typeof row["label"]==="string"?{label:row["label"]}:{})};
 }
 /**
  * Provider registry: a different agent-spawning service is one adapter file plus one
@@ -158,3 +120,7 @@ export function createSpawner(provider:string, options:SpawnerOptions,
   return factory(options);
 }
 registerSpawnerProvider("switchboard", opts => new SwitchboardSpawner(opts));
+/** Spawns nothing: each stage is handed off by pasting its prompt and MCP config into any agent. */
+registerSpawnerProvider("manual", () => ({ provider: "manual" }));
+/** Providers that need no spawner token in service.json. */
+export const TOKENLESS_PROVIDERS = new Set(["manual"]);

@@ -8,6 +8,10 @@ import path from 'node:path';
 import {createServer} from 'node:http';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
+const connectUi=async(page,base,tokenValue)=>{await page.goto(base);await page.waitForSelector('input[type=password]');await page.type('input[type=password]',tokenValue);
+ await page.evaluate(()=>[...document.querySelectorAll('button')].find(b=>b.textContent==='Connect').click());};
+const toastOf=page=>page.$eval('#toast',e=>e.hidden?'':e.textContent);
+const clickButton=(page,text)=>page.evaluate(text=>{const b=[...document.querySelectorAll('button')].find(x=>x.textContent===text);b?.click();return !!b;},text);
 import puppeteer from 'puppeteer-core';
 
 if(!process.env.JOBS_BROWSER_EXECUTABLE)throw Error('Set JOBS_BROWSER_EXECUTABLE to installed Chrome');
@@ -148,19 +152,19 @@ try{
  // 9. The dashboard renders captured text as text: archived markup never executes.
  browser=await puppeteer.launch({headless:true,executablePath:process.env.JOBS_BROWSER_EXECUTABLE,args:['--no-sandbox','--disable-dev-shm-usage']});
  const page=await browser.newPage();
- await page.goto(permissive.url);
- await page.type('#token',token);await page.click('#connect button');
- await page.waitForSelector('#dashboard:not([hidden])');
- await until(async()=> (await page.$eval('#capture-availability',e=>e.textContent))!=='','capture availability text');
- await page.$eval('#import-url-value',(element,value)=>{element.value=value;},`${fixtureUrl}/posting/1`);
- await page.type('#import-company','Fixture Co');
- await page.click('#capture-submit');
- try { await until(async()=> (await page.$eval('#message',e=>e.textContent)).includes('Captured'),'capture through UI'); }
- catch(error){ console.error('UI message:',await page.$eval('#message',e=>e.textContent),'disabled:',await page.$eval('#capture-submit',e=>e.disabled)); throw error; }
- await until(async()=>Boolean(await page.$('#record:not([hidden])')),'record shown');
+ await connectUi(page,`${permissive.url}/#/sources`,token);
+ await until(async()=>page.evaluate(()=>document.querySelector('h1')?.textContent==='Sources'),'sources page');
+ assert.equal(await page.evaluate(()=>[...document.querySelectorAll('button')].find(b=>b.textContent==='Capture page').disabled),false,'capture is available');
+ await page.evaluate(value=>{const card=[...document.querySelectorAll('.card')].find(c=>c.textContent.includes('Capture page'));const [url,company]=card.querySelectorAll('input');
+  url.value=value;company.value='Fixture Co';},`${fixtureUrl}/posting/1`);
+ assert.ok(await clickButton(page,'Capture page'));
+ try { await until(async()=>(await toastOf(page)).includes('captured'),'capture through UI'); }
+ catch(error){ console.error('UI message:',await toastOf(page)); throw error; }
+ const uiCaptured=(await api(permissive.url,'/api/work?view=all')).body.items.find(item=>String(item.url).includes('/posting/1'));
+ await page.goto(`${permissive.url}/#/app/${uiCaptured.id}`);
+ await until(async()=>page.evaluate(()=>document.body.textContent.includes('Stage history')),'record shown');
  assert.equal(await page.evaluate(()=>window.__pwned),undefined,'archived markup did not execute');
- assert.ok(await page.$('#record-links button'),'artifact download controls are present');
- assert.notEqual(await page.$eval('#capture-availability',e=>e.textContent),'');
+ assert.ok(await page.evaluate(()=>[...document.querySelectorAll('button')].some(b=>b.textContent==='Download screenshot')),'artifact download controls are present');
 
  assert.equal(Object.keys(dashboard.body).includes('searchRuns'),true);
  console.log('PASS fixture capture evidence, redirect/canonical dedup, changed+deleted postings, partial content, manual import, bounded failure, SSRF refusal, discovery dedup and inert rendering');

@@ -38,7 +38,7 @@ try{
  const profile=library.addProfile({profileId:'primary',data:{contact:{name:'Ada'},facts:[],suggestions:[]}});
  const template=library.addTemplate({templateId:'base',data:{name:'Base',sections:[{id:'summary',title:'Summary',type:'facts',factKeys:['summary'],optional:true}]}});
  const hash=artifacts.put(Buffer.from('resume text','utf8'),'text/plain','resume-text').hash;
- store.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,agent_run_id,phase,source_json,selected_bullets_json,edits_json,text_artifact_hash,pdf_artifact_hash,created_at)
+ store.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,stage_run_id,phase,source_json,selected_bullets_json,edits_json,text_artifact_hash,pdf_artifact_hash,created_at)
   VALUES('resume-1',?,?,?,NULL,NULL,'render','{}','[]','{}',?,NULL,?)`).run(snapshotId,profile.id,template.id,hash,new Date().toISOString());
  const applicationId=String(store.db.prepare('SELECT id FROM applications WHERE job_id=?').get(jobId).id);
  store.db.prepare('UPDATE applications SET selected_resume_id=? WHERE id=?').run('resume-1',applicationId);
@@ -114,9 +114,9 @@ try{
 
  // The served client ships the application screen and its actions.
  const script=await (await fetch(`${base}/app.js`)).text();
- for(const marker of ['/prepare','/manual-completion','expectedManifestHash','/reconcile','/api/policies','/api/pipeline'])assert.ok(script.includes(marker),`app.js ships ${marker}`);
+ for(const marker of ['/prepare','/manual-completion','expectedManifestHash','/reconcile','/api/policies','/api/work'])assert.ok(script.includes(marker),`app.js ships ${marker}`);
 
- // With a browser available, prove the screen actually works: the pipeline lists the
+ // With a browser available, prove the screen actually works: the list shows the
  // application and its page shows the record without a script error.
  if(process.env.JOBS_BROWSER_EXECUTABLE){
   const {SupervisedBrowser,browserPaths}=await import('../dist/browser.js');
@@ -125,13 +125,13 @@ try{
    const pageHandle=await (await browser.ensure()).newPage();
    const errors=[];pageHandle.on('pageerror',error=>errors.push(String(error.message)));
    await pageHandle.goto(base,{waitUntil:'load'});
-   const stage=(await api(base,'/api/pipeline')).body.items.find(item=>item.id===applicationId).stage;
-   await pageHandle.evaluate((tokenValue,stage)=>{localStorage.setItem('jobs.token',tokenValue);sessionStorage.setItem('jobs.stage',stage);},token,stage);
-   await pageHandle.goto(`${base}/#/`,{waitUntil:'load'});await pageHandle.reload({waitUntil:'load'});
+   const closed=(await api(base,`/api/work/${applicationId}`)).body.closed;
+   await pageHandle.evaluate(tokenValue=>localStorage.setItem('jobs.token',tokenValue),token);
+   await pageHandle.goto(`${base}/${closed?'#/history':'#/'}`,{waitUntil:'load'});await pageHandle.reload({waitUntil:'load'});
    await until(async()=>await pageHandle.evaluate(()=>[...document.querySelectorAll('td a')].some(a=>a.textContent.includes('Engineer'))),
-     `the pipeline lists the application under ${stage}`).catch(async error=>{console.log(await pageHandle.evaluate(()=>document.body.innerText.slice(0,800)));throw error;});
+     `the ${closed?'history':'list'} shows the application`).catch(async error=>{console.log(await pageHandle.evaluate(()=>document.body.innerText.slice(0,800)));throw error;});
    await pageHandle.goto(`${base}/#/app/${applicationId}`,{waitUntil:'load'});
-   await until(async()=>await pageHandle.evaluate(()=>document.querySelector('h1')?.textContent.includes('Engineer')&&document.body.textContent.includes('History')),'the application page shows its record');
+   await until(async()=>await pageHandle.evaluate(()=>document.querySelector('h1')?.textContent.includes('Engineer')&&document.body.textContent.includes('Stage history')),'the application page shows its record');
    assert.ok(await pageHandle.evaluate(()=>document.body.textContent.includes('Submitted on the employer site')||document.body.textContent.includes('submitted')),'the manual completion is visible');
    assert.deepEqual(errors,[],'the application screen runs without a script error');
    await pageHandle.close();

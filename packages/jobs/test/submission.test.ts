@@ -1,3 +1,4 @@
+import { AUTO_REASON } from "../src/reviews.js";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -49,7 +50,7 @@ function fixture(t: TestContext, options: { settings?: Partial<Settings>; adapte
   const profile = library.addProfile({ profileId: "primary", data: { contact: { name: "Ada" }, facts: [], suggestions: [] } });
   const template = library.addTemplate({ templateId: "base", data: { name: "Base", sections: [{ id: "summary", title: "Summary", type: "facts", factKeys: ["summary"], optional: true }] } });
   const hash = artifacts.put(Buffer.from("resume text", "utf8"), "text/plain", "resume-text").hash;
-  store.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,agent_run_id,phase,source_json,selected_bullets_json,edits_json,text_artifact_hash,pdf_artifact_hash,created_at)
+  store.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,stage_run_id,phase,source_json,selected_bullets_json,edits_json,text_artifact_hash,pdf_artifact_hash,created_at)
     VALUES('resume-1',?,?,?,NULL,NULL,'render','{}','[]','{}',?,NULL,?)`).run(snapshotId, profile.id, template.id, hash, new Date(NOW).toISOString());
   const applicationId = String(store.db.prepare("SELECT id FROM applications WHERE job_id=?").get(jobId)!.id);
   store.db.prepare("UPDATE applications SET selected_resume_id='resume-1' WHERE id=?").run(applicationId);
@@ -82,8 +83,9 @@ function fixture(t: TestContext, options: { settings?: Partial<Settings>; adapte
 async function prepared(t: TestContext, options: Parameters<typeof fixture>[1] = {}) {
   const f = fixture(t, options);
   const outcome = await f.preparation.prepare({ applicationId: f.applicationId, adapterId: "fixture", formUrl: FORM, answers: ANSWERS, settingsRevision: f.store.current().revision });
-  assert.equal(outcome.state, "draft", outcome.detail);
-  f.applications.approve(outcome.attemptId!, { expectedManifestHash: String((outcome.manifest as Record<string, unknown>)["manifestHash"]), reason: "reviewed", settingsRevision: f.store.current().revision });
+  assert.ok(outcome.state === "draft" || outcome.state === "approved", outcome.detail);
+  // With the application review set to auto, preparation has already approved it.
+  if (outcome.state === "draft") f.applications.approve(outcome.attemptId!, { expectedManifestHash: String((outcome.manifest as Record<string, unknown>)["manifestHash"]), reason: "reviewed", settingsRevision: f.store.current().revision });
   return { ...f, attemptId: outcome.attemptId! };
 }
 const adapterOf = (f: Awaited<ReturnType<typeof prepared>>) => f.holder.adapter as ScriptedAdapter;
@@ -97,7 +99,7 @@ function craftAttempt(f: Awaited<ReturnType<typeof prepared>>, state: string, ma
     f.store.current().revision, policyId, JSON.stringify(manifest), time, time);
   return id;
 }
-const automatic = { mode: "automatic" as const, reviewGates: { discovery: true, resumeBuild: true, resumeEdit: true, preparation: true, submission: false } };
+const automatic = { mode: "automatic" as const, reviews: { resume: "auto" as const, application: "auto" as const } };
 
 test("a matching approval in review mode sends once and stores the observed receipt", async (t) => {
   const f = await prepared(t);
@@ -141,18 +143,21 @@ test("draft-only, disabled, paused, unapproved, manual-only and forbidden polici
   }
 });
 
-test("automatic mode needs an explicit site opt-in even when the review gate is relaxed", async (t) => {
-  const f = await prepared(t, { settings: { mode: "automatic", reviewGates: { discovery: true, resumeBuild: true, resumeEdit: true, preparation: true, submission: false } } });
-  const refused = await f.submission.submit(f.attemptId, { actor: "scheduler" });
-  // This attempt is approved, so it sends; a fresh unapproved attempt is what automatic must refuse.
-  assert.equal(refused.state, "submitted");
-  const g = await prepared(t, { settings: { mode: "automatic", reviewGates: { discovery: true, resumeBuild: true, resumeEdit: true, preparation: true, submission: false } } });
-  g.store.db.prepare("UPDATE application_attempts SET state='draft' WHERE id=?").run(g.attemptId);
-  assert.equal((await g.submission.submit(g.attemptId, { actor: "scheduler" })).blocked?.code, "automatic_not_enabled");
-  g.policies.put({ adapterId: "fixture", siteUrl: FORM, capabilities: { prepare: true, fill: true, upload: true, submit: true }, restrictions: { autoSubmit: true }, reviewedBy: "operator" });
-  const sent = await g.submission.submit(g.attemptId, { actor: "scheduler" });
-  assert.equal(sent.state, "submitted", "an explicit opt-in permits an unapproved automatic send");
-  assert.equal(adapterOf(g).calls, 1);
+test("an auto application review approves on preparation, but unattended sending still needs the site's opt-in", async (t) => {
+  const f = fixture(t, { settings: { mode: "automatic", reviews: { resume: "auto" as const, application: "auto" as const } } });
+  const outcome = await f.preparation.prepare({ applicationId: f.applicationId, adapterId: "fixture", formUrl: FORM, answers: ANSWERS, settingsRevision: f.store.current().revision });
+  assert.equal(outcome.state, "approved", "preparation approves it at once");
+  const decision = f.store.db.prepare("SELECT reason FROM review_decisions WHERE subject_type='application-attempt' AND subject_id=?").get(outcome.attemptId!)!;
+  assert.equal(decision.reason, AUTO_REASON, "and records the approval as automatic");
+  assert.equal((await f.submission.submit(outcome.attemptId!, { actor: "scheduler" })).blocked?.code, "automatic_not_enabled");
+  f.policies.put({ adapterId: "fixture", siteUrl: FORM, capabilities: { prepare: true, fill: true, upload: true, submit: true }, restrictions: { autoSubmit: true }, reviewedBy: "operator" });
+  const sent = await f.submission.submit(outcome.attemptId!, { actor: "scheduler" });
+  assert.equal(sent.state, "submitted", "an explicit site opt-in permits the unattended send");
+  // Required review, automatic mode: an unapproved draft is refused outright.
+  const g = fixture(t, { settings: { mode: "automatic", reviews: { resume: "auto" as const, application: "required" as const } } });
+  const draft = await g.preparation.prepare({ applicationId: g.applicationId, adapterId: "fixture", formUrl: FORM, answers: ANSWERS, settingsRevision: g.store.current().revision });
+  assert.equal(draft.state, "draft");
+  assert.equal((await g.submission.submit(draft.attemptId!, { actor: "scheduler" })).blocked?.code, "approval_required");
 });
 
 test("a double click or a second worker produces exactly one send", async (t) => {
@@ -247,7 +252,7 @@ test("an unconfirmable send is unknown and requires operator reconciliation", as
   assert.equal(result.state, "unknown");
   assert.equal(f.store.db.prepare("SELECT state FROM applications WHERE id=?").get(f.applicationId)!.state, "submission_unknown");
   assert.equal(f.store.db.prepare("SELECT count(*) AS n FROM attention_items WHERE subject_type='submission-reconcile' AND state='open'").get()!.n, 1);
-  assert.equal(f.store.db.prepare("SELECT state FROM tasks WHERE kind='application:reconcile'").get()!.state, "waiting_review");
+  assert.equal(f.store.db.prepare("SELECT state FROM attention_items WHERE subject_type='submission-reconcile'").get()!.state, "open");
   // Another attempt must not be sent while the outcome is unconfirmed.
   assert.equal((await f.submission.submit(f.attemptId, { actor: "operator" })).blocked?.code, "submission_unknown");
   assert.equal(adapterOf(f).calls, 1);
