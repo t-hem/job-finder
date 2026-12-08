@@ -21,6 +21,8 @@ export type StageFinish = { applicationId: string;
 
 /** A file in the artifact store (data/artifacts/<hash>). */
 export const artifact = (kind: string, hash: string): Artifact => ({ kind, hash, path: `artifacts/${hash}` });
+/** A send receipt, which lives in the database's receipts table. */
+export const receiptArtifact = (hash: string): Artifact => ({ kind: "receipt", hash, path: `receipts/${hash}` });
 /** A screenshot, which lives in the database's screenshots table rather than on disk. */
 export const screenshotArtifact = (hash: string): Artifact => ({ kind: "screenshot", hash, path: `screenshots/${hash}` });
 

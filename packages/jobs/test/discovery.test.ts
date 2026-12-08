@@ -22,7 +22,7 @@ function fixture(t: TestContext, configs: Record<string, SourceConfig>) {
   const postings = new Postings(store.db, artifacts, () => 1_800_000_000_000);
   const sources = new Sources(store.db, () => 1_800_000_000_000);
   for (const [id, config] of Object.entries(configs)) sources.upsert({ id, adapterId: "fixture", sourceKey: id, config, enabled: true });
-  const discovery = new Discovery(store.db, sources, postings, artifacts, offline, () => 1_800_000_000_000);
+  const discovery = new Discovery(store.db, sources, postings, offline, () => 1_800_000_000_000);
   return { store, sources, postings, discovery };
 }
 const job = (id: string) => ({ id, url: `https://acme.example/${id}`, title: `Role ${id}`, location: "Remote", body: `Body ${id}` });

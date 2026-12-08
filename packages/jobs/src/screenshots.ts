@@ -29,6 +29,11 @@ export function screenshotHex(value: unknown): string | null {
   return value instanceof Uint8Array ? Buffer.from(value).toString("hex") : null;
 }
 
+/** A row with its BLOB hash keys (screenshots, receipts) as hex, for JSON and records. */
+export function hexKeys<T extends Record<string, unknown>>(row: T): T {
+  return Object.fromEntries(Object.entries(row).map(([key, value]) => [key, value instanceof Uint8Array ? screenshotHex(value) : value])) as T;
+}
+
 export class Screenshots {
   constructor(readonly db: DatabaseSync, readonly now: () => number = Date.now) {}
 

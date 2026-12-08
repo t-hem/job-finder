@@ -25,7 +25,7 @@ function fixture(t: TestContext, configs: Record<string, SourceConfig>) {
   const postings = new Postings(store.db, artifacts, () => clock);
   const sources = new Sources(store.db, () => clock);
   for (const [id, config] of Object.entries(configs)) sources.upsert({ id, adapterId: "fixture", sourceKey: id, config, enabled: true });
-  const discovery = new Discovery(store.db, sources, postings, artifacts, offline, () => clock);
+  const discovery = new Discovery(store.db, sources, postings, offline, () => clock);
   const lock = new SchedulerLock(store.db);
   const scheduler = new DiscoveryScheduler({ store, sources, discovery, lock, owner: "test-worker", now: () => clock });
   const setSettings = (patch: Partial<{ enabled: boolean; paused: boolean }>) => {

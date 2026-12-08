@@ -5,7 +5,8 @@ import { AppError } from "./errors.js";
 import { SCHEMA_VERSION } from "./database.js";
 import { finishStage } from "./history.js";
 import { LAZY_REASON } from "./reviews.js";
-import { Screenshots } from "./screenshots.js";
+import { hexKeys, Screenshots } from "./screenshots.js";
+import { Receipts } from "./receipts.js";
 
 export function dashboardRoutes(app:FastifyInstance,{db,artifacts,reviews,engine}:Services):void{
   app.get("/api/dashboard",async()=>({schemaVersion:SCHEMA_VERSION,limit:100,
@@ -45,7 +46,7 @@ export function dashboardRoutes(app:FastifyInstance,{db,artifacts,reviews,engine
   app.get<{Params:{id:string}}>("/api/applications/:id",async(req)=>{
     const application=db.prepare("SELECT * FROM applications WHERE id=?").get(req.params.id);
     if(!application)throw new AppError("application_missing","Application not found",404);
-    return {application,attempts:db.prepare("SELECT * FROM application_attempts WHERE application_id=? ORDER BY created_at DESC LIMIT 100").all(req.params.id),
+    return {application,attempts:db.prepare("SELECT * FROM application_attempts WHERE application_id=? ORDER BY created_at DESC LIMIT 100").all(req.params.id).map(hexKeys),
       resume:application["selected_resume_id"]?db.prepare("SELECT * FROM resume_versions WHERE id=?").get(String(application["selected_resume_id"])):null};
   });
   app.post<{Params:{id:string};Body:{expectedVersion:number;expectedSettingsRevision:number;decision:"approve"|"deny"|"request_changes";reason:string}}>("/api/reviews/:id/decision",{schema:{body:{type:"object",additionalProperties:false,required:["expectedVersion","expectedSettingsRevision","decision","reason"],properties:{expectedVersion:{type:"integer",minimum:1},expectedSettingsRevision:{type:"integer",minimum:1},decision:{enum:["approve","deny","request_changes"]},reason:{type:"string",maxLength:10000}}}}},async(req)=>{
@@ -66,6 +67,11 @@ export function dashboardRoutes(app:FastifyInstance,{db,artifacts,reviews,engine
     const image=new Screenshots(db).get(req.params.hash);
     if(!image)throw new AppError("screenshot_missing","Screenshot not found",404);
     return reply.type("image/webp").header("X-Content-Type-Options","nosniff").header("Content-Disposition",`attachment; filename="${req.params.hash}.webp"`).send(image);
+  });
+  app.get<{Params:{hash:string}}>("/api/receipts/:hash",async(req,reply)=>{
+    const text=new Receipts(db).get(req.params.hash);
+    if(!text)throw new AppError("receipt_missing","Receipt not found",404);
+    return reply.type("text/plain; charset=utf-8").header("X-Content-Type-Options","nosniff").header("Content-Disposition",`attachment; filename="receipt-${req.params.hash}.txt"`).send(text);
   });
   app.get<{Params:{hash:string}}>("/api/artifacts/:hash",async(req,reply)=>{
     const bytes=artifacts.read(req.params.hash);

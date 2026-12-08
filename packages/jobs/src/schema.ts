@@ -61,6 +61,11 @@ CREATE TABLE screenshots (
  image BLOB NOT NULL CHECK(typeof(image)='blob' AND substr(image,1,4)=X'52494646' AND substr(image,9,4)=X'57454250'),
  created_at TEXT NOT NULL
 ) WITHOUT ROWID;
+CREATE TABLE receipts (
+ hash BLOB PRIMARY KEY NOT NULL CHECK(typeof(hash)='blob' AND length(hash)=32),
+ text TEXT NOT NULL CHECK(typeof(text)='text' AND length(text)>0),
+ created_at TEXT NOT NULL
+) WITHOUT ROWID;
 CREATE TABLE job_snapshots (
  id TEXT PRIMARY KEY NOT NULL, job_id TEXT NOT NULL REFERENCES jobs(id),
  purpose TEXT NOT NULL CHECK(purpose IN('discovery','tailoring','application_preflight')),
@@ -144,7 +149,7 @@ CREATE TABLE application_attempts (
  manifest_json TEXT NOT NULL CHECK(json_valid(manifest_json)),
  preflight_at TEXT NOT NULL, send_started_at TEXT, finished_at TEXT,
  outcome_json TEXT CHECK(outcome_json IS NULL OR json_valid(outcome_json)),
- receipt_hash TEXT REFERENCES artifacts(hash), receipt_screenshot_hash BLOB REFERENCES screenshots(hash), created_at TEXT NOT NULL
+ receipt_hash BLOB REFERENCES receipts(hash), receipt_screenshot_hash BLOB REFERENCES screenshots(hash), created_at TEXT NOT NULL
 );
 CREATE TABLE review_decisions (
  id TEXT PRIMARY KEY NOT NULL, subject_type TEXT NOT NULL, subject_id TEXT NOT NULL, subject_version TEXT NOT NULL,
@@ -222,6 +227,6 @@ CREATE TRIGGER attempt_input_immutable BEFORE UPDATE OF id,application_id,idempo
  BEGIN SELECT RAISE(ABORT,'immutable attempt input'); END;
 `;
 /** Append-only tables: no row is ever updated or deleted. */
-export const immutableTables = ["settings_revisions","artifacts","screenshots","events","source_policies","job_snapshots",
+export const immutableTables = ["settings_revisions","artifacts","screenshots","receipts","events","source_policies","job_snapshots",
   "profile_revisions","bullet_revisions","template_revisions","resume_versions","review_decisions","screening_decisions",
   "tool_events","spawner_exchanges"];

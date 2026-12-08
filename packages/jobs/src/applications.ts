@@ -6,7 +6,9 @@ import type { ReviewPolicy, Settings } from "./settings.js";
 import { event } from "./events.js";
 import { AppError } from "./errors.js";
 import { type ArtifactStore } from "./artifacts.js";
-import { artifact, enterStage, finishStage } from "./history.js";
+import { enterStage, finishStage, receiptArtifact } from "./history.js";
+import { Receipts, receiptKey } from "./receipts.js";
+import { hexKeys } from "./screenshots.js";
 import { LAZY_REASON } from "./reviews.js";
 
 /** Stable hash of any JSON value; used to detect a changed manifest or reviewed field. */
@@ -132,7 +134,7 @@ export class Applications {
     const existing = db.prepare("SELECT id FROM application_attempts WHERE idempotency_key=?").get(idempotencyKey) as Record<string, unknown> | undefined;
     if (existing) return { attemptId: String(existing["id"]), created: false };
     assertApplicationEditable(db, applicationId);
-    const receipt = input.receiptText ? this.deps.artifacts.put(Buffer.from(input.receiptText, "utf8"), "text/plain", "application-receipt") : null;
+    const receipt = input.receiptText ? { hash: new Receipts(this.deps.db, this.now).put(input.receiptText) } : null;
     const policyId = this.#manualPolicy();
     const time = new Date(this.now()).toISOString(), attemptId = randomUUID();
     const manifest = { method: "manual", applicationId, detail: input.detail, receiptHash: receipt?.hash ?? null, reportedAt: time, status: "submitted" };
@@ -141,9 +143,9 @@ export class Applications {
       db.prepare("UPDATE application_attempts SET state='cancelled' WHERE application_id=? AND state IN('draft','approved')").run(applicationId);
       db.prepare(`INSERT INTO application_attempts(id,application_id,idempotency_key,adapter_id,state,snapshot_id,resume_id,settings_revision,policy_id,manifest_json,preflight_at,send_started_at,finished_at,outcome_json,receipt_hash,created_at)
         VALUES(?,?,?,'manual','submitted',?,?,?,?,?,?,?,?,?,?,?)`).run(attemptId, applicationId, idempotencyKey, String(snapshot["id"]), resumeId, input.settingsRevision, policyId,
-        JSON.stringify(manifest), time, time, time, JSON.stringify({ outcome: "submitted", method: "manual", detail: input.detail }), receipt?.hash ?? null, time);
+        JSON.stringify(manifest), time, time, time, JSON.stringify({ outcome: "submitted", method: "manual", detail: input.detail }), receipt ? receiptKey(receipt.hash) : null, time);
       db.prepare("UPDATE applications SET state='submitted', block_reason=NULL, updated_at=? WHERE id=?").run(time, applicationId);
-      finishStage(db, { applicationId, producedBy: "you", outcome: "done", result: `Applied by hand: ${input.detail}`, artifacts: receipt ? [artifact("receipt", receipt.hash)] : [], at: this.now() });
+      finishStage(db, { applicationId, producedBy: "you", outcome: "done", result: `Applied by hand: ${input.detail}`, artifacts: receipt ? [receiptArtifact(receipt.hash)] : [], at: this.now() });
       enterStage(db, { applicationId, stage: "submitted", by: "you", detail: input.detail, at: this.now() });
       event(db, "application.manual_completion", "application", applicationId, { attemptId, receiptHash: receipt?.hash ?? null }, this.now());
       return { attemptId, created: true };
@@ -164,7 +166,7 @@ export class Applications {
     const resume = application["selected_resume_id"] === null ? null : db.prepare("SELECT * FROM resume_versions WHERE id=?").get(String(application["selected_resume_id"]));
     const stageRun = resume ? db.prepare("SELECT id,stage,state,harness,model,created_at,finished_at FROM stage_runs WHERE id=?").get(String((resume as Record<string, unknown>)["stage_run_id"] ?? "")) ?? null : null;
     const attemptRow = db.prepare("SELECT * FROM application_attempts WHERE application_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1").get(applicationId) as Record<string, unknown> | undefined;
-    const attempt = attemptRow ? { ...attemptRow, manifest: JSON.parse(String(attemptRow["manifest_json"])) as Record<string, unknown> } : null;
+    const attempt = attemptRow ? { ...hexKeys(attemptRow), manifest: JSON.parse(String(attemptRow["manifest_json"])) as Record<string, unknown> } : null;
     const current = attemptRow?.["manifest_json"] ? JSON.parse(String(attemptRow["manifest_json"])) as Record<string, unknown> : null;
     // The approval record lives in review_decisions, so an invalidated approval is still
     // visible and queryable after its attempt is superseded.

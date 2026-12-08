@@ -46,7 +46,6 @@ export type IngestInput = {
   postedAt?: string | null;
   provenance: "source" | "manual" | "browser";
   /** Digest of the archived raw source response(s); the payload itself lives in artifacts. */
-  rawHash?: string | null;
 };
 export type IngestResult = { jobId: string; applicationId: string; created: boolean; dedupKey: string; canonicalUrl: string };
 
@@ -90,7 +89,7 @@ export class Postings {
           location: input.location ?? null, department: input.department ?? null,
           employmentType: input.employmentType ?? null, postedAt: input.postedAt ?? null,
           provenance: input.provenance, descriptionHtml: input.descriptionHtml ?? null,
-          source: { adapterId: input.adapterId, externalId: input.externalId ?? null, rawHash: input.rawHash ?? null },
+          source: { adapterId: input.adapterId, externalId: input.externalId ?? null },
         };
         this.db.prepare(`INSERT INTO jobs(id,canonical_url,dedup_key,company,title,location,normalized_json,discovered_at,last_seen_at)
           VALUES(?,?,?,?,?,?,?,?,?)`).run(jobId, canonicalUrl, dedupKey, input.company.trim(), input.title.trim(),

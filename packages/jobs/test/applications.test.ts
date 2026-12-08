@@ -101,7 +101,8 @@ test("an operator-reported manual completion stores the receipt it was given", a
   const attempt = store.db.prepare("SELECT * FROM application_attempts WHERE id=?").get(first.attemptId)!;
   assert.equal(attempt.state, "submitted");
   assert.equal(attempt.adapter_id, "manual");
-  assert.equal(String(store.db.prepare("SELECT purpose FROM artifacts WHERE hash=?").get(attempt.receipt_hash)!.purpose), "application-receipt");
+  assert.equal(String(store.db.prepare("SELECT text FROM receipts WHERE hash=?").get(attempt.receipt_hash)!.text), "Reference: ABC-123");
+  assert.equal(store.db.prepare("SELECT count(*) AS n FROM artifacts WHERE purpose='application-receipt'").get()!.n, 0, "receipts are not files");
   const receipt = JSON.parse(JSON.stringify(attempt));
   assert.ok(receipt.receipt_hash, "the receipt is recorded as evidence, not asserted");
   assert.equal(applications.manualCompletion(applicationId, { detail: "Submitted on the employer site", receiptText: "Reference: ABC-123", settingsRevision: 1 }).created, false, "the same report is never recorded twice");

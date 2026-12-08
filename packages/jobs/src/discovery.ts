@@ -3,7 +3,6 @@ import type { DatabaseSync } from "node:sqlite";
 import { transaction } from "./database.js";
 import { event } from "./events.js";
 import { AppError, SourceError } from "./errors.js";
-import type { ArtifactStore } from "./artifacts.js";
 import type { Postings } from "./postings.js";
 import type { Sources } from "./sources.js";
 import { createSourceAdapter } from "./adapters/source.js";
@@ -16,7 +15,7 @@ export const MAX_PAGES_PER_RUN = 100;
 
 export type DiscoveryOutcome = {
   searchRunId: string; adapterId: string; discovered: number; created: number;
-  complete: boolean; responseHashes: string[]; pages: number; checkpoint: unknown | null;
+  complete: boolean; pages: number; checkpoint: unknown | null;
 };
 
 /**
@@ -27,7 +26,7 @@ export type DiscoveryOutcome = {
 export class Discovery {
   readonly screening: Screening;
   constructor(readonly db: DatabaseSync, readonly sources: Sources, readonly postings: Postings,
-    readonly artifacts: ArtifactStore, readonly http: HttpClient, readonly now: () => number = Date.now) {
+    readonly http: HttpClient, readonly now: () => number = Date.now) {
     this.screening = new Screening(db, now);
   }
 
@@ -52,7 +51,6 @@ export class Discovery {
     const searchRunId = randomUUID();
     const startedAt = new Date(this.now()).toISOString();
     let checkpoint: unknown | null = options.resume ? this.resumeCheckpoint(sourceId) : null;
-    const responseHashes: string[] = [];
     let discovered = 0, created = 0, pages = 0;
     transaction(this.db, () => {
       this.db.prepare(`INSERT INTO search_runs(id,source_id,settings_revision,state,checkpoint_json,created_at) VALUES(?,?,?,'running',?,?)`)
@@ -69,9 +67,6 @@ export class Discovery {
         const result = await withRetries(maxRetries, attempt =>
           adapter.discover(source.config, { http: this.http, cap: remaining, checkpoint, attempt }));
         pages++;
-        for (const response of result.responses) {
-          responseHashes.push(this.artifacts.put(Buffer.from(response.body, "utf8"), response.contentType || "application/octet-stream", "source-response").hash);
-        }
         for (const posting of result.postings) {
           if (discovered >= cap) { stopReason = "cap_reached"; break; }
           const ingested = this.postings.ingest({
@@ -80,7 +75,7 @@ export class Discovery {
             company: posting.company, title: posting.title, location: posting.location ?? null,
             descriptionText: posting.descriptionText, descriptionHtml: posting.descriptionHtml ?? null,
             department: posting.department ?? null, employmentType: posting.employmentType ?? null,
-            postedAt: posting.postedAt ?? null, provenance: "source", rawHash: responseHashes[responseHashes.length - 1] ?? null,
+            postedAt: posting.postedAt ?? null, provenance: "source",
           });
           discovered++;
           if (ingested.created) {
@@ -109,7 +104,7 @@ export class Discovery {
           complete ? null : JSON.stringify({ code: stopReason ?? "partial_scan", message: "Scan stopped before exhaustion; missing postings were not closed" }), searchRunId);
         event(this.db, "discovery.finished", "source", source.id, { searchRunId, complete, discovered, created, pages, stopReason }, this.now());
       });
-      return { searchRunId, adapterId: adapter.id, discovered, created, complete, responseHashes, pages, checkpoint };
+      return { searchRunId, adapterId: adapter.id, discovered, created, complete, pages, checkpoint };
     } catch (error) {
       const translated = error instanceof AppError || error instanceof SourceError ? error : new Error(String(error));
       transaction(this.db, () => {

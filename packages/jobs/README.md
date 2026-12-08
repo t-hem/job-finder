@@ -134,8 +134,8 @@ capabilities), configured sources and capture availability. `PUT /api/sources/:i
 validates and stores a source (`adapterId`, `sourceKey`, `config`, `enabled`); an
 unknown adapter is rejected before any work exists, and `enabled` is operator intent —
 saving config never silently enables a source. `POST /api/sources/:id/discover` runs one
-discovery pass for an enabled source, archives each raw response as a
-`source-response` artifact, and records the run. A partial/failed scan is stored as
+discovery pass for an enabled source and records the run. Raw responses are
+not kept: each posting's parsed fields (including its description HTML) are. A partial/failed scan is stored as
 `blocked`/`failed` and closes nothing.
 
 Imports never create an application attempt and never submit anything:

@@ -58,7 +58,7 @@ async function act(label, fn) {
   catch (error) { if (error.message !== 'Not connected') toast(error.message, true); }
 }
 /** Screenshots come from the database; every other stored file from the artifact store. */
-const fileRoute = (hash, kind) => kind === 'screenshot' ? `/api/screenshots/${hash}` : `/api/artifacts/${hash}`;
+const fileRoute = (hash, kind) => kind === 'screenshot' ? `/api/screenshots/${hash}` : kind === 'receipt' ? `/api/receipts/${hash}` : `/api/artifacts/${hash}`;
 async function download(hash, name = hash, kind = 'artifact') {
   const response = await fetch(fileRoute(hash, kind), { headers: { Authorization: `Bearer ${token()}` } });
   if (!response.ok) return toast('Artifact unavailable.', true);
@@ -215,7 +215,7 @@ async function applicationPage(id) {
     h('td', {}, row.outcome ? pill(row.outcome, outcomeKind(row.outcome)) : pill('in progress', 'warn')),
     h('td', {}, row.producedBy === 'lazy pass' ? pill('lazy pass', 'lazy') : row.producedBy ?? '—'),
     h('td', {}, row.result ?? '', row.resultData ? h('details', {}, h('summary', {}, 'data'), json(row.resultData)) : null),
-    h('td', {}, row.artifacts.map(a => h('div', {}, h('a', { href: '#', onclick: e => { e.preventDefault(); void download(a.hash, `${a.kind}-${short(a.hash)}${a.kind === 'screenshot' ? '.webp' : ''}`, a.kind); } }, a.kind), ' ', h('code', { class: 'muted' }, a.path)))))));
+    h('td', {}, row.artifacts.map(a => h('div', {}, h('a', { href: '#', onclick: e => { e.preventDefault(); void download(a.hash, `${a.kind}-${short(a.hash)}${a.kind === 'screenshot' ? '.webp' : a.kind === 'receipt' ? '.txt' : ''}`, a.kind); } }, a.kind), ' ', h('code', { class: 'muted' }, a.path)))))));
 
   const agent = item.agent;
   const resumes = record.resumes.slice().reverse().map(resume => h('details', { class: 'card', open: resume.id === item.selectedResumeId || undefined },

@@ -30,9 +30,6 @@ export type SourceConfig = {
   };
 };
 
-/** Provider-shaped data is preserved verbatim but never typed into workflow state. */
-export type RawResponse = { url: string; status: number; contentType: string; fetchedAt: string; body: string };
-
 export type PostingInput = {
   externalId: string;
   originalUrl: string;
@@ -49,7 +46,6 @@ export type PostingInput = {
 
 export type DiscoverResult = {
   postings: PostingInput[];
-  responses: RawResponse[];
   /**
    * Opaque, adapter-defined resume point. Persisted in `search_runs.checkpoint_json`, so
    * a partial scan resumes where it stopped. `null`/absent means the source is exhausted.

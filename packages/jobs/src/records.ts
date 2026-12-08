@@ -4,13 +4,10 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { digest, flushDirectory, type ArtifactStore } from "./artifacts.js";
 import { AppError } from "./errors.js";
-import { Screenshots, screenshotHex } from "./screenshots.js";
+import { Receipts } from "./receipts.js";
+import { hexKeys, Screenshots } from "./screenshots.js";
 
 /** A row with its screenshot keys (raw 32-byte blobs) as hex, so it reads and exports as text. */
-function withHexScreenshots(row: Record<string, unknown>): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(row).map(([key, value]) => [key, value instanceof Uint8Array ? screenshotHex(value) : value]));
-}
-
 export type ExportManifest = { formatVersion: 2; createdAt: string; applicationId: string; recordHash: string;
   artifacts: { hash: string; sizeBytes: number; purpose: string }[];
   /** Screenshots from the database, written as screenshots/<hash>.webp. */
@@ -44,10 +41,10 @@ export class Records {
     const application = db.prepare("SELECT * FROM applications WHERE id=?").get(applicationId) as Record<string, unknown> | undefined;
     if (!application) throw new AppError("application_missing", "Application not found", 404);
     const jobId = String(application["job_id"]);
-    const snapshots = (db.prepare("SELECT * FROM job_snapshots WHERE job_id=? ORDER BY captured_at, rowid").all(jobId) as Record<string, unknown>[]).map(withHexScreenshots);
+    const snapshots = (db.prepare("SELECT * FROM job_snapshots WHERE job_id=? ORDER BY captured_at, rowid").all(jobId) as Record<string, unknown>[]).map(hexKeys);
     const tryRows = (sql: string, ...params: unknown[]): Record<string, unknown>[] => db.prepare(sql).all(...params as never[]) as Record<string, unknown>[];
     const resumes = tryRows(`SELECT r.* FROM resume_versions r JOIN job_snapshots s ON s.id=r.job_snapshot_id WHERE s.job_id=? ORDER BY r.created_at, r.rowid`, jobId);
-    const attemptRows = tryRows("SELECT * FROM application_attempts WHERE application_id=? ORDER BY created_at, rowid", applicationId).map(withHexScreenshots);
+    const attemptRows = tryRows("SELECT * FROM application_attempts WHERE application_id=? ORDER BY created_at, rowid", applicationId).map(hexKeys);
     const attemptIds = attemptRows.map(row => String(row["id"]));
     const stageRuns = tryRows("SELECT * FROM stage_runs WHERE application_id=? ORDER BY created_at,rowid", applicationId);
     const runIds = stageRuns.map(run => String(run["id"]));
@@ -85,7 +82,7 @@ export class Records {
       spawnerExchanges: tryRows(`SELECT * FROM spawner_exchanges WHERE stage_run_id IN (${inRuns}) ORDER BY id`, ...runIds),
       attempts: attemptRows.map(attempt => ({ ...attempt, manifest: JSON.parse(String(attempt["manifest_json"])) as unknown,
         outcome: attempt["outcome_json"] === null ? null : JSON.parse(String(attempt["outcome_json"])),
-        receiptText: attempt["receipt_hash"] === null ? null : this.#text(String(attempt["receipt_hash"])) })),
+        receiptText: typeof attempt["receipt_hash"] === "string" ? new Receipts(db).get(attempt["receipt_hash"]) : null })),
       decisions,
       attention: tryRows(`SELECT * FROM attention_items WHERE application_id=? OR subject_id IN (${subjects.map(() => "?").join(",")}) ORDER BY created_at, rowid`, applicationId, ...subjects),
       events: [...tryRows("SELECT * FROM events WHERE subject_type='application' AND subject_id=? ORDER BY id, rowid", applicationId),

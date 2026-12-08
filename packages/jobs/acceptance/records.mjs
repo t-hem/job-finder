@@ -63,7 +63,8 @@ try{
   VALUES(?,?,'edit',?,'pending','{}','resume-editor','p','[]','i','claude','m','[]','{}','{}',?,?,?,?)`).run(pendingId,applicationId,runId,store.current().revision,Date.now()+3600000,new Date().toISOString(),new Date().toISOString());
  const buildHash=artifacts.put(Buffer.from('BUILD RESUME','utf8'),'text/plain','resume-text').hash;
  const editHash=artifacts.put(Buffer.from('EDITED RESUME','utf8'),'text/plain','resume-text').hash;
- const receiptHash=artifacts.put(Buffer.from('Confirmation REF-9','utf8'),'text/plain','application-receipt').hash;
+ const {Receipts,receiptKey}=await import('../dist/receipts.js');
+ const receiptHash=new Receipts(store.db).put('Confirmation REF-9');
  const addResume=(id,phase,parent,hash)=>store.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,stage_run_id,phase,source_json,selected_bullets_json,edits_json,text_artifact_hash,pdf_artifact_hash,created_at)
   VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL,?)`).run(id,snapshotId,profile.id,template.id,parent,runId,phase,'{"source":"profile"}','["b1"]',phase==='edit'?'{"tightened":true}':'{}',hash,new Date().toISOString());
  addResume('resume-build','build',null,buildHash);addResume('resume-edit','edit','resume-build',editHash);
@@ -74,7 +75,7 @@ try{
  store.db.prepare(`INSERT INTO application_attempts(id,application_id,idempotency_key,adapter_id,state,snapshot_id,resume_id,settings_revision,policy_id,manifest_json,preflight_at,send_started_at,finished_at,outcome_json,receipt_hash,created_at)
   VALUES(?,?,?,'fixture-form','submitted',?,?,?,?,?,?,?,?,?,?,?)`).run(attemptId,applicationId,randomUUID(),snapshotId,'resume-edit',store.current().revision,policyId,
   JSON.stringify({manifestHash:'a'.repeat(64),formUrl:'https://forms.example/apply',snapshotId,resumeTextHash:editHash,answers:{name:'Ada'}}),
-  new Date().toISOString(),new Date().toISOString(),new Date().toISOString(),JSON.stringify({outcome:'submitted',observedBy:'service',externalId:'REF-9'}),receiptHash,new Date().toISOString());
+  new Date().toISOString(),new Date().toISOString(),new Date().toISOString(),JSON.stringify({outcome:'submitted',observedBy:'service',externalId:'REF-9'}),receiptKey(receiptHash),new Date().toISOString());
  store.db.prepare(`INSERT INTO review_decisions(id,subject_type,subject_id,subject_version,decision,reason,before_json,after_json,settings_revision,created_at)
   VALUES(?,?,?,?,?,?,?,?,?,?)`).run(randomUUID(),'application-attempt',attemptId,'a'.repeat(64),'approve','reviewed','{}','{}',store.current().revision,new Date().toISOString());
  event(store.db,'archive.backup','database','main',{destination:'fixture'});
@@ -105,7 +106,7 @@ try{
  const exportDir=path.join(root,'export-1');
  const exported=await api(base,`/api/applications/${applicationId}/export`,{directory:exportDir});
  assert.equal(exported.status,200,JSON.stringify(exported.body));
- assert.ok(exported.body.artifacts>=3,'both resume passes and the receipt are included');
+ assert.ok(exported.body.artifacts>=2,'both resume passes are included (the receipt is in record.json)');
  assert.equal(exported.body.screenshots,1,'the posting screenshot comes out of the database');
  const reconstructed=spawnSync(process.execPath,[path.join(here,'../dist/data-cli.js'),'reconstruct',exportDir],{encoding:'utf8'});
  assert.equal(reconstructed.status,0,reconstructed.stderr);
@@ -135,12 +136,12 @@ try{
  assert.equal(health.retention.pruned,0);
  assert.equal(health.backup.lastBackupAt!==null,true,'the recorded backup is surfaced');
  assert.deepEqual(health.problems.filter(p=>p.severity==='error'),[]);
- fs.rmSync(path.join(dir,'artifacts',receiptHash));
+ fs.rmSync(path.join(dir,'artifacts',editHash));
  health=(await api(base,'/api/health')).body;
  assert.equal(health.status,'failed');
  assert.ok(health.problems.some(p=>p.code==='artifact_missing'),'a missing artifact is surfaced, not hidden');
  // Restoring the exact bytes clears the error; a backup refuses to run while it is missing.
- fs.writeFileSync(path.join(dir,'artifacts',receiptHash),'Confirmation REF-9');
+ fs.writeFileSync(path.join(dir,'artifacts',editHash),'EDITED RESUME');
  health=(await api(base,'/api/health')).body;
  assert.deepEqual(health.problems.filter(p=>p.severity==='error'),[],'the store is healthy again once the artifact is restored');
 

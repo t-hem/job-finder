@@ -21,7 +21,7 @@ export function submissionRoutes(app: FastifyInstance, { store, db, now, submiss
   }, async req => new Policies(db, now).put({ ...req.body, reviewedBy: "operator" }));
 
   app.get("/api/submissions", async () => ({
-    submissions: db.prepare(`SELECT a.id,a.application_id,a.adapter_id,a.state,a.send_started_at,a.finished_at,a.outcome_json,a.receipt_hash,
+    submissions: db.prepare(`SELECT a.id,a.application_id,a.adapter_id,a.state,a.send_started_at,a.finished_at,a.outcome_json,lower(hex(a.receipt_hash)) AS receipt_hash,
       j.company,j.title FROM application_attempts a JOIN applications ap ON ap.id=a.application_id JOIN jobs j ON j.id=ap.job_id
       WHERE a.send_started_at IS NOT NULL ORDER BY a.send_started_at DESC LIMIT 100`).all(),
     awaitingReconciliation: db.prepare(`SELECT a.id,a.application_id,a.send_started_at,a.outcome_json,j.company,j.title FROM application_attempts a

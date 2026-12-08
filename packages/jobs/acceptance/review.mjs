@@ -102,7 +102,9 @@ try{
  const manualAttempt=(await api(base,`/api/applications/${applicationId}/package`)).body.attempt;
  assert.equal(manualAttempt.adapter_id,'manual');
  assert.equal(manualAttempt.state,'submitted');
- assert.ok(manualAttempt.receipt_hash,'the receipt is stored as evidence');
+ assert.match(manualAttempt.receipt_hash,/^[0-9a-f]{64}$/,'the receipt is stored as evidence');
+ const receiptFile=await fetch(`${base}/api/receipts/${manualAttempt.receipt_hash}`,{headers:{Authorization:`Bearer ${token}`}});
+ assert.equal(await receiptFile.text(),'Reference ABC-123','the receipt downloads from the database');
  assert.equal((await api(base,`/api/applications/${applicationId}/manual-completion`,{detail:'Submitted on the employer site',receiptText:'Reference ABC-123'})).body.created,false);
 
  // Sending is a separate, gated route on a specific attempt, not an application action.

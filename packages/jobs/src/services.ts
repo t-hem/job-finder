@@ -44,7 +44,7 @@ export function createServices(config: ServiceConfig, store: SettingsStore, dir:
     : config.browserExecutablePath ? new CaptureService(new BrowserPageCapture(config.browserExecutablePath, browser)) : null;
   const postings = new Postings(db, artifacts, now);
   const sources = new Sources(db, now);
-  const discovery = new Discovery(db, sources, postings, artifacts, http, now);
+  const discovery = new Discovery(db, sources, postings, http, now);
   const lock = new SchedulerLock(db);
   const library = new Library(db, now);
   const reviews = new Reviews(db, now);

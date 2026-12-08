@@ -1,5 +1,5 @@
 import { SourceError } from "../errors.js";
-import type { DiscoverResult, PostingInput, RawResponse, SourceAdapter, SourceCapabilities, SourceConfig, SourceContext } from "./source.js";
+import type { DiscoverResult, PostingInput, SourceAdapter, SourceCapabilities, SourceConfig, SourceContext } from "./source.js";
 import { registerSourceAdapter } from "./source.js";
 
 /**
@@ -40,7 +40,6 @@ export class FixtureAdapter implements SourceAdapter {
     }
     const entries = config.fixture?.postings ?? [];
     if (!Array.isArray(entries)) throw new SourceError("invalid_source", "Fixture postings must be an array", false);
-    const raw: RawResponse = { url: `fixture://${config.boardId}`, status: 200, contentType: "application/json", fetchedAt: new Date().toISOString(), body: JSON.stringify({ jobs: entries }) };
     const all = entries.map(entry => normalizeFixture(entry, config));
     const checkpoint = record(context.checkpoint);
     const offset = typeof checkpoint["offset"] === "number" && checkpoint["offset"] >= 0 ? Math.floor(checkpoint["offset"]) : 0;
@@ -50,7 +49,7 @@ export class FixtureAdapter implements SourceAdapter {
     const postings = all.slice(offset, offset + limit);
     const next = offset + postings.length;
     const exhausted = next >= all.length;
-    return { postings, responses: [raw], checkpoint: exhausted ? null : { offset: next }, complete: exhausted && !(config.fixture?.partial ?? false) };
+    return { postings, checkpoint: exhausted ? null : { offset: next }, complete: exhausted && !(config.fixture?.partial ?? false) };
   }
 }
 

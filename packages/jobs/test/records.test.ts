@@ -8,6 +8,7 @@ import { SettingsStore } from "../src/store.js";
 import { ArtifactStore } from "../src/artifacts.js";
 import { Library } from "../src/library.js";
 import { Postings } from "../src/postings.js";
+import { Receipts, receiptKey } from "../src/receipts.js";
 import { Records } from "../src/records.js";
 import { healthOf, isReadOnly, readOnlyMarker } from "../src/health.js";
 
@@ -48,18 +49,18 @@ function fixture(t: TestContext) {
   db.prepare("UPDATE applications SET selected_resume_id='resume-edit' WHERE id=?").run(applicationId);
 
   // An approved attempt with an observed receipt.
-  const receipt = artifacts.put(Buffer.from("Confirmation REF-9", "utf8"), "text/plain", "application-receipt");
+  const receipt = { hash: new Receipts(db).put("Confirmation REF-9") };
   const policyId = String(db.prepare("INSERT INTO source_policies(id,scope_key,revision,adapter_id,site_url,terms_url,reviewed_at,capabilities_json,restrictions_json,created_at) VALUES(?,?,1,'fixture-form','https://forms.example',NULL,NULL,'{\"prepare\":true,\"fill\":true,\"upload\":true,\"submit\":true}','{}',?) RETURNING id").get(randomUUID(), "fixture-form:forms.example", new Date(NOW).toISOString())!.id);
   const attemptId = randomUUID();
   const manifest = { manifestHash: "a".repeat(64), formUrl: "https://forms.example/apply", snapshotId, resumeTextHash: editText.hash, answers: { name: "Ada" } };
   db.prepare(`INSERT INTO application_attempts(id,application_id,idempotency_key,adapter_id,state,snapshot_id,resume_id,settings_revision,policy_id,manifest_json,preflight_at,send_started_at,finished_at,outcome_json,receipt_hash,created_at)
     VALUES(?,?,?,?, 'submitted',?,?,?,?,?,?,?,?,?,?,?)`).run(attemptId, applicationId, randomUUID(), "fixture-form", snapshotId, "resume-edit",
     store.current().revision, policyId, JSON.stringify(manifest), new Date(NOW).toISOString(), new Date(NOW).toISOString(), new Date(NOW + 5000).toISOString(),
-    JSON.stringify({ outcome: "submitted", observedBy: "service", externalId: "REF-9" }), receipt.hash, new Date(NOW).toISOString());
+    JSON.stringify({ outcome: "submitted", observedBy: "service", externalId: "REF-9" }), receiptKey(receipt.hash), new Date(NOW).toISOString());
   db.prepare(`INSERT INTO review_decisions(id,subject_type,subject_id,subject_version,decision,reason,before_json,after_json,settings_revision,created_at)
     VALUES(?,?,?,?,?,?,?,?,?,?)`).run(randomUUID(), "application-attempt", attemptId, "a".repeat(64), "approve", "reviewed", "{}", "{}", store.current().revision, new Date(NOW).toISOString());
   const records = new Records({ db, artifacts, now: () => NOW });
-  return { dir, store, db, artifacts, library, records, applicationId, snapshotId, runId, attemptId, receipt, profile };
+  return { dir, store, db, artifacts, library, records, applicationId, snapshotId, runId, attemptId, receipt, resumeText: editText, profile };
 }
 
 test("a record carries both resume passes, the persona, tool results, decisions and the receipt", (t) => {
@@ -89,7 +90,7 @@ test("a record carries both resume passes, the persona, tool results, decisions 
 test("an export reconstructs offline, and later profile changes cannot rewrite it", (t) => {
   const f = fixture(t);
   const first = f.records.exportApplication(f.applicationId, path.join(f.dir, "exports", "first"));
-  assert.ok(first.manifest.artifacts.length >= 3, "the export includes the resume, evidence and receipt artifacts");
+  assert.ok(first.manifest.artifacts.length >= 2, "the export includes both resume passes");
   const reconstructed = Records.reconstruct(first.directory);
   assert.equal(reconstructed.verifiedArtifacts, first.manifest.artifacts.length);
   // The posting screenshot comes out of the database as a verified .webp file, and the record
@@ -121,7 +122,7 @@ test("an export reconstructs offline, and later profile changes cannot rewrite i
 
 test("an export refuses to produce an incomplete bundle", (t) => {
   const f = fixture(t);
-  fs.rmSync(path.join(f.artifacts.directory, f.receipt.hash));
+  fs.rmSync(path.join(f.artifacts.directory, f.resumeText.hash));
   assert.throws(() => f.records.exportApplication(f.applicationId, path.join(f.dir, "exports", "broken")), /Export incomplete/);
   assert.equal(fs.existsSync(path.join(f.dir, "exports", "broken")), false, "no partial directory is left at the destination");
 });
@@ -154,7 +155,7 @@ test("health names missing artifacts, low disk, leftovers and a missing backup",
   assert.equal(clean.retention.policy, "retain-all");
   assert.equal(clean.retention.pruned, 0);
 
-  fs.rmSync(path.join(f.artifacts.directory, f.receipt.hash));
+  fs.rmSync(path.join(f.artifacts.directory, f.resumeText.hash));
   const broken = healthOf(f.db, f.dir, { artifacts: f.artifacts, now: () => NOW, minimumFreeBytes: Number.MAX_SAFE_INTEGER });
   assert.equal(broken.status, "failed");
   assert.ok(broken.problems.some(problem => problem.code === "artifact_missing"));

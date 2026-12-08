@@ -1,7 +1,7 @@
 import { htmlToText } from "../html.js";
 import { SourceError } from "../errors.js";
 import { retryAfterMs } from "../net.js";
-import type { DiscoverResult, PostingInput, RawResponse, SourceAdapter, SourceCapabilities, SourceConfig, SourceContext } from "./source.js";
+import type { DiscoverResult, PostingInput, SourceAdapter, SourceCapabilities, SourceConfig, SourceContext } from "./source.js";
 import { registerSourceAdapter } from "./source.js";
 
 const BOARD_URL = "https://boards-api.greenhouse.io/v1/boards";
@@ -49,7 +49,6 @@ export class GreenhouseAdapter implements SourceAdapter {
     if (!config.boardId) throw new SourceError("invalid_source", "A Greenhouse board token is required", false);
     const url = `${BOARD_URL}/${encodeURIComponent(config.boardId)}/jobs?content=true`;
     const response = await context.http.get(url, { accept: "application/json" });
-    const raw: RawResponse = { url: response.url, status: response.status, contentType: response.contentType, fetchedAt: response.fetchedAt, body: response.body };
     if (response.status === 429) {
       // Honour the server's own backoff instead of guessing one.
       throw new SourceError("rate_limited", "Greenhouse rate limited the request", true, retryAfterMs(response.headers));
@@ -69,7 +68,7 @@ export class GreenhouseAdapter implements SourceAdapter {
     const limit = context.cap && context.cap > 0 ? context.cap : all.length;
     const postings = all.slice(offset, offset + limit);
     const next = offset + postings.length;
-    return { postings, responses: [raw], checkpoint: next < all.length ? { offset: next } : null, complete: next >= all.length };
+    return { postings, checkpoint: next < all.length ? { offset: next } : null, complete: next >= all.length };
   }
 }
 

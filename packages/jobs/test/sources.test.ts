@@ -59,13 +59,11 @@ async function assertAdapterContract(adapter: SourceAdapter, context: SourceCont
   }
   const result = await adapter.discover(config, context);
   assert.ok(result.postings.length >= 1);
-  assert.ok(result.responses.length >= 1);
   assert.equal(result.complete, true);
   const first = result.postings[0]!;
   assert.equal(first.title, expected.firstTitle);
   assert.equal(first.location, expected.firstLocation);
   assert.ok(first.externalId && first.originalUrl && first.company && first.descriptionText.length > 0);
-  assert.equal(typeof result.responses[0]!.body, "string");
 }
 
 test("Greenhouse adapter satisfies the contract from a recorded fixture", async () => {

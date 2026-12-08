@@ -11,8 +11,9 @@ import type { HttpClient } from "./net.js";
 import { Policies, type Policy } from "./policies.js";
 import { createApplicationAdapter, type ApplicationAdapter, type FormSession, type SubmitOutcome } from "./adapters/application.js";
 import { MAX_CAPTURE_AGE_MS, resumeUpload } from "./evidence.js";
-import { isWebp, Screenshots, screenshotKey } from "./screenshots.js";
-import { artifact, enterStage, finishStage } from "./history.js";
+import { isWebp, Screenshots, screenshotHex, screenshotKey } from "./screenshots.js";
+import { enterStage, finishStage, receiptArtifact } from "./history.js";
+import { Receipts, receiptKey } from "./receipts.js";
 
 /** How long a `submitting` attempt may stay unresolved before it is honestly called unknown. */
 export const SUBMISSION_GRACE_MS = 10 * 60 * 1000;
@@ -132,7 +133,7 @@ export class SubmissionService {
   #recordOutcome(attemptId: string, applicationId: string, result: SubmitOutcome): SubmitResult {
     const db = this.deps.db;
     const state = result.outcome === "submitted" ? "submitted" : result.outcome === "rejected" ? "rejected" : "unknown";
-    const textHash = result.confirmationText ? this.deps.artifacts.put(Buffer.from(result.confirmationText, "utf8"), "text/plain", "application-receipt").hash : null;
+    const textHash = result.confirmationText ? new Receipts(db, this.now).put(result.confirmationText) : null;
     // A confirmation screenshot goes in the screenshots table; one that is not a usable WebP
     // image is dropped rather than failing the record of a send that already happened.
     let imageHash: string | null = null;
@@ -142,12 +143,12 @@ export class SubmissionService {
     transaction(db, () => {
       db.prepare("UPDATE application_attempts SET state=?, finished_at=?, outcome_json=?, receipt_hash=?, receipt_screenshot_hash=? WHERE id=?").run(state, finishedAt,
         JSON.stringify({ outcome: result.outcome, externalId: result.externalId ?? null, detail: result.detail ?? null,
-          receiptTextHash: textHash, receiptImageHash: imageHash, observedAt: finishedAt, observedBy: "service" }), receiptHash, imageHash === null ? null : screenshotKey(imageHash), attemptId);
+          receiptTextHash: textHash, receiptImageHash: imageHash, observedAt: finishedAt, observedBy: "service" }), receiptHash === null ? null : receiptKey(receiptHash), imageHash === null ? null : screenshotKey(imageHash), attemptId);
       db.prepare("UPDATE applications SET state=?, block_reason=NULL, updated_at=? WHERE id=?")
         .run(state === "submitted" ? "submitted" : state === "rejected" ? "rejected" : "submission_unknown", finishedAt, applicationId);
       const stage = state === "submitted" ? "submitted" : state === "rejected" ? "rejected" : "outcome_unknown";
       finishStage(db, { applicationId, producedBy: "browser send", outcome: state === "unknown" ? "failed" : "done", result: `Send ${stage.replace("_", " ")}`,
-        resultData: { attemptId, externalId: result.externalId ?? null }, artifacts: receiptHash ? [artifact("receipt", receiptHash)] : [], at: this.now() });
+        resultData: { attemptId, externalId: result.externalId ?? null }, artifacts: receiptHash ? [receiptArtifact(receiptHash)] : [], at: this.now() });
       enterStage(db, { applicationId, stage, by: "browser send", detail: result.detail ?? undefined, at: this.now() });
     });
     event(db, state === "submitted" ? "application.submitted" : state === "rejected" ? "application.rejected" : "application.submission_unknown",
@@ -167,16 +168,16 @@ export class SubmissionService {
     if (attempt["state"] !== "unknown") throw new AppError("not_unknown", `Only an unknown outcome can be reconciled; this attempt is ${String(attempt["state"])}`, 409);
     const applicationId = String(attempt["application_id"]);
     const previous = attempt["outcome_json"] === null ? {} : JSON.parse(String(attempt["outcome_json"])) as Record<string, unknown>;
-    const textHash = input.receiptText ? this.deps.artifacts.put(Buffer.from(input.receiptText, "utf8"), "text/plain", "application-receipt").hash : null;
-    const receiptHash = textHash ?? (attempt["receipt_hash"] === null ? null : String(attempt["receipt_hash"]));
+    const textHash = input.receiptText ? new Receipts(db, this.now).put(input.receiptText) : null;
+    const receiptHash = textHash ?? screenshotHex(attempt["receipt_hash"]);
     const time = new Date(this.now()).toISOString();
     transaction(db, () => {
       db.prepare("UPDATE application_attempts SET state=?, finished_at=?, outcome_json=?, receipt_hash=? WHERE id=? AND state='unknown'").run(input.outcome, time,
         JSON.stringify({ ...previous, outcome: input.outcome, reconciledBy: input.actor, reconciledAt: time, detail: input.detail,
-          externalId: input.externalId ?? previous["externalId"] ?? null, receiptTextHash: textHash, observedBy: "operator" }), receiptHash, attemptId);
+          externalId: input.externalId ?? previous["externalId"] ?? null, receiptTextHash: textHash, observedBy: "operator" }), receiptHash === null ? null : receiptKey(receiptHash), attemptId);
       db.prepare("UPDATE applications SET state=?, updated_at=? WHERE id=?").run(input.outcome, time, applicationId);
       finishStage(db, { applicationId, producedBy: input.actor === "operator" ? "you" : input.actor, outcome: "done", result: `Outcome recorded: ${input.outcome}`,
-        resultData: { attemptId, detail: input.detail }, artifacts: receiptHash ? [artifact("receipt", receiptHash)] : [], at: this.now() });
+        resultData: { attemptId, detail: input.detail }, artifacts: receiptHash ? [receiptArtifact(receiptHash)] : [], at: this.now() });
       enterStage(db, { applicationId, stage: input.outcome, by: "you", detail: input.detail, at: this.now() });
       // The reconciliation item is closed by this decision, not by the passage of time.
       db.prepare("UPDATE attention_items SET state='resolved', version=version+1, updated_at=? WHERE subject_type='submission-reconcile' AND subject_id=? AND state='open'").run(time, applicationId);
