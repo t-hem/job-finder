@@ -23,7 +23,7 @@ npm run jobs:start
 
 Open `http://127.0.0.1:7780`. Copy the jobs token from the private
 `data/service.json` (at the repository root) into the client connection field. It is
-separate from the host token. Logs never print it. `JOBS_DIR` overrides the jobs data
+separate from the Switchboard application token. Logs never print it. `JOBS_DIR` overrides the jobs data
 location at startup; moving a live database through settings is not supported.
 Service bootstrap (`port`, token, exact `allowedOrigins`, plus the optional
 `browserExecutablePath` and `allowPrivateImport`) is machine-local and takes effect on
@@ -38,16 +38,13 @@ downloaded or started at install time. `allowPrivateImport` defaults to **false*
 refuses loopback/private/link-local targets for both fetching and browser navigation;
 only an isolated local fixture should set it true.
 
-`spawnerToken` is the **host** bearer token, kept only in this private file. It is
+`spawnerToken` is the **application** bearer token from the intake daemon’s `taskApplications` configuration, kept only in this private file. It is
 needed for the worker to start agent sessions through the host. `POST /api/work/:id/tailor`
 creates the first stage, and `GET /api/stages/:id` reads a stage. Without the token, stages wait
 until you hand them off. The token is never returned to a client and never enters
 settings or exports.
 
-The jobs service works with Switchboard stopped. Its scheduler shell performs no
-network calls and starts no processes. Spawner observation is an injected interface;
-creation, durable attempt fencing and model invocation land with step 7's worker.
-No provider/model fallback is implicit.
+Set the spawner base URL to the Switchboard intake host. Allow the job-finder MCP URL in that application's launch route and configure its resultTools for finalize_resume and submit_edits. The worker stores a task ID with each acknowledged stage session. See [Switchboard intake and recovery](../../SWITCHBOARD-INTAKE.md) for the retry contract and draft rehearsal.
 
 ## Package boundary
 
