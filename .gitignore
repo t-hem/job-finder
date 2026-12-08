@@ -28,3 +28,5 @@ build/
 *.tsbuildinfo
 *.sqlite*
 /jobs-data/
+# Service data: database, service.json, artifacts (default JOBS_DIR)
+/data/

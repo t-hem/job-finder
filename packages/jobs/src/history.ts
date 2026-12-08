@@ -19,7 +19,10 @@ export type StageFinish = { applicationId: string;
   producedBy: string; outcome: "done" | "approved" | "denied" | "cancelled" | "failed" | "left";
   result: string; resultData?: unknown; artifacts?: Artifact[]; at: number };
 
+/** A file in the artifact store (data/artifacts/<hash>). */
 export const artifact = (kind: string, hash: string): Artifact => ({ kind, hash, path: `artifacts/${hash}` });
+/** A screenshot, which lives in the database's screenshots table rather than on disk. */
+export const screenshotArtifact = (hash: string): Artifact => ({ kind: "screenshot", hash, path: `screenshots/${hash}` });
 
 /** The stage an application is in now, if any. */
 export function currentStage(db: DatabaseSync, applicationId: string): Record<string, unknown> | null {

@@ -45,7 +45,7 @@ function fixture(t: TestContext) {
   const { jobId } = postings.ingest({ adapterId: "fixture", company: "Acme", title: "Platform Engineer",
     originalUrl: "https://acme.example/1", descriptionText: "We need Go, Kubernetes and PostgreSQL experience. Kafka is a plus.", provenance: "browser" });
   const snapshot = postings.recordSnapshot({ jobId, purpose: "discovery", fetchedUrl: "u", finalUrl: "u",
-    descriptionText: "We need Go, Kubernetes and PostgreSQL experience. Kafka is a plus.", screenshot: Buffer.from("png"),
+    descriptionText: "We need Go, Kubernetes and PostgreSQL experience. Kafka is a plus.", screenshot: Buffer.from("RIFF\u0000\u0000\u0000\u0000WEBPfixture"),
     captureVersion: "browser:1", capture: { method: "browser" }, completeness: "complete" });
   return { dir, store, artifacts, library, renderer, jobId, snapshotId: snapshot.snapshotId };
 }

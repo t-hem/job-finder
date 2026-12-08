@@ -62,7 +62,7 @@ export function postingsRoutes(app: FastifyInstance, { store, config, postings, 
     });
     const snapshot = postings.recordSnapshot({
       jobId: ingested.jobId, purpose, fetchedUrl: outcome.fetchedUrl, finalUrl: outcome.finalUrl,
-      descriptionText: outcome.descriptionText, screenshot: outcome.screenshot, imageMimeType: "image/png",
+      descriptionText: outcome.descriptionText, screenshot: outcome.screenshot,
       captureVersion: `browser:${outcome.captureJson.captureVersion}`, capture: outcome.captureJson,
       completeness: outcome.completeness, failureDetail: outcome.warning,
     });

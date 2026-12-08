@@ -43,7 +43,7 @@ try{
  const postings=new Postings(store.db,artifacts);
  const library=new Library(store.db);
  const {jobId}=postings.ingest({adapterId:'fixture',company:'Acme',title:'Engineer',originalUrl:'https://acme.example/1',descriptionText:'Posting body text',provenance:'browser'});
- const snapshotId=postings.recordSnapshot({jobId,purpose:'discovery',fetchedUrl:'u',finalUrl:'u',descriptionText:'Posting body text',screenshot:Buffer.from('png'),captureVersion:'browser:1',capture:{},completeness:'complete'}).snapshotId;
+ const snapshotId=postings.recordSnapshot({jobId,purpose:'discovery',fetchedUrl:'u',finalUrl:'u',descriptionText:'Posting body text',screenshot:Buffer.from('RIFF\u0000\u0000\u0000\u0000WEBPfixture'),captureVersion:'browser:1',capture:{},completeness:'complete'}).snapshotId;
  const profile=library.addProfile({profileId:'primary',data:{contact:{name:'Ada'},facts:[],suggestions:[]}});
  const template=library.addTemplate({templateId:'base',data:{name:'Base',sections:[{id:'summary',title:'Summary',type:'facts',factKeys:['summary'],optional:true}]}});
  const applicationId=String(store.db.prepare('SELECT id FROM applications WHERE job_id=?').get(jobId).id);
@@ -105,7 +105,8 @@ try{
  const exportDir=path.join(root,'export-1');
  const exported=await api(base,`/api/applications/${applicationId}/export`,{directory:exportDir});
  assert.equal(exported.status,200,JSON.stringify(exported.body));
- assert.ok(exported.body.artifacts>=4,'evidence, both resume passes, the receipt and the screenshot are included');
+ assert.ok(exported.body.artifacts>=3,'both resume passes and the receipt are included');
+ assert.equal(exported.body.screenshots,1,'the posting screenshot comes out of the database');
  const reconstructed=spawnSync(process.execPath,[path.join(here,'../dist/data-cli.js'),'reconstruct',exportDir],{encoding:'utf8'});
  assert.equal(reconstructed.status,0,reconstructed.stderr);
  const offline=JSON.parse(reconstructed.stdout);

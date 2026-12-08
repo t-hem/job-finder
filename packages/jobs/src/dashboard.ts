@@ -5,6 +5,7 @@ import { AppError } from "./errors.js";
 import { SCHEMA_VERSION } from "./database.js";
 import { finishStage } from "./history.js";
 import { LAZY_REASON } from "./reviews.js";
+import { Screenshots } from "./screenshots.js";
 
 export function dashboardRoutes(app:FastifyInstance,{db,artifacts,reviews,engine}:Services):void{
   app.get("/api/dashboard",async()=>({schemaVersion:SCHEMA_VERSION,limit:100,
@@ -58,6 +59,13 @@ export function dashboardRoutes(app:FastifyInstance,{db,artifacts,reviews,engine
       if(req.body.decision==="approve")used=engine.useResume(applicationId,String(item["subject_id"]),by);
     }
     return {decisionId,resumeSelected:used};
+  });
+  // Screenshots come from the database. They download like any artifact; the client shows them
+  // through a blob URL, never by pointing an <img> at an authenticated route.
+  app.get<{Params:{hash:string}}>("/api/screenshots/:hash",async(req,reply)=>{
+    const image=new Screenshots(db).get(req.params.hash);
+    if(!image)throw new AppError("screenshot_missing","Screenshot not found",404);
+    return reply.type("image/webp").header("X-Content-Type-Options","nosniff").header("Content-Disposition",`attachment; filename="${req.params.hash}.webp"`).send(image);
   });
   app.get<{Params:{hash:string}}>("/api/artifacts/:hash",async(req,reply)=>{
     const bytes=artifacts.read(req.params.hash);

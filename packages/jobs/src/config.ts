@@ -1,5 +1,4 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
 
@@ -16,8 +15,15 @@ export function assertRuntime(platform = process.platform, version = process.ver
   if (platform !== "linux") throw new Error("The jobs service is Linux-only; Switchboard itself remains cross-platform");
   if (!/^22\.23\./.test(version)) throw new Error("Jobs currently requires the verified Node 22.23.x SQLite runtime (baseline 22.23.2)");
 }
+/**
+ * The data directory: `JOBS_DIR`, else `data/` at the repository root (gitignored). This file
+ * sits in packages/jobs/src or packages/jobs/dist, so the root is three levels up either way.
+ */
+export function dataDirectory(): string {
+  return path.resolve(process.env["JOBS_DIR"] ?? new URL("../../../data", import.meta.url).pathname);
+}
 export function loadServiceConfig(): {dir:string; config:ServiceConfig} {
-  const dir = path.resolve(process.env["JOBS_DIR"] ?? path.join(os.homedir(), ".local", "share", "switchboard-jobs"));
+  const dir = dataDirectory();
   fs.mkdirSync(dir, {recursive:true,mode:0o700});
   const file = path.join(dir, "service.json");
   if (!fs.existsSync(file)) fs.writeFileSync(file, JSON.stringify({port:7780,token:randomBytes(32).toString("base64url"),allowedOrigins:[]},null,2)+"\n", {mode:0o600,flag:"wx"});

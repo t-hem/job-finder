@@ -3,6 +3,7 @@ import puppeteer, { type Browser } from "puppeteer-core";
 import type { SupervisedBrowser } from "./browser.js";
 import { SourceError } from "./errors.js";
 import { assertImportableUrl, withRetries } from "./net.js";
+import { webpScreenshot } from "./screenshots.js";
 import { guardBrowserRequests } from "./browser-network.js";
 
 export const CAPTURE_VERSION = "1";
@@ -26,7 +27,7 @@ export type CaptureOutcome = {
   screenshot: Uint8Array;
   completeness: "complete" | "partial";
   warning: string | null;
-  captureJson: { method: "browser" | "manual"; captureVersion: string; scrolls: number; textLength: number; screenshotBytes: number };
+  captureJson: { method: "browser" | "manual"; captureVersion: string; scrolls: number; textLength: number; screenshotBytes: number; screenshotFormat: "webp"; screenshotTruncated: boolean };
 };
 export type CaptureOptions = { allowPrivate: boolean; timeoutMs: number; maxScrolls: number; minChars: number };
 
@@ -83,14 +84,14 @@ export class BrowserPageCapture implements PageCapture {
         };
       });
       const marker = await page.evaluate(() => Boolean((globalThis as unknown as BrowserGlobals).document.querySelector("[data-capture-incomplete]")));
-      const screenshot = new Uint8Array(await page.screenshot({ fullPage: true, type: "png" }));
+      const { image: screenshot, truncated } = await webpScreenshot(page);
       if (screenshot.byteLength === 0) throw new SourceError("capture_failed", "Posting screenshot was empty", true);
       const short = text.length < options.minChars;
       const warning = marker ? "The page reports incomplete or lazy-loaded content" : short ? "Captured text is unusually short" : null;
       return {
         fetchedUrl: url, finalUrl: page.url(), descriptionText: text, title,
         screenshot, completeness: marker || short ? "partial" : "complete", warning,
-        captureJson: { method: "browser", captureVersion: CAPTURE_VERSION, scrolls, textLength: text.length, screenshotBytes: screenshot.byteLength },
+        captureJson: { method: "browser", captureVersion: CAPTURE_VERSION, scrolls, textLength: text.length, screenshotBytes: screenshot.byteLength, screenshotFormat: "webp", screenshotTruncated: truncated },
       };
     } finally {
       await page.close().catch(() => undefined);

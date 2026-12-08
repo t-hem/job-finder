@@ -57,8 +57,10 @@ async function act(label, fn) {
   try { const result = await fn(); if (label) toast(label); await render(); return result; }
   catch (error) { if (error.message !== 'Not connected') toast(error.message, true); }
 }
-async function download(hash, name = hash) {
-  const response = await fetch(`/api/artifacts/${hash}`, { headers: { Authorization: `Bearer ${token()}` } });
+/** Screenshots come from the database; every other stored file from the artifact store. */
+const fileRoute = (hash, kind) => kind === 'screenshot' ? `/api/screenshots/${hash}` : `/api/artifacts/${hash}`;
+async function download(hash, name = hash, kind = 'artifact') {
+  const response = await fetch(fileRoute(hash, kind), { headers: { Authorization: `Bearer ${token()}` } });
   if (!response.ok) return toast('Artifact unavailable.', true);
   const url = URL.createObjectURL(await response.blob());
   h('a', { href: url, download: name }).click();
@@ -213,7 +215,7 @@ async function applicationPage(id) {
     h('td', {}, row.outcome ? pill(row.outcome, outcomeKind(row.outcome)) : pill('in progress', 'warn')),
     h('td', {}, row.producedBy === 'lazy pass' ? pill('lazy pass', 'lazy') : row.producedBy ?? '—'),
     h('td', {}, row.result ?? '', row.resultData ? h('details', {}, h('summary', {}, 'data'), json(row.resultData)) : null),
-    h('td', {}, row.artifacts.map(a => h('div', {}, h('a', { href: '#', onclick: e => { e.preventDefault(); void download(a.hash, `${a.kind}-${short(a.hash)}`); } }, a.kind), ' ', h('code', { class: 'muted' }, a.path)))))));
+    h('td', {}, row.artifacts.map(a => h('div', {}, h('a', { href: '#', onclick: e => { e.preventDefault(); void download(a.hash, `${a.kind}-${short(a.hash)}${a.kind === 'screenshot' ? '.webp' : ''}`, a.kind); } }, a.kind), ' ', h('code', { class: 'muted' }, a.path)))))));
 
   const agent = item.agent;
   const resumes = record.resumes.slice().reverse().map(resume => h('details', { class: 'card', open: resume.id === item.selectedResumeId || undefined },
@@ -285,7 +287,7 @@ async function applicationPage(id) {
 
     h('h2', {}, 'Posting'),
     snapshot ? h('details', {}, h('summary', {}, `Captured ${when(snapshot.captured_at)} (${snapshot.completeness})`),
-      snapshot.screenshot_hash ? h('button', { onclick: () => void download(snapshot.screenshot_hash, 'posting.png') }, 'Download screenshot') : null,
+      snapshot.screenshot_hash ? screenshotView(snapshot.screenshot_hash, 'posting.webp') : null,
       h('pre', {}, snapshot.description_text)) : h('p', { class: 'empty' }, 'Not captured.'),
 
     h('h2', {}, 'Agent stages'),
@@ -300,6 +302,16 @@ async function applicationPage(id) {
       table(['When', 'Event', 'Detail'], item.events.map(e => h('tr', {}, h('td', { class: 'muted' }, when(e.at)), h('td', {}, e.kind), h('td', {}, h('details', {}, h('summary', {}, 'show'), json(e.payload))))))),
     h('details', {}, h('summary', {}, 'Full record (JSON)'), json(record)),
   ];
+}
+/** Shows a stored screenshot through a blob URL (the route needs the token), with a download button. */
+function screenshotView(hash, name) {
+  const holder = h('div', { class: 'screenshot' });
+  void (async () => {
+    const response = await fetch(`/api/screenshots/${hash}`, { headers: { Authorization: `Bearer ${token()}` } });
+    if (!response.ok) { holder.textContent = 'Screenshot unavailable.'; return; }
+    holder.replaceChildren(h('img', { src: URL.createObjectURL(await response.blob()), alt: 'Captured posting' }));
+  })();
+  return [h('button', { onclick: () => void download(hash, name, 'screenshot') }, 'Download screenshot'), holder];
 }
 function parseAnswers(text) {
   try { const value = JSON.parse(text || '{}'); if (value && typeof value === 'object' && !Array.isArray(value)) return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, String(v)])); }
@@ -508,7 +520,6 @@ async function settingsPage() {
         .map(p => h('option', { value: p, selected: value.spawner.provider === p || undefined }, p)))),
     text(value.spawner, 'baseUrl', 'Spawner URL', { type: 'url' }),
     text(value.spawner, 'bridgeUrl', 'MCP address agents use (blank = this service)', { type: 'url', placeholder: 'http://127.0.0.1:7780/mcp' }),
-    text(value.spawner, 'agentCwd', 'Agent working directory (blank = one per stage)'),
     text(value.spawner, 'maxConcurrent', 'Agents at once', { type: 'number', min: 1, max: 64 }),
     text(value.spawner, 'idleMinutes', 'Idle after (minutes without a tool call)', { type: 'number', min: 1 }),
     h('div', { class: 'row' }, check(value.spawner, 'autoResume', 'Resume idle stages in a new session automatically (at most 3 times)')),

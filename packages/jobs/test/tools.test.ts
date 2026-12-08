@@ -39,7 +39,7 @@ function fixture(t: TestContext) {
   const { jobId } = postings.ingest({ adapterId: "fixture", company: "Acme", title: "Platform Engineer",
     originalUrl: "https://acme.example/1", descriptionText: "We need Go, Kubernetes and PostgreSQL experience.", provenance: "browser" });
   const snapshotId = postings.recordSnapshot({ jobId, purpose: "discovery", fetchedUrl: "u", finalUrl: "u",
-    descriptionText: "We need Go, Kubernetes and PostgreSQL experience.", screenshot: Buffer.from("png"),
+    descriptionText: "We need Go, Kubernetes and PostgreSQL experience.", screenshot: Buffer.from("RIFF\u0000\u0000\u0000\u0000WEBPfixture"),
     captureVersion: "browser:1", capture: {}, completeness: "complete" }).snapshotId;
   const profile = library.addProfile({ profileId: "primary", data: profileData });
   library.addBullets({ profileRevisionId: profile.id, bullets });

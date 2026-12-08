@@ -79,12 +79,12 @@ try{
  assert.equal(job.body.snapshots.length,1);
  assert.match(job.body.snapshots[0].description_text,/Platform Engineer/);
  assert.match(job.body.snapshots[0].description_text,/__pwned/, 'escaped script text is archived as text');
- const image=await fetch(`${permissive.url}/api/artifacts/${captured.body.screenshotHash}`,{headers:{Authorization:`Bearer ${token}`}});
- assert.equal(image.headers.get('content-type'),'application/octet-stream');
+ const image=await fetch(`${permissive.url}/api/screenshots/${captured.body.screenshotHash}`,{headers:{Authorization:`Bearer ${token}`}});
+ assert.equal(image.headers.get('content-type'),'image/webp');
  assert.match(image.headers.get('content-disposition'),/attachment/);
  const bytes=Buffer.from(await image.arrayBuffer());
  assert.ok(bytes.length>1000,'screenshot is a real image');
- assert.deepEqual([...bytes.subarray(0,4)],[0x89,0x50,0x4e,0x47],'PNG signature');
+ assert.equal(bytes.toString('latin1',0,4)+bytes.toString('latin1',8,12),'RIFFWEBP','the browser captured it as WebP');
 
  // 2. A redirect and a tracking query resolve to the same posting, not a duplicate application.
  const redirected=await api(permissive.url,'/api/import/url',{url:`${fixtureUrl}/redirect/1?utm_source=mail`,company:'Fixture Co'});
@@ -103,7 +103,7 @@ try{
  const archived=await api(permissive.url,`/api/jobs/${encodeURIComponent(jobId)}`);
  assert.equal(archived.body.snapshots.length,2);
  assert.match(archived.body.snapshots.find(s=>s.content_hash===captured.body.contentHash).description_text,/PostgreSQL/);
- const archivedImage=await fetch(`${permissive.url}/api/artifacts/${captured.body.screenshotHash}`,{headers:{Authorization:`Bearer ${token}`}});
+ const archivedImage=await fetch(`${permissive.url}/api/screenshots/${captured.body.screenshotHash}`,{headers:{Authorization:`Bearer ${token}`}});
  assert.equal(archivedImage.status,200,'original screenshot survives the posting being deleted');
 
  // 4. Lazy/incomplete content is stored but never promoted or claimed complete.

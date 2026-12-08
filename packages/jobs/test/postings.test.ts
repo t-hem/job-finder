@@ -70,7 +70,7 @@ test("snapshots are write-once, gated by completeness, and archive changed posti
   assert.equal(failed.created, true);
   assert.equal(postings.db.prepare("SELECT state FROM applications WHERE job_id=?").get(jobId)!.state, "discovered");
 
-  const image = Buffer.from("png-bytes");
+  const image = Buffer.from("RIFF\u0000\u0000\u0000\u0000WEBPbytes");
   const first = postings.recordSnapshot({ jobId, purpose: "discovery", fetchedUrl: "u1", finalUrl: "u2", descriptionText: "v1",
     screenshot: image, captureVersion: "1", capture: { method: "browser" }, completeness: "complete" });
   assert.equal(first.created, true);
@@ -89,7 +89,7 @@ test("snapshots are write-once, gated by completeness, and archive changed posti
   assert.notEqual(changed.snapshotId, first.snapshotId);
   assert.equal(postings.db.prepare("SELECT count(*) AS n FROM job_snapshots WHERE job_id=?").get(jobId)!.n, 3);
   // The archived screenshot for the first capture is still readable after the posting changed.
-  assert.equal(Buffer.from(postings.artifacts.read(first.screenshotHash!)).toString(), "png-bytes");
+  assert.deepEqual(postings.screenshots.get(first.screenshotHash!), image);
 });
 
 test("recapturing unchanged text renews freshness once the latest capture is old, and never resolves to an older capture", (t) => {
@@ -100,7 +100,7 @@ test("recapturing unchanged text renews freshness once the latest capture is old
   const postings = new Postings(store.db, new ArtifactStore(store.db, dir), () => now);
   const { jobId } = postings.ingest({ adapterId: "fixture", company: "Acme", title: "Analyst", descriptionText: "v1", provenance: "browser", originalUrl: "https://example.com/jobs/11" });
   const capture = (text: string) => postings.recordSnapshot({ jobId, purpose: "discovery", fetchedUrl: "u", finalUrl: "u", descriptionText: text,
-    screenshot: Buffer.from("png"), captureVersion: "browser:1", capture: {}, completeness: "complete" });
+    screenshot: Buffer.from("RIFF\u0000\u0000\u0000\u0000WEBPfixture"), captureVersion: "browser:1", capture: {}, completeness: "complete" });
   const first = capture("Same text");
   now += 60_000;
   assert.equal(capture("Same text").snapshotId, first.snapshotId, "an immediate recapture is deduplicated");
@@ -125,7 +125,13 @@ test("snapshot evidence cannot be edited or deleted after the fact", (t) => {
   const { store, postings } = fixture(t);
   const { jobId } = postings.ingest({ adapterId: "fixture", company: "Acme", title: "Ops", descriptionText: "v1", provenance: "browser", originalUrl: "https://example.com/jobs/10" });
   const snap = postings.recordSnapshot({ jobId, purpose: "discovery", fetchedUrl: "u", finalUrl: "u", descriptionText: "v1",
-    screenshot: Buffer.from("x"), captureVersion: "1", capture: {}, completeness: "complete" });
+    screenshot: Buffer.from("RIFF\u0000\u0000\u0000\u0000WEBPx"), captureVersion: "1", capture: {}, completeness: "complete" });
   assert.throws(() => store.db.prepare("UPDATE job_snapshots SET description_text='tampered' WHERE id=?").run(snap.snapshotId), /immutable/);
   assert.throws(() => store.db.prepare("DELETE FROM job_snapshots WHERE id=?").run(snap.snapshotId), /immutable/);
+  assert.throws(() => store.db.exec("UPDATE screenshots SET image=image"), /immutable/);
+  // Only WebP goes in, checked by the store and again by the table.
+  assert.throws(() => postings.recordSnapshot({ jobId, purpose: "discovery", fetchedUrl: "u", finalUrl: "u", descriptionText: "v2",
+    screenshot: Buffer.from("\x89PNG not webp"), captureVersion: "1", capture: {}, completeness: "complete" }), /WebP/);
+  assert.throws(() => store.db.prepare("INSERT INTO screenshots(hash,image,created_at) VALUES(?,?,?)").run(Buffer.alloc(32), Buffer.from("\x89PNG"), "now"), /CHECK/);
+  assert.throws(() => store.db.prepare("INSERT INTO screenshots(hash,image,created_at) VALUES(?,?,?)").run(Buffer.alloc(31), Buffer.from("RIFF\u0000\u0000\u0000\u0000WEBPx"), "now"), /CHECK/);
 });

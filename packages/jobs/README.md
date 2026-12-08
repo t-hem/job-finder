@@ -22,7 +22,7 @@ npm run jobs:start
 ```
 
 Open `http://127.0.0.1:7780`. Copy the jobs token from the private
-`~/.local/share/switchboard-jobs/service.json` into the client connection field. It is
+`data/service.json` (at the repository root) into the client connection field. It is
 separate from the host token. Logs never print it. `JOBS_DIR` overrides the jobs data
 location at startup; moving a live database through settings is not supported.
 Service bootstrap (`port`, token, exact `allowedOrigins`, plus the optional

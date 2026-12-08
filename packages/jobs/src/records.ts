@@ -4,9 +4,17 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { digest, flushDirectory, type ArtifactStore } from "./artifacts.js";
 import { AppError } from "./errors.js";
+import { Screenshots, screenshotHex } from "./screenshots.js";
 
-export type ExportManifest = { formatVersion: 1; createdAt: string; applicationId: string; recordHash: string;
-  artifacts: { hash: string; sizeBytes: number; purpose: string }[] };
+/** A row with its screenshot keys (raw 32-byte blobs) as hex, so it reads and exports as text. */
+function withHexScreenshots(row: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(row).map(([key, value]) => [key, value instanceof Uint8Array ? screenshotHex(value) : value]));
+}
+
+export type ExportManifest = { formatVersion: 2; createdAt: string; applicationId: string; recordHash: string;
+  artifacts: { hash: string; sizeBytes: number; purpose: string }[];
+  /** Screenshots from the database, written as screenshots/<hash>.webp. */
+  screenshots: { hash: string; sizeBytes: number }[] };
 const HASH = /^[a-f0-9]{64}$/;
 
 /** Every artifact referenced anywhere in a record, so an export is self-contained. */
@@ -36,10 +44,10 @@ export class Records {
     const application = db.prepare("SELECT * FROM applications WHERE id=?").get(applicationId) as Record<string, unknown> | undefined;
     if (!application) throw new AppError("application_missing", "Application not found", 404);
     const jobId = String(application["job_id"]);
-    const snapshots = db.prepare("SELECT * FROM job_snapshots WHERE job_id=? ORDER BY captured_at, rowid").all(jobId) as Record<string, unknown>[];
+    const snapshots = (db.prepare("SELECT * FROM job_snapshots WHERE job_id=? ORDER BY captured_at, rowid").all(jobId) as Record<string, unknown>[]).map(withHexScreenshots);
     const tryRows = (sql: string, ...params: unknown[]): Record<string, unknown>[] => db.prepare(sql).all(...params as never[]) as Record<string, unknown>[];
     const resumes = tryRows(`SELECT r.* FROM resume_versions r JOIN job_snapshots s ON s.id=r.job_snapshot_id WHERE s.job_id=? ORDER BY r.created_at, r.rowid`, jobId);
-    const attemptRows = tryRows("SELECT * FROM application_attempts WHERE application_id=? ORDER BY created_at, rowid", applicationId);
+    const attemptRows = tryRows("SELECT * FROM application_attempts WHERE application_id=? ORDER BY created_at, rowid", applicationId).map(withHexScreenshots);
     const attemptIds = attemptRows.map(row => String(row["id"]));
     const stageRuns = tryRows("SELECT * FROM stage_runs WHERE application_id=? ORDER BY created_at,rowid", applicationId);
     const runIds = stageRuns.map(run => String(run["id"]));
@@ -93,6 +101,9 @@ export class Records {
     // The database decides what is an artifact: a manifest or approval hash is not one.
     const artifacts = [...referencedHashes(record)].sort().map(hash => this.deps.artifacts.get(hash))
       .filter((artifact): artifact is NonNullable<typeof artifact> => artifact !== null);
+    const screenshotHashes = [...new Set([...(record["snapshots"] as Record<string, unknown>[]).map(row => row["screenshot_hash"]),
+      ...(record["attempts"] as Record<string, unknown>[]).map(row => row["receipt_screenshot_hash"])].filter((hash): hash is string => typeof hash === "string"))].sort();
+    const store = new Screenshots(this.deps.db);
     const staging = `${target}.partial-${randomUUID()}`;
     fs.mkdirSync(staging, { recursive: true, mode: 0o700 });
     try {
@@ -101,13 +112,20 @@ export class Records {
         const bytes = this.deps.artifacts.read(artifact.hash); // verifies size and digest
         fs.writeFileSync(path.join(staging, "artifacts", artifact.hash), bytes, { mode: 0o600, flush: true });
       }
+      fs.mkdirSync(path.join(staging, "screenshots"), { mode: 0o700 });
+      const screenshots = screenshotHashes.map(hash => {
+        const image = store.get(hash); // verifies the hash
+        if (!image) throw new Error(`Screenshot ${hash} is missing`);
+        fs.writeFileSync(path.join(staging, "screenshots", `${hash}.webp`), image, { mode: 0o600, flush: true });
+        return { hash, sizeBytes: image.byteLength };
+      });
       const recordJson = JSON.stringify(record, null, 2) + "\n";
       fs.writeFileSync(path.join(staging, "record.json"), recordJson, { mode: 0o600, flush: true });
-      const manifest: ExportManifest = { formatVersion: 1, createdAt: new Date(this.now()).toISOString(), applicationId,
+      const manifest: ExportManifest = { formatVersion: 2, createdAt: new Date(this.now()).toISOString(), applicationId,
         recordHash: digest(Buffer.from(recordJson, "utf8")),
-        artifacts: artifacts.map(artifact => ({ hash: artifact.hash, sizeBytes: artifact.sizeBytes, purpose: artifact.purpose })) };
+        artifacts: artifacts.map(artifact => ({ hash: artifact.hash, sizeBytes: artifact.sizeBytes, purpose: artifact.purpose })), screenshots };
       fs.writeFileSync(path.join(staging, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n", { mode: 0o600, flush: true });
-      flushDirectory(path.join(staging, "artifacts")); flushDirectory(staging);
+      flushDirectory(path.join(staging, "artifacts")); flushDirectory(path.join(staging, "screenshots")); flushDirectory(staging);
       fs.mkdirSync(target, { mode: 0o700 });
       fs.renameSync(staging, target);
       flushDirectory(target);
@@ -119,10 +137,10 @@ export class Records {
   }
 
   /** Offline verification: no database and no service, only hashes and files. */
-  static reconstruct(directory: string): { record: Record<string, unknown>; verifiedArtifacts: number; createdAt: string } {
+  static reconstruct(directory: string): { record: Record<string, unknown>; verifiedArtifacts: number; verifiedScreenshots: number; createdAt: string } {
     const archive = path.resolve(directory);
     const manifest = JSON.parse(fs.readFileSync(path.join(archive, "manifest.json"), "utf8")) as Partial<ExportManifest>;
-    if (manifest.formatVersion !== 1 || !Array.isArray(manifest.artifacts) || typeof manifest.recordHash !== "string")
+    if (manifest.formatVersion !== 2 || !Array.isArray(manifest.artifacts) || !Array.isArray(manifest.screenshots) || typeof manifest.recordHash !== "string")
       throw new Error("Unsupported or corrupt export manifest");
     const recordJson = fs.readFileSync(path.join(archive, "record.json"));
     if (digest(recordJson) !== manifest.recordHash) throw new Error("The exported record does not match its manifest hash");
@@ -133,8 +151,13 @@ export class Records {
       const bytes = fs.readFileSync(file);
       if (bytes.byteLength !== artifact.sizeBytes || digest(bytes) !== artifact.hash) throw new Error(`Artifact ${artifact.hash} is missing, truncated or altered`);
     }
-    // Every artifact the export declared has now been read back and hash-verified.
-    return { record, verifiedArtifacts: (manifest.artifacts ?? []).length, createdAt: String(manifest.createdAt ?? "") };
+    for (const screenshot of manifest.screenshots) {
+      if (!screenshot || typeof screenshot.hash !== "string" || !HASH.test(screenshot.hash) || !Number.isSafeInteger(screenshot.sizeBytes)) throw new Error("Malformed screenshot entry in the export manifest");
+      const bytes = fs.readFileSync(path.join(archive, "screenshots", `${screenshot.hash}.webp`));
+      if (bytes.byteLength !== screenshot.sizeBytes || digest(bytes) !== screenshot.hash) throw new Error(`Screenshot ${screenshot.hash} is missing, truncated or altered`);
+    }
+    // Every artifact and screenshot the export declared has now been read back and hash-verified.
+    return { record, verifiedArtifacts: manifest.artifacts.length, verifiedScreenshots: manifest.screenshots.length, createdAt: String(manifest.createdAt ?? "") };
   }
 
   #text(hash: string): string | null {

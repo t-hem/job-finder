@@ -11,6 +11,7 @@ import type { HttpClient } from "./net.js";
 import { Policies, type Policy } from "./policies.js";
 import { createApplicationAdapter, type ApplicationAdapter, type FormSession, type SubmitOutcome } from "./adapters/application.js";
 import { MAX_CAPTURE_AGE_MS, resumeUpload } from "./evidence.js";
+import { isWebp, Screenshots, screenshotKey } from "./screenshots.js";
 import { artifact, enterStage, finishStage } from "./history.js";
 
 /** How long a `submitting` attempt may stay unresolved before it is honestly called unknown. */
@@ -132,14 +133,16 @@ export class SubmissionService {
     const db = this.deps.db;
     const state = result.outcome === "submitted" ? "submitted" : result.outcome === "rejected" ? "rejected" : "unknown";
     const textHash = result.confirmationText ? this.deps.artifacts.put(Buffer.from(result.confirmationText, "utf8"), "text/plain", "application-receipt").hash : null;
-    const imageHash = result.confirmationImage && result.confirmationImage.byteLength > 0
-      ? this.deps.artifacts.put(result.confirmationImage, "image/png", "application-receipt").hash : null;
-    const receiptHash = imageHash ?? textHash;
+    // A confirmation screenshot goes in the screenshots table; one that is not a usable WebP
+    // image is dropped rather than failing the record of a send that already happened.
+    let imageHash: string | null = null;
+    if (result.confirmationImage && isWebp(result.confirmationImage)) imageHash = new Screenshots(db, this.now).put(result.confirmationImage);
+    const receiptHash = textHash;
     const finishedAt = new Date(this.now()).toISOString();
     transaction(db, () => {
-      db.prepare("UPDATE application_attempts SET state=?, finished_at=?, outcome_json=?, receipt_hash=? WHERE id=?").run(state, finishedAt,
+      db.prepare("UPDATE application_attempts SET state=?, finished_at=?, outcome_json=?, receipt_hash=?, receipt_screenshot_hash=? WHERE id=?").run(state, finishedAt,
         JSON.stringify({ outcome: result.outcome, externalId: result.externalId ?? null, detail: result.detail ?? null,
-          receiptTextHash: textHash, receiptImageHash: imageHash, observedAt: finishedAt, observedBy: "service" }), receiptHash, attemptId);
+          receiptTextHash: textHash, receiptImageHash: imageHash, observedAt: finishedAt, observedBy: "service" }), receiptHash, imageHash === null ? null : screenshotKey(imageHash), attemptId);
       db.prepare("UPDATE applications SET state=?, block_reason=NULL, updated_at=? WHERE id=?")
         .run(state === "submitted" ? "submitted" : state === "rejected" ? "rejected" : "submission_unknown", finishedAt, applicationId);
       const stage = state === "submitted" ? "submitted" : state === "rejected" ? "rejected" : "outcome_unknown";

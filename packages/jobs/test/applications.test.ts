@@ -23,7 +23,7 @@ function fixture(t: TestContext) {
   const library = new Library(store.db, () => NOW);
   const { jobId } = postings.ingest({ adapterId: "fixture", company: "Acme", title: "Engineer", originalUrl: "https://acme.example/1", descriptionText: "Body", provenance: "browser" });
   const snapshotId = postings.recordSnapshot({ jobId, purpose: "discovery", fetchedUrl: "u", finalUrl: "u", descriptionText: "Body",
-    screenshot: Buffer.from("png"), captureVersion: "browser:1", capture: {}, completeness: "complete" }).snapshotId;
+    screenshot: Buffer.from("RIFF\u0000\u0000\u0000\u0000WEBPfixture"), captureVersion: "browser:1", capture: {}, completeness: "complete" }).snapshotId;
   const profile = library.addProfile({ profileId: "primary", data: { contact: { name: "Ada" }, facts: [], suggestions: [] } });
   const template = library.addTemplate({ templateId: "base", data: { name: "Base", sections: [{ id: "summary", title: "Summary", type: "facts", factKeys: ["summary"], optional: true }] } });
   const hash = artifacts.put(Buffer.from("resume text", "utf8"), "text/plain", "resume-text").hash;
@@ -118,7 +118,7 @@ test("choosing a resume is recorded, and one built for another posting is refuse
   // A resume that belongs to a different posting can never be crossed over.
   const other = postings.ingest({ adapterId: "fixture", company: "Other", title: "Other", originalUrl: "https://other.example/1", descriptionText: "Other body", provenance: "browser" });
   const otherSnapshot = postings.recordSnapshot({ jobId: other.jobId, purpose: "discovery", fetchedUrl: "u", finalUrl: "u", descriptionText: "Other body",
-    screenshot: Buffer.from("png"), captureVersion: "browser:1", capture: {}, completeness: "complete" }).snapshotId;
+    screenshot: Buffer.from("RIFF\u0000\u0000\u0000\u0000WEBPfixture"), captureVersion: "browser:1", capture: {}, completeness: "complete" }).snapshotId;
   const hash = artifacts.put(Buffer.from("other resume", "utf8"), "text/plain", "resume-text").hash;
   store.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,stage_run_id,phase,source_json,selected_bullets_json,edits_json,text_artifact_hash,pdf_artifact_hash,created_at)
     VALUES('resume-other',?,?,?,NULL,NULL,'render','{}','[]','{}',?,NULL,?)`).run(otherSnapshot,

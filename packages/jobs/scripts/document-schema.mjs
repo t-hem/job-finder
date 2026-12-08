@@ -11,6 +11,7 @@ const notes={
  search_runs:'One discovery execution with pinned settings and a resumable pagination checkpoint; failed runs retain error details.',
  jobs:'Current normalized opportunity projection. dedup_key is canonical identity; historical description/evidence lives in snapshots, not mutable columns here.',
  job_aliases:'Original source identity and URL mapped to a canonical job; source/external ID pairs cannot be duplicated.',
+ screenshots:'Every screenshot, kept forever in the database instead of on disk: hash is the 32-byte SHA-256 of the image (the key), image is WebP bytes (checked by the table), created_at when first stored. Nothing else is in this table, so its large column never slows other tables. Rows are immutable; elsewhere a screenshot is named by its hash as 64 hex characters.',
  job_snapshots:'Immutable observed description/capture metadata. Complete application-preflight evidence requires nonempty text and a screenshot reference. capture_json holds viewport, ordered additional images, capture diagnostics and other source-specific evidence; the capture adapter validates that structure.',
  profile_revisions:'Immutable applicant facts and supporting provenance. profile_id identifies the logical profile; revision identifies an exact historical version.',
  bullet_revisions:'Immutable prose plus tags, selection filters and evidence, tied to a specific applicant profile revision. Rewording produces a new revision.',

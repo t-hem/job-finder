@@ -95,12 +95,12 @@ for(const provider of ["switchboard","alternative"]){
   };
   const adapter=createSpawner(provider,options,{switchboard:opts=>new SwitchboardSpawner(opts,fixtureFetch),alternative:()=>fake});
   assert.equal(calls,0,"constructing an integration performs no background request");
-  assert.equal((await adapter.create!({harness:"claude",cwd:"/tmp",label:"fixture"})).id,"one");
+  assert.equal((await adapter.create!({harness:"claude",label:"fixture"})).id,"one");
   await adapter.stop!("one");
  });
 }
 test("unknown providers and aborted external requests fail visibly",async()=>{
  assert.throws(()=>createSpawner("missing",{baseUrl:"http://localhost",token:"secret"}),/Unknown/);
  const adapter=new SwitchboardSpawner({baseUrl:"http://localhost",token:"secret"},async()=>{throw Error("do not expose request credentials");});
- await assert.rejects(adapter.create({harness:"claude",cwd:"/tmp",label:"x"}),/failed or was cancelled/);
+ await assert.rejects(adapter.create({harness:"claude",label:"x"}),/failed or was cancelled/);
 });

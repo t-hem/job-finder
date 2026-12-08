@@ -1,5 +1,3 @@
-import fs from "node:fs";
-import path from "node:path";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { AppError } from "./errors.js";
@@ -54,7 +52,6 @@ export type Row = Record<string, unknown>;
 export type SpawnerHandle = { spawner: AgentSpawner; provider: string; instance: string };
 export type StageDeps = {
   db: DatabaseSync; store: SettingsStore; library: Library; renderer: ResumeRenderer; reviews: Reviews; applications: Applications;
-  dataDir: string;
   /** The configured spawner, rebuilt when settings change; null when it cannot be built (no token). */
   spawner: () => SpawnerHandle | null;
   /** The MCP address agents use to reach this service. */
@@ -147,12 +144,10 @@ export class StageEngine {
     this.stopSessions(replaced);
     const sessionId = String(session["id"]), stage = String(run["stage"]) as StageName;
     const settings = this.settings().value;
-    const cwd = settings.spawner.agentCwd ?? path.join(this.deps.dataDir, "stages", stageRunId);
-    if (!settings.spawner.agentCwd) fs.mkdirSync(cwd, { recursive: true, mode: 0o700 });
     try {
       // Everything the agent needs is in the request; the spawner turns it into harness config.
       const created = await handle.spawner.create({
-        harness: String(run["harness"]), model: String(run["model"]), cwd,
+        harness: String(run["harness"]), model: String(run["model"]),
         label: `jobs:${String(run["application_id"])}:${stage}:${sessionId}`,
         prompt: `${String(run["instructions"])}\n\n${openingPrompt(stage, stageRunId, Number(session["sequence"]) > 1)}`,
         mcpServers: [{ name: BRIDGE_SERVER_NAME, transport: "http", url: this.deps.bridgeUrl(), headers: { Authorization: `Bearer ${token}` } }],

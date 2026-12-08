@@ -4,8 +4,9 @@ import { transaction } from "./database.js";
 import { event } from "./events.js";
 import { AppError } from "./errors.js";
 import { ArtifactStore } from "./artifacts.js";
+import { Screenshots, screenshotKey } from "./screenshots.js";
 import { textDigest } from "./html.js";
-import { artifact, enterStage, finishStage } from "./history.js";
+import { enterStage, finishStage, screenshotArtifact } from "./history.js";
 
 const TRACKING = [/^utm_/i, /^gclid$/i, /^fbclid$/i, /^msclkid$/i, /^mc_(cid|eid)$/i, /^_hsenc$/i, /^_hsmi$/i, /^gh_src$/i, /^ref$/i, /^source$/i];
 
@@ -56,7 +57,6 @@ export type SnapshotInput = {
   finalUrl: string;
   descriptionText: string;
   screenshot?: Uint8Array | null;
-  imageMimeType?: string;
   captureVersion: string;
   capture: unknown;
   completeness: "complete" | "partial" | "failed";
@@ -68,7 +68,8 @@ const str = (row: Record<string, unknown>, key: string): string | null => (row[k
 
 /** One posting per canonical URL; one eligible application per posting. */
 export class Postings {
-  constructor(readonly db: DatabaseSync, readonly artifacts: ArtifactStore, readonly now: () => number = Date.now) {}
+  readonly screenshots: Screenshots;
+  constructor(readonly db: DatabaseSync, readonly artifacts: ArtifactStore, readonly now: () => number = Date.now) { this.screenshots = new Screenshots(db, now); }
 
   ingest(input: IngestInput): IngestResult {
     const canonicalUrl = canonicalizeUrl(input.canonicalUrl ?? input.originalUrl);
@@ -131,16 +132,16 @@ export class Postings {
     const contentHash = textDigest(input.descriptionText);
     return transaction(this.db, () => {
       // Dedup within one capture method/version: a manual paste never masks a browser capture.
-      const existing = this.db.prepare(`SELECT id,screenshot_hash,content_hash,captured_at FROM job_snapshots WHERE job_id=? AND purpose=? AND capture_version=?
+      const existing = this.db.prepare(`SELECT id,lower(hex(screenshot_hash)) AS screenshot_hash,content_hash,captured_at FROM job_snapshots WHERE job_id=? AND purpose=? AND capture_version=?
         ORDER BY captured_at DESC, rowid DESC LIMIT 1`).get(input.jobId, input.purpose, input.captureVersion);
       if (existing && existing["content_hash"] === contentHash && this.now() - Date.parse(String(existing["captured_at"])) < SNAPSHOT_REFRESH_MS) {
         return { snapshotId: String(existing["id"]), contentHash, screenshotHash: str(existing, "screenshot_hash"), created: false };
       }
-      const screenshotHash = input.screenshot ? this.artifacts.put(input.screenshot, input.imageMimeType ?? "image/png", "screenshot", undefined).hash : null;
+      const screenshotHash = input.screenshot ? this.screenshots.put(input.screenshot) : null;
       const snapshotId = randomUUID();
       this.db.prepare(`INSERT INTO job_snapshots(id,job_id,purpose,captured_at,fetched_url,final_url,description_text,screenshot_hash,content_hash,capture_version,capture_json,completeness,failure_detail)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(snapshotId, input.jobId, input.purpose, new Date(this.now()).toISOString(),
-        input.fetchedUrl, input.finalUrl, input.descriptionText, screenshotHash, contentHash, input.captureVersion,
+        input.fetchedUrl, input.finalUrl, input.descriptionText, screenshotHash === null ? null : screenshotKey(screenshotHash), contentHash, input.captureVersion,
         JSON.stringify(input.capture), input.completeness, input.failureDetail ?? null);
       if (input.completeness === "complete" && input.purpose === "discovery") {
         // Ready for review; never advances further than captured without an explicit operator action.
@@ -151,7 +152,7 @@ export class Postings {
       const application = this.db.prepare("SELECT id,current_stage FROM applications WHERE job_id=?").get(input.jobId);
       if (application && application["current_stage"] === "new" && input.completeness !== "failed") {
         finishStage(this.db, { applicationId: String(application["id"]), stage: "new", producedBy: "capture", outcome: "done",
-          result: input.completeness === "complete" ? "Posting captured" : "Posting text saved", artifacts: screenshotHash ? [artifact("screenshot", screenshotHash)] : [], at: this.now() });
+          result: input.completeness === "complete" ? "Posting captured" : "Posting text saved", artifacts: screenshotHash ? [screenshotArtifact(screenshotHash)] : [], at: this.now() });
         enterStage(this.db, { applicationId: String(application["id"]), stage: "captured", by: "capture", at: this.now() });
       }
       event(this.db, "snapshot.recorded", "job", input.jobId, { snapshotId, purpose: input.purpose, completeness: input.completeness, contentHash }, this.now());

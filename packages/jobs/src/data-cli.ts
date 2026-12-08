@@ -1,4 +1,5 @@
 import path from "node:path";
+import { dataDirectory } from "./config.js";
 import os from "node:os";
 import fs from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -26,9 +27,9 @@ async function main():Promise<void>{
   }
   if(!["inspect","health","backup","export-application","reconstruct"].includes(command??""))
     throw new Error("Usage: data-cli.js inspect | health | backup <new-archive-dir> | restore <archive-dir> <new-data-dir> [--read-only] | export-application <application-id> <new-export-dir> | reconstruct <export-dir>");
-  if(command==="reconstruct"&&arg){const result=Records.reconstruct(arg!);console.log(JSON.stringify({verifiedArtifacts:result.verifiedArtifacts,createdAt:result.createdAt,application:result.record["application"],resumes:(result.record["resumes"] as unknown[]).length,attempts:(result.record["attempts"] as unknown[]).length,decisions:(result.record["decisions"] as unknown[]).length},null,2));return;}
+  if(command==="reconstruct"&&arg){const result=Records.reconstruct(arg!);console.log(JSON.stringify({verifiedArtifacts:result.verifiedArtifacts,verifiedScreenshots:result.verifiedScreenshots,createdAt:result.createdAt,application:result.record["application"],resumes:(result.record["resumes"] as unknown[]).length,attempts:(result.record["attempts"] as unknown[]).length,decisions:(result.record["decisions"] as unknown[]).length},null,2));return;}
   if(command==="export-application"&&(!arg||!destination))throw new Error("Usage: data-cli.js export-application <application-id> <new-export-dir>");
-  const dir=path.resolve(process.env["JOBS_DIR"]??path.join(os.homedir(),".local","share","switchboard-jobs"));
+  const dir=dataDirectory();
   const file=path.join(dir,"jobs.sqlite");
   if(!fs.existsSync(file))throw new Error("Jobs database does not exist; data commands never initialize a new service");
   if(command==="export-application"){

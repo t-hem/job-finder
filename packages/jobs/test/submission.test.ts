@@ -46,7 +46,7 @@ function fixture(t: TestContext, options: { settings?: Partial<Settings>; adapte
   const library = new Library(store.db, () => NOW);
   const { jobId } = postings.ingest({ adapterId: "fixture", company: "Acme", title: "Engineer", originalUrl: "https://acme.example/1", descriptionText: "Body", provenance: "browser" });
   const snapshotId = postings.recordSnapshot({ jobId, purpose: "discovery", fetchedUrl: "u", finalUrl: "u", descriptionText: "Body",
-    screenshot: Buffer.from("png"), captureVersion: "browser:1", capture: {}, completeness: "complete" }).snapshotId;
+    screenshot: Buffer.from("RIFF\u0000\u0000\u0000\u0000WEBPfixture"), captureVersion: "browser:1", capture: {}, completeness: "complete" }).snapshotId;
   const profile = library.addProfile({ profileId: "primary", data: { contact: { name: "Ada" }, facts: [], suggestions: [] } });
   const template = library.addTemplate({ templateId: "base", data: { name: "Base", sections: [{ id: "summary", title: "Summary", type: "facts", factKeys: ["summary"], optional: true }] } });
   const hash = artifacts.put(Buffer.from("resume text", "utf8"), "text/plain", "resume-text").hash;
@@ -340,7 +340,7 @@ test("an approved state without a matching decision is refused, and the daily ca
   await assert.rejects(() => capped.preparation.prepare({ applicationId: capped.applicationId, adapterId: "fixture", formUrl: FORM, answers: ANSWERS, settingsRevision: capped.store.current().revision }), /completed/);
   const postings = new Postings(capped.store.db, capped.artifacts, () => NOW);
   const next = postings.ingest({ adapterId: "fixture", company: "Acme", title: "Another Engineer", originalUrl: "https://acme.example/2", descriptionText: "Body", provenance: "browser" });
-  const snapshot = postings.recordSnapshot({ jobId: next.jobId, purpose: "discovery", fetchedUrl: "u", finalUrl: "u", descriptionText: "Body", screenshot: Buffer.from("png"), captureVersion: "browser:1", capture: {}, completeness: "complete" });
+  const snapshot = postings.recordSnapshot({ jobId: next.jobId, purpose: "discovery", fetchedUrl: "u", finalUrl: "u", descriptionText: "Body", screenshot: Buffer.from("RIFF\u0000\u0000\u0000\u0000WEBPfixture"), captureVersion: "browser:1", capture: {}, completeness: "complete" });
   capped.store.db.prepare("INSERT INTO resume_versions SELECT 'resume-2',?,profile_revision_id,template_revision_id,NULL,NULL,phase,source_json,selected_bullets_json,edits_json,text_artifact_hash,pdf_artifact_hash,created_at FROM resume_versions WHERE id='resume-1'").run(snapshot.snapshotId);
   capped.applications.selectResume(next.applicationId, "resume-2");
   const second = await capped.preparation.prepare({ applicationId: next.applicationId, adapterId: "fixture", formUrl: FORM, answers: ANSWERS, settingsRevision: capped.store.current().revision });

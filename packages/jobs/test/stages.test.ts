@@ -54,7 +54,7 @@ function fixture(t: TestContext, options: { applications?: number; provider?: "f
   for (let i = 0; i < (options.applications ?? 1); i++) {
     const { jobId, applicationId } = postings.ingest({ adapterId: "fixture", company: `Acme ${i}`, title: "Platform Engineer", originalUrl: `https://acme.example/${i}`, descriptionText: "Go and PostgreSQL", provenance: "browser" });
     const snapshotId = postings.recordSnapshot({ jobId, purpose: "discovery", fetchedUrl: "u", finalUrl: "u", descriptionText: "We need Go and PostgreSQL.",
-      screenshot: Buffer.from("png"), captureVersion: "browser:1", capture: {}, completeness: "complete" }).snapshotId;
+      screenshot: Buffer.from("RIFF\u0000\u0000\u0000\u0000WEBPfixture"), captureVersion: "browser:1", capture: {}, completeness: "complete" }).snapshotId;
     applications.push({ applicationId, snapshotId });
   }
   const current = store.current();
@@ -161,7 +161,7 @@ test("stages for different applications run in parallel up to the limit, and fin
   assert.equal((await f.engine.dispatch()).started.length, 0, "no capacity is left");
 
   const request = f.spawner.created[0]!;
-  assert.deepEqual(Object.keys(request).sort(), ["cwd", "harness", "idempotencyKey", "label", "mcpServers", "model", "prompt", "tools"]);
+  assert.deepEqual(Object.keys(request).sort(), ["harness", "idempotencyKey", "label", "mcpServers", "model", "prompt", "tools"]);
   assert.equal(request.mcpServers![0]!.url, "http://127.0.0.1:7796/mcp");
   assert.ok(request.prompt!.includes("Call get_task first"));
   assert.deepEqual(request.tools!.sort(), ["finalize_resume", "find_bullets", "get_task", "list_templates", "order_sections", "render_preview", "select_bullet"].sort());
@@ -351,12 +351,12 @@ test("the spawner gets one generic request per session, and every exchange is lo
   }) as typeof fetch;
   const spawner = new SwitchboardSpawner({ baseUrl: "http://127.0.0.1:7777", token: "host-token-for-tests",
     onExchange: exchange => logExchange(f.store.db, "switchboard", "http://127.0.0.1:7777", exchange) }, fakeFetch);
-  const request = { harness: "claude", model: "anthropic/claude-sonnet", cwd: "/tmp", label: `jobs:a:assemble:${String(session.id)}`, prompt: "Do the task.",
+  const request = { harness: "claude", model: "anthropic/claude-sonnet", label: `jobs:a:assemble:${String(session.id)}`, prompt: "Do the task.",
     mcpServers: [{ name: "job-finder", transport: "http" as const, url: "http://127.0.0.1:7796/mcp", headers: { Authorization: "Bearer jrt_secretvalue" } }],
     tools: ["get_task", "finalize_resume"], idempotencyKey: String(session.id) };
   assert.deepEqual(await spawner.create(request), { id: "s-1" });
-  const { cwd, harness, label, model, prompt, mcpServers, tools, idempotencyKey } = request;
-  assert.deepEqual(JSON.parse(String(sent[0]!.init.body)), { harness, cwd, label, model, prompt, mcpServers, tools, idempotencyKey }, "no command line: the spawner adapts it");
+  const { harness, label, model, prompt, mcpServers, tools, idempotencyKey } = request;
+  assert.deepEqual(JSON.parse(String(sent[0]!.init.body)), { harness, label, model, prompt, mcpServers, tools, idempotencyKey }, "no command line: the spawner adapts it");
   assert.equal(typeof (spawner as unknown as Record<string, unknown>)["inspect"], "undefined", "there is nothing to poll");
 
   const log = f.store.db.prepare("SELECT * FROM spawner_exchanges ORDER BY id").all();

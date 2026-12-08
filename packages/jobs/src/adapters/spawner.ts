@@ -10,7 +10,7 @@ export type McpServerConfig = {name:string; transport:"http"; url:string; header
  */
 export type SpawnerCreateRequest = {
   /** Which agent harness to run (e.g. `claude`, `pi`); the spawner knows how to launch it. */
-  harness:string; cwd:string; label:string; cols?:number; rows?:number;
+  harness:string; label:string; cols?:number; rows?:number;
   /** Model id for the agent, e.g. `openrouter/deepseek/deepseek-v4.1-flash`. */
   model?:string;
   /** The agent's complete instructions for this session. */
@@ -50,7 +50,7 @@ export class SwitchboardSpawner implements AgentSpawner {
   }
   async create(request:SpawnerCreateRequest, signal?:AbortSignal): Promise<SpawnerSession> {
     const value = await this.#send("/sessions", "POST", {
-      harness:request.harness, cwd:request.cwd, label:request.label,
+      harness:request.harness, label:request.label,
       ...(request.model?{model:request.model}:{}), ...(request.prompt?{prompt:request.prompt}:{}),
       ...(request.mcpServers?.length?{mcpServers:request.mcpServers}:{}), ...(request.tools?{tools:request.tools}:{}),
       ...(request.cols?{cols:request.cols}:{}), ...(request.rows?{rows:request.rows}:{}),

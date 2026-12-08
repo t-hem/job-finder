@@ -22,6 +22,6 @@ export function recordsRoutes(app: FastifyInstance, { db, dir, artifacts, record
     const target = req.body?.directory ? path.resolve(req.body.directory) : path.join(dir, "exports", `${req.params.id}-${stamp}`);
     const exported = records.exportApplication(req.params.id, target);
     event(db, "application.exported", "application", req.params.id, { directory: exported.directory, artifacts: exported.manifest.artifacts.length, recordHash: exported.manifest.recordHash }, now?.() ?? Date.now());
-    return { directory: exported.directory, artifacts: exported.manifest.artifacts.length, recordHash: exported.manifest.recordHash, createdAt: exported.manifest.createdAt };
+    return { directory: exported.directory, artifacts: exported.manifest.artifacts.length, screenshots: exported.manifest.screenshots.length, recordHash: exported.manifest.recordHash, createdAt: exported.manifest.createdAt };
   });
 }

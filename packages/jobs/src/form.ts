@@ -2,6 +2,7 @@ import type { SupervisedBrowser } from "./browser.js";
 import { NothingSentError, SourceError } from "./errors.js";
 import { assertImportableUrl } from "./net.js";
 import { guardBrowserRequests } from "./browser-network.js";
+import { webpScreenshot } from "./screenshots.js";
 import type { FormField, FormInspection, FormSession, ObservedForm, SubmitConfirmation } from "./adapters/application.js";
 
 /** Narrow browser-side interop: these callbacks are serialized into the page, not run in Node. */
@@ -209,7 +210,7 @@ export class PuppeteerFormSession implements FormSession {
 
   /** Evidence for whatever happened on the page, used as the submission receipt. */
   async screenshot(): Promise<Uint8Array> {
-    return new Uint8Array(await this.requirePage().screenshot({ fullPage: true, type: "png" }));
+    return (await webpScreenshot(this.requirePage())).image;
   }
   private requirePage(): import("puppeteer-core").Page {
     if (!this.page) throw new SourceError("session_closed", "The browser session is not open", false);

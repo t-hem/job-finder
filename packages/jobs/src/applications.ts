@@ -160,7 +160,7 @@ export class Applications {
       (SELECT a.original_url FROM job_aliases a WHERE a.job_id=j.id ORDER BY a.rowid LIMIT 1) AS original_url,
       (SELECT a.source_id FROM job_aliases a WHERE a.job_id=j.id ORDER BY a.rowid LIMIT 1) AS source_id
       FROM jobs j WHERE j.id=?`).get(String(application["job_id"]));
-    const snapshot = db.prepare("SELECT id,purpose,completeness,content_hash,screenshot_hash,description_text,fetched_url,final_url,captured_at,failure_detail FROM job_snapshots WHERE job_id=? ORDER BY captured_at DESC, rowid DESC LIMIT 1").get(String(application["job_id"]));
+    const snapshot = db.prepare("SELECT id,purpose,completeness,content_hash,lower(hex(screenshot_hash)) AS screenshot_hash,description_text,fetched_url,final_url,captured_at,failure_detail FROM job_snapshots WHERE job_id=? ORDER BY captured_at DESC, rowid DESC LIMIT 1").get(String(application["job_id"]));
     const resume = application["selected_resume_id"] === null ? null : db.prepare("SELECT * FROM resume_versions WHERE id=?").get(String(application["selected_resume_id"]));
     const stageRun = resume ? db.prepare("SELECT id,stage,state,harness,model,created_at,finished_at FROM stage_runs WHERE id=?").get(String((resume as Record<string, unknown>)["stage_run_id"] ?? "")) ?? null : null;
     const attemptRow = db.prepare("SELECT * FROM application_attempts WHERE application_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1").get(applicationId) as Record<string, unknown> | undefined;

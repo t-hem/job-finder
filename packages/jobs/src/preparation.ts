@@ -52,7 +52,7 @@ export class PreparationService {
     const blocked = (code: string, detail: string): PreparationOutcome => this.#block(input, code, detail);
 
     // 1. Evidence must exist, be complete, be fresh, and verify.
-    const snapshot = db.prepare(`SELECT id,purpose,completeness,content_hash,screenshot_hash,captured_at FROM job_snapshots
+    const snapshot = db.prepare(`SELECT id,purpose,completeness,content_hash,lower(hex(screenshot_hash)) AS screenshot_hash,captured_at FROM job_snapshots
       WHERE job_id=? AND completeness='complete' ORDER BY captured_at DESC, rowid DESC LIMIT 1`).get(String(application["job_id"])) as Record<string, unknown> | undefined;
     if (!snapshot) return blocked("missing_evidence", "No complete posting capture exists for this job");
     const capturedAt = Date.parse(String(snapshot["captured_at"]));

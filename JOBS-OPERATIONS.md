@@ -14,7 +14,7 @@ tailoring pass, because the tool bridge does not exist.
 | --- | --- | --- | --- | --- |
 | Switchboard host daemon | 7777 | `switchboard.service` | `~/.switchboard/{host,agents}.json` | Spawns agents. Restarting it is safe. |
 | tmux owner | unix socket | `switchboard-owner.service` | `~/.switchboard/owner.sock` | Owns persistent sessions. **Never restart it** during routine work. |
-| Jobs service | 7780 | *none — started by hand* | `$JOBS_DIR` (default `~/.local/share/switchboard-jobs`) | Linux only, loopback only, its own token. |
+| Jobs service | 7780 | *none — started by hand* | `$JOBS_DIR` (default `data/` in the repository, gitignored) | Linux only, loopback only, its own token. |
 | Jobs client | served by the jobs service | — | — | Static files from `packages/jobs-ui/dist`. |
 
 The jobs service never imports the host's code and the host never imports jobs. They speak

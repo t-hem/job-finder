@@ -56,11 +56,16 @@ CREATE TABLE job_aliases (
  external_id TEXT NOT NULL, original_url TEXT NOT NULL, discovered_at TEXT NOT NULL,
  UNIQUE(source_id,external_id)
 );
+CREATE TABLE screenshots (
+ hash BLOB PRIMARY KEY NOT NULL CHECK(typeof(hash)='blob' AND length(hash)=32),
+ image BLOB NOT NULL CHECK(typeof(image)='blob' AND substr(image,1,4)=X'52494646' AND substr(image,9,4)=X'57454250'),
+ created_at TEXT NOT NULL
+) WITHOUT ROWID;
 CREATE TABLE job_snapshots (
  id TEXT PRIMARY KEY NOT NULL, job_id TEXT NOT NULL REFERENCES jobs(id),
  purpose TEXT NOT NULL CHECK(purpose IN('discovery','tailoring','application_preflight')),
  captured_at TEXT NOT NULL, fetched_url TEXT NOT NULL, final_url TEXT NOT NULL,
- description_text TEXT NOT NULL, screenshot_hash TEXT REFERENCES artifacts(hash),
+ description_text TEXT NOT NULL, screenshot_hash BLOB REFERENCES screenshots(hash),
  content_hash TEXT NOT NULL, capture_version TEXT NOT NULL,
  capture_json TEXT NOT NULL CHECK(json_valid(capture_json)),
  completeness TEXT NOT NULL CHECK(completeness IN('complete','partial','failed')),
@@ -139,7 +144,7 @@ CREATE TABLE application_attempts (
  manifest_json TEXT NOT NULL CHECK(json_valid(manifest_json)),
  preflight_at TEXT NOT NULL, send_started_at TEXT, finished_at TEXT,
  outcome_json TEXT CHECK(outcome_json IS NULL OR json_valid(outcome_json)),
- receipt_hash TEXT REFERENCES artifacts(hash), created_at TEXT NOT NULL
+ receipt_hash TEXT REFERENCES artifacts(hash), receipt_screenshot_hash BLOB REFERENCES screenshots(hash), created_at TEXT NOT NULL
 );
 CREATE TABLE review_decisions (
  id TEXT PRIMARY KEY NOT NULL, subject_type TEXT NOT NULL, subject_id TEXT NOT NULL, subject_version TEXT NOT NULL,
@@ -217,6 +222,6 @@ CREATE TRIGGER attempt_input_immutable BEFORE UPDATE OF id,application_id,idempo
  BEGIN SELECT RAISE(ABORT,'immutable attempt input'); END;
 `;
 /** Append-only tables: no row is ever updated or deleted. */
-export const immutableTables = ["settings_revisions","artifacts","events","source_policies","job_snapshots",
+export const immutableTables = ["settings_revisions","artifacts","screenshots","events","source_policies","job_snapshots",
   "profile_revisions","bullet_revisions","template_revisions","resume_versions","review_decisions","screening_decisions",
   "tool_events","spawner_exchanges"];

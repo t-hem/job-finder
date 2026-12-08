@@ -19,8 +19,8 @@ class StubPage implements PageCapture {
 const captureResult = (overrides: Partial<CaptureOutcome> = {}): CaptureOutcome => ({
   fetchedUrl: "https://jobs.example/post/1", finalUrl: "https://jobs.example/post/1",
   descriptionText: "Platform Engineer. Build reliable systems with Go and Kubernetes every day.",
-  title: "Platform Engineer", screenshot: new Uint8Array([137, 80, 78, 71]), completeness: "complete", warning: null,
-  captureJson: { method: "browser", captureVersion: "1", scrolls: 2, textLength: 71, screenshotBytes: 4 }, ...overrides,
+  title: "Platform Engineer", screenshot: new Uint8Array([...Buffer.from("RIFF\u0000\u0000\u0000\u0000WEBPposting")]), completeness: "complete", warning: null,
+  captureJson: { method: "browser", captureVersion: "1", scrolls: 2, textLength: 71, screenshotBytes: 19, screenshotFormat: "webp", screenshotTruncated: false }, ...overrides,
 });
 
 function fixture(t: TestContext, deps: PostingsDeps = {}) {
@@ -62,10 +62,17 @@ test("URL import stores verified text and screenshot evidence and marks the post
   assert.equal(body.completeness, "complete");
   assert.ok(body.screenshotHash);
   assert.equal(store.db.prepare("SELECT state FROM applications WHERE job_id=?").get(body.jobId)!.state, "captured");
-  const download = await app.inject({ url: `/api/artifacts/${body.screenshotHash}`, headers });
+  // The screenshot is a row in the screenshots table (hash key, WebP bytes), not a file.
+  assert.equal(store.db.prepare("SELECT count(*) AS n FROM artifacts WHERE purpose='screenshot'").get()!.n, 0);
+  const row = store.db.prepare("SELECT length(hash) AS keyBytes, created_at FROM screenshots WHERE hash=?").get(Buffer.from(body.screenshotHash, "hex"))!;
+  assert.equal(row.keyBytes, 32);
+  const download = await app.inject({ url: `/api/screenshots/${body.screenshotHash}`, headers });
   assert.equal(download.statusCode, 200);
+  assert.equal(download.headers["content-type"], "image/webp");
   assert.match(String(download.headers["content-disposition"]), /attachment/);
-  assert.deepEqual([...download.rawPayload], [137, 80, 78, 71]);
+  assert.deepEqual([...download.rawPayload], [...Buffer.from("RIFF\u0000\u0000\u0000\u0000WEBPposting")]);
+  assert.equal((await app.inject({ url: `/api/screenshots/${"0".repeat(64)}`, headers })).statusCode, 404);
+  assert.throws(() => store.db.exec("DELETE FROM screenshots"), /immutable/);
 });
 
 test("URL import reports an unavailable browser instead of pretending to capture", async t => {

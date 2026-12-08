@@ -23,7 +23,7 @@ function fixture(t: TestContext) {
   const library = new Library(db, () => NOW);
   const { jobId } = postings.ingest({ adapterId: "fixture", company: "Acme", title: "Engineer", originalUrl: "https://acme.example/1", descriptionText: "Body", provenance: "browser" });
   const snapshotId = postings.recordSnapshot({ jobId, purpose: "discovery", fetchedUrl: "u", finalUrl: "u", descriptionText: "Posting body",
-    screenshot: Buffer.from("png"), captureVersion: "browser:1", capture: {}, completeness: "complete" }).snapshotId;
+    screenshot: Buffer.from("RIFF\u0000\u0000\u0000\u0000WEBPfixture"), captureVersion: "browser:1", capture: {}, completeness: "complete" }).snapshotId;
   const profile = library.addProfile({ profileId: "primary", data: { contact: { name: "Ada" }, facts: [], suggestions: [] } });
   const template = library.addTemplate({ templateId: "base", data: { name: "Base", sections: [{ id: "summary", title: "Summary", type: "facts", factKeys: ["summary"], optional: true }] } });
   const applicationId = String(db.prepare("SELECT id FROM applications WHERE job_id=?").get(jobId)!.id);
@@ -92,6 +92,15 @@ test("an export reconstructs offline, and later profile changes cannot rewrite i
   assert.ok(first.manifest.artifacts.length >= 3, "the export includes the resume, evidence and receipt artifacts");
   const reconstructed = Records.reconstruct(first.directory);
   assert.equal(reconstructed.verifiedArtifacts, first.manifest.artifacts.length);
+  // The posting screenshot comes out of the database as a verified .webp file, and the record
+  // names it by its hex hash.
+  const screenshotHash = (reconstructed.record["snapshots"] as Record<string, unknown>[])[0]!["screenshot_hash"];
+  assert.match(String(screenshotHash), /^[0-9a-f]{64}$/);
+  assert.deepEqual(first.manifest.screenshots.map(entry => entry.hash), [screenshotHash]);
+  assert.equal(reconstructed.verifiedScreenshots, 1);
+  fs.writeFileSync(path.join(first.directory, "screenshots", `${String(screenshotHash)}.webp`), "tampered");
+  assert.throws(() => Records.reconstruct(first.directory), /Screenshot .* altered/);
+  fs.writeFileSync(path.join(first.directory, "screenshots", `${String(screenshotHash)}.webp`), f.db.prepare("SELECT image FROM screenshots").get()!.image as Uint8Array);
   assert.equal(reconstructed.record["application"]!["id"], f.applicationId);
 
   // Editing the career library afterwards must not change the exported history.

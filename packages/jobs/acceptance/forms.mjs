@@ -86,7 +86,7 @@ const postings = new Postings(store.db, artifacts, now);
 const library = new Library(store.db, now);
 const { jobId } = postings.ingest({ adapterId: 'fixture', company: 'Acme', title: 'Engineer', originalUrl: 'https://acme.example/1', descriptionText: 'Body', provenance: 'browser' });
 const snapshotId = postings.recordSnapshot({ jobId, purpose: 'discovery', fetchedUrl: 'u', finalUrl: 'u', descriptionText: 'Body',
-  screenshot: Buffer.from('png'), captureVersion: 'browser:1', capture: {}, completeness: 'complete' }).snapshotId;
+  screenshot: Buffer.from('RIFF\u0000\u0000\u0000\u0000WEBPfixture'), captureVersion: 'browser:1', capture: {}, completeness: 'complete' }).snapshotId;
 const profile = library.addProfile({ profileId: 'primary', data: { contact: { name: 'Ada' }, facts: [], suggestions: [] } });
 const template = library.addTemplate({ templateId: 'base', data: { name: 'Base', sections: [{ id: 'summary', title: 'Summary', type: 'facts', factKeys: ['summary'], optional: true }] } });
 const resumeHash = artifacts.put(Buffer.from(resumeText, 'utf8'), 'text/plain', 'resume-text').hash;

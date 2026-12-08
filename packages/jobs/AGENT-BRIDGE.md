@@ -82,7 +82,6 @@ The request carries everything, and nothing in it points at this machine's files
 {
   "harness": "pi",
   "model": "openrouter/deepseek/deepseek-v4.1-flash",
-  "cwd": "<spawner.agentCwd, default <data>/stages/<stageRunId>>",
   "label": "jobs:<application>:<stage>:<sessionId>",
   "prompt": "<persona + skills + instructions + 'call get_task first…'>",
   "mcpServers": [{ "name": "job-finder", "transport": "http", "url": "<bridge URL>",
@@ -92,13 +91,14 @@ The request carries everything, and nothing in it points at this machine's files
 }
 ```
 
-A spawner needs only `POST /sessions` (returning an `id`) and `DELETE /sessions/:id`. The
-spawner translates the request for its harness. **Switchboard does not yet honour `model`,
-`prompt`, `mcpServers` or `tools`.** That work belongs in Switchboard.
+There is no `cwd`: the agent reads and writes nothing on disk, everything goes through MCP, so
+no working directory is sent and none is created here. A spawner needs only `POST /sessions`
+(returning an `id`) and `DELETE /sessions/:id`. The
+spawner translates the request for its harness. **Switchboard does not yet accept this request**: it still takes `agent` instead of
+`harness`, requires `cwd`, and ignores `model`, `prompt`, `mcpServers` and `tools`. That work belongs in Switchboard.
 
 Settings (`spawner`):
 - `bridgeUrl`: the MCP address agents use. Default `http://127.0.0.1:<port>/mcp`.
-- `agentCwd`
 - `maxConcurrent`: default 4.
 - `idleMinutes`: default 30.
 - `autoResume`: default off.

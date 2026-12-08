@@ -17,8 +17,6 @@ export type Settings = {
   spawner: { provider: string; baseUrl: string;
     /** MCP address agents use to reach the run bridge; default is this service on loopback. */
     bridgeUrl?: string;
-    /** Working directory for spawned agents; default is a directory per stage run. */
-    agentCwd?: string;
     /** At most this many agent sessions working at once; idle ones do not count. */
     maxConcurrent: number;
     /** A session with no tool call for this long counts as idle: shown, resumable, not counted. */
@@ -46,11 +44,10 @@ export const settingsSchema = object({
     provider:{type:"string",pattern:"^[a-z0-9][a-z0-9-]{0,31}$"},
     baseUrl:{type:"string",format:"uri",pattern:"^https?://",maxLength:2048},
     bridgeUrl:{type:"string",format:"uri",pattern:"^https?://",maxLength:2048},
-    agentCwd:{type:"string",pattern:"^/",minLength:1,maxLength:4096},
     maxConcurrent:{type:"integer",minimum:1,maximum:100},
     idleMinutes:{type:"integer",minimum:1,maximum:10080},
     autoResume:{type:"boolean"},
-  }, ["bridgeUrl","agentCwd"]),
+  }, ["bridgeUrl"]),
   personaDirectory:{type:"string",pattern:"^/",minLength:1,maxLength:4096},
 });
 export const settingsUpdateSchema = object({
