@@ -118,7 +118,7 @@ try {
   assert.equal(seen.file.sha256, resumeHash, 'the server saw the exact resume bytes');
   assert.equal(seen.file.size, Buffer.byteLength(resumeText));
   const manifest = first.manifest;
-  assert.equal(manifest.uploads[0].artifactHash, resumeHash);
+  assert.equal(manifest.uploads[0].hash, resumeHash);
   assert.equal(manifest.snapshotId, snapshotId);
   assert.equal(manifest.resumeVersionId, resumeId);
 

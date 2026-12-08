@@ -34,7 +34,7 @@ class FakeSession implements FormSession {
 
 const adapter = createApplicationAdapter("fixture-form");
 const context = (session?: FormSession) => ({ http: { async get() { throw new Error("no network"); } }, allowPrivate: false, session });
-const file = { field: "resume", artifactHash: "b".repeat(64), filename: "resume-1.txt", mimeType: "text/plain", localPath: "/tmp/resume-1.txt" };
+const file = { field: "resume", hash: "b".repeat(64), filename: "resume-1.txt", mimeType: "text/plain", localPath: "/tmp/resume-1.txt" };
 
 test("the browser-backed adapter requires a session and honours the site's own flags", async () => {
   await assert.rejects(() => adapter.inspect("https://forms.example/apply", context()), /supervised browser session/);
@@ -56,7 +56,7 @@ test("preparing fills the form, uploads the exact file, and only previews", asyn
   assert.equal(session.previews, 1);
   // Evidence is what the page shows after filling, and it keeps the exact artifact hash.
   assert.deepEqual(prepared.filled.map(f => f.field).sort(), ["name", "remote", "workAuth"]);
-  assert.equal(prepared.uploads[0]!.artifactHash, file.artifactHash);
+  assert.equal(prepared.uploads[0]!.hash, file.hash);
 });
 
 test("a checkbox is filled with the operator's answer, never ticked by default", async () => {

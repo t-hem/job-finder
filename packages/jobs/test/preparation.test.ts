@@ -7,7 +7,7 @@ import { SettingsStore } from "../src/store.js";
 import { Library } from "../src/library.js";
 import { Postings } from "../src/postings.js";
 import { PreparationService } from "../src/preparation.js";
-import { resumeUpload } from "../src/evidence.js";
+import { releaseUpload, resumeUpload } from "../src/evidence.js";
 import { createApplicationAdapter, applicationAdapterIds, FixtureApplicationAdapter, registerApplicationAdapter, type FormField } from "../src/adapters/application.js";
 import type { HttpClient } from "../src/net.js";
 import { ResumeTexts, hashKey } from "../src/texts.js";
@@ -46,7 +46,7 @@ function fixture(t: TestContext, options: { maxCaptureAgeMs?: number; withSnapsh
 const run = (id: string, options: Record<string, unknown> = {}, answers: Record<string, string> = {}) =>
   ({ applicationId: id, adapterId: "fixture", adapterOptions: { fields: uniFields, ...options }, formUrl: "https://forms.example/apply", answers, settingsRevision: 1, allowPrivate: false });
 
-test("staging a new resume cannot replace bytes held by an in-flight browser", t => {
+test("an upload copy belongs to one browser session and is deleted after it", t => {
   const f = fixture(t);
   const texts = new ResumeTexts(f.store.db);
   const a = resumeUpload(f.store.db, f.dir, f.applicationId, texts.put("first resume"));
@@ -54,6 +54,15 @@ test("staging a new resume cannot replace bytes held by an in-flight browser", t
   assert.notEqual(a.localPath, b.localPath);
   assert.equal(fs.readFileSync(a.localPath, "utf8"), "first resume");
   assert.equal(fs.readFileSync(b.localPath, "utf8"), "second resume");
+  // Two sessions with the same résumé still get separate copies, so one cleanup cannot
+  // delete the file another browser is about to upload.
+  const c = resumeUpload(f.store.db, f.dir, f.applicationId, texts.put("first resume"));
+  assert.notEqual(path.dirname(a.localPath!), path.dirname(c.localPath!));
+  releaseUpload(a);
+  assert.equal(fs.existsSync(a.localPath!), false);
+  assert.equal(fs.readFileSync(c.localPath!, "utf8"), "first resume");
+  releaseUpload(b); releaseUpload(c);
+  assert.deepEqual(fs.readdirSync(path.join(f.dir, "uploads")), []);
 });
 
 test("application adapters are a registry with an honest manual default", () => {
@@ -64,17 +73,18 @@ test("application adapters are a registry with an honest manual default", () => 
 });
 
 test("a clean preparation records a draft manifest and reuses it on repeat", async (t) => {
-  const { store, preparation, applicationId, snapshotId } = fixture(t);
+  const { store, dir, preparation, applicationId, snapshotId } = fixture(t);
   const first = await preparation.prepare(run(applicationId, {}, { name: "Ada", workAuth: "yes" }));
   assert.equal(first.state, "draft", first.detail);
   assert.ok(first.attemptId);
   const manifest = first.manifest as Record<string, unknown>;
   assert.equal(manifest["snapshotId"], snapshotId);
   assert.match(String(manifest["manifestHash"]), /^[a-f0-9]{64}$/);
-  assert.equal(manifest["uploads"][0].artifactHash, store.db.prepare("SELECT lower(hex(text_hash)) AS h FROM resume_versions WHERE id='resume-1'").get()!.h);
+  assert.equal(manifest["uploads"][0].hash, store.db.prepare("SELECT lower(hex(text_hash)) AS h FROM resume_versions WHERE id='resume-1'").get()!.h);
   assert.equal(store.db.prepare("SELECT state FROM applications WHERE id=?").get(applicationId)!.state, "review_required");
   assert.equal(store.db.prepare("SELECT count(*) AS n FROM application_attempts").get()!.n, 1);
   assert.equal(store.db.prepare("SELECT count(*) AS n FROM source_policies").get()!.n, 1);
+  assert.deepEqual(fs.readdirSync(path.join(dir, "uploads")), [], "the upload copy is gone once the preparation is over");
 
   const again = await preparation.prepare(run(applicationId, {}, { name: "Ada", workAuth: "yes" }));
   assert.equal(again.created, false);

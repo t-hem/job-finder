@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { randomUUID } from "node:crypto";
 import { digest } from "./digest.js";
 import { ResumeTexts } from "./texts.js";
 import type { FileUpload } from "./adapters/application.js";
@@ -15,16 +16,22 @@ export const resumeFilename = (applicationId: string): string => `resume-${appli
 
 /**
  * The résumé as a site receives it. The text lives in the database; a browser can only upload
- * a file, so a verified copy is written to data/uploads under the application's own name, and
- * the upload records the hash the bytes must match. `bytes` may be passed when the caller has
- * already read and verified them.
+ * a file, so a verified copy is written to its own folder under data/uploads, named for the
+ * application, and the upload records the hash the bytes must match. `bytes` may be passed
+ * when the caller has already read and verified them. The copy exists only while a browser
+ * needs it: call releaseUpload once the session is closed.
  */
 export function resumeUpload(db: DatabaseSync, dataDir: string, applicationId: string, hash: string,
   bytes: Buffer = Buffer.from(new ResumeTexts(db).read(hash), "utf8")): FileUpload {
-  // Concurrent preparations must not overwrite the bytes another browser will upload.
-  const directory = path.join(dataDir, "uploads", digest(bytes));
+  // A folder per call, so concurrent sessions never overwrite or delete each other's file.
+  const directory = path.join(dataDir, "uploads", randomUUID());
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const file = path.join(directory, resumeFilename(applicationId));
   fs.writeFileSync(file, bytes, { mode: 0o600 });
-  return { field: "resume", artifactHash: hash, filename: resumeFilename(applicationId), mimeType: "text/plain", localPath: file };
+  return { field: "resume", hash, filename: resumeFilename(applicationId), mimeType: "text/plain", localPath: file };
+}
+
+/** Deletes the copy resumeUpload wrote, once no browser needs it. */
+export function releaseUpload(upload: FileUpload | undefined): void {
+  if (upload?.localPath) fs.rmSync(path.dirname(upload.localPath), { recursive: true, force: true });
 }

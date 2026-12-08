@@ -224,6 +224,7 @@ try{
  assert.match(nativeSeen.lastNative,/Ada Lovelace/);
  assert.match(nativeSeen.lastNative,new RegExp(`filename="resume-${apps.native.slice(0,8)}\\.txt"`));
 
+ assert.deepEqual(fs.readdirSync(path.join(dir,'uploads')),[],'no résumé copy outlives the browser session that uploaded it');
  console.log('submission acceptance: ALL PASS');
 }finally{
  for(const child of children)await stop(child);

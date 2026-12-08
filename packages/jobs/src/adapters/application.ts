@@ -12,7 +12,7 @@ export type ApplicationCapabilities = { prepare: boolean; fill: boolean; upload:
 export type FormFieldType = "text" | "email" | "tel" | "url" | "textarea" | "select" | "checkbox" | "file" | "hidden";
 export type FormField = { name: string; label: string; type: FormFieldType; required: boolean; options?: string[]; accept?: string[] };
 export type FormInspection = { formUrl: string; finalUrl: string; fields: FormField[]; captcha: boolean; automationForbidden: boolean };
-export type FileUpload = { field: string; artifactHash: string; filename: string; mimeType: string; /** Local artifact path the browser must upload; absent for in-process adapters. */ localPath?: string };
+export type FileUpload = { field: string; /** SHA-256 of the bytes, as 64 hex characters. */ hash: string; filename: string; mimeType: string; /** Local file the browser must upload (a copy under data/uploads); absent for in-process adapters. */ localPath?: string };
 export type PreparedForm = { filled: { field: string; value: string }[]; uploads: FileUpload[]; missing: string[]; note?: string };
 
 /** What the page actually shows after filling: evidence, not the values the adapter intended. */

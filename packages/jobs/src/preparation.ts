@@ -9,7 +9,8 @@ import { AUTO_REASON, Reviews } from "./reviews.js";
 import { reviewPolicy } from "./applications.js";
 import type { HttpClient } from "./net.js";
 import { createApplicationAdapter, type ApplicationAdapter, type FormSession } from "./adapters/application.js";
-import { MAX_CAPTURE_AGE_MS, jsonDigest as digest, resumeUpload } from "./evidence.js";
+import { MAX_CAPTURE_AGE_MS, jsonDigest as digest, releaseUpload, resumeUpload } from "./evidence.js";
+import type { FileUpload } from "./adapters/application.js";
 import { policyScope } from "./policies.js";
 import { assertApplicationEditable } from "./applications.js";
 import { enterStage, finishStage } from "./history.js";
@@ -83,6 +84,7 @@ export class PreparationService {
 
     const session = this.deps.createSession?.() ?? undefined;
     const context = { http: this.deps.http, allowPrivate: input.allowPrivate === true, session };
+    let upload: FileUpload | undefined;
     try {
       let inspection;
       try { inspection = await adapter.inspect(input.formUrl, context); }
@@ -90,7 +92,7 @@ export class PreparationService {
       if (inspection.captcha) return this.#handoff(input, adapter, "captcha", "The form presents a CAPTCHA; complete it manually", snapshot, resumeId, inspection.formUrl);
       if (inspection.automationForbidden) return this.#handoff(input, adapter, "forbidden_automation", "Automation is not permitted for this target", snapshot, resumeId, inspection.formUrl);
 
-      const upload = resumeUpload(db, this.deps.dir, String(application["id"]), String(resume["text_hash"]), resumeBytes);
+      upload = resumeUpload(db, this.deps.dir, String(application["id"]), String(resume["text_hash"]), resumeBytes);
       const prepared = await adapter.prepare({ inspection, answers: input.answers, resume: upload }, context);
       if (prepared.missing.length) return blocked("unsupported_required_fields", `Required fields could not be filled: ${prepared.missing.join(", ")}`);
 
@@ -100,7 +102,9 @@ export class PreparationService {
         resumeVersionId: resumeId, resumeTextHash: resume["text_hash"], resumeBytes: resumeBytes.byteLength,
         settingsRevision: input.settingsRevision, adapterId: adapter.id, adapterVersion: adapter.version,
         formUrl: inspection.formUrl, finalUrl: inspection.finalUrl, fields: inspection.fields,
-        filled: prepared.filled, uploads: prepared.uploads, answers: input.answers,
+        filled: prepared.filled, answers: input.answers,
+        // What was uploaded, not where the temporary copy lived (it is deleted after the session).
+        uploads: prepared.uploads.map(({ localPath: _localPath, ...upload }) => upload),
         preparedAt: new Date(this.now()).toISOString(), status: "draft",
       };
       const manifestHash = digest(manifest);
@@ -148,6 +152,7 @@ export class PreparationService {
     } finally {
       // The supervised browser session never outlives one preparation.
       await session?.close().catch(() => undefined);
+      releaseUpload(upload);
     }
   }
 

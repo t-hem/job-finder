@@ -119,7 +119,8 @@ there is no window where a reference exists without its content.
 
 The only files under the data directory besides the database are `service.json`, the
 supervised browser's profile, and `uploads/`, where a verified copy of a résumé text is
-written under the application's own name because a browser can only upload a file.
+written under the application's own name because a browser can only upload a file; each copy
+is deleted as soon as the browser session that used it closes.
 
 Lease clocks use this machine's wall clock; a clock change can delay expiry or trigger
 conservative reconciliation. Fences remain necessary even on one machine.

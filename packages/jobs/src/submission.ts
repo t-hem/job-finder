@@ -9,7 +9,8 @@ import { AUTO_REASON } from "./reviews.js";
 import type { HttpClient } from "./net.js";
 import { Policies, type Policy } from "./policies.js";
 import { createApplicationAdapter, type ApplicationAdapter, type FormSession, type SubmitOutcome } from "./adapters/application.js";
-import { MAX_CAPTURE_AGE_MS, resumeUpload } from "./evidence.js";
+import { MAX_CAPTURE_AGE_MS, releaseUpload, resumeUpload } from "./evidence.js";
+import type { FileUpload } from "./adapters/application.js";
 import { isWebp, Screenshots, screenshotHex, screenshotKey } from "./screenshots.js";
 import { enterStage, finishStage, receiptArtifact } from "./history.js";
 import { Receipts, ResumeTexts, hashKey } from "./texts.js";
@@ -93,6 +94,7 @@ export class SubmissionService {
     // 4. Send, then record exactly what came back.
     let result: SubmitOutcome;
     let tracked: ReturnType<typeof trackSubmit> | undefined;
+    let resume: FileUpload | undefined;
     try {
       tracked = this.createSession ? trackSubmit(this.createSession(), () => {
         // Preparing the browser can take time. Recheck pause/policy/evidence at the
@@ -102,7 +104,7 @@ export class SubmissionService {
         const gate = this.#gates(attempt, applicationId, formUrl, adapter, db, true) ?? this.#evidence(manifest, db);
         if (gate) throw new NothingSentError(gate.code, gate.detail, false);
       }) : undefined;
-      const resume = resumeUpload(this.deps.db, this.deps.dir, applicationId, String(manifest["resumeTextHash"]));
+      resume = resumeUpload(this.deps.db, this.deps.dir, applicationId, String(manifest["resumeTextHash"]));
       result = await adapter.submit({ attemptId, formUrl, idempotencyKey: String(attempt["idempotency_key"]),
         answers: (manifest["answers"] ?? {}) as Record<string, string>, resume }, { http: this.deps.http, allowPrivate: this.deps.allowPrivate === true, session: tracked?.session });
     } catch (error) {
@@ -124,6 +126,7 @@ export class SubmissionService {
       return { attemptId, state: currentState, outcome: null, receiptHash: null, externalId: null, blocked: { code, detail } };
     } finally {
       await tracked?.session.close().catch(() => undefined);
+      releaseUpload(resume);
     }
     return this.#recordOutcome(attemptId, applicationId, result);
   }
