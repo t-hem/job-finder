@@ -29,6 +29,7 @@ export type SpawnerCreateRequest = {
 export interface AgentSpawner {
   readonly provider: string;
   create?(request:SpawnerCreateRequest, signal?:AbortSignal): Promise<SpawnerSession>;
+  receipt?(key:string):Promise<{id:string;status:string}|null>;
   stop?(id:string, signal?:AbortSignal): Promise<void>;
 }
 /** One HTTP request to a spawner and what came back, for the exchange log. */
@@ -49,19 +50,26 @@ export class SwitchboardSpawner implements AgentSpawner {
     if (!options.token) throw new AppError("missing_secret","Spawner credentials have not been configured");
   }
   async create(request:SpawnerCreateRequest, signal?:AbortSignal): Promise<SpawnerSession> {
-    const value = await this.#send("/sessions", "POST", {
+    const value = await this.#send("/tasks", "POST", {
       harness:request.harness, label:request.label,
       ...(request.model?{model:request.model}:{}), ...(request.prompt?{prompt:request.prompt}:{}),
       ...(request.mcpServers?.length?{mcpServers:request.mcpServers}:{}), ...(request.tools?{tools:request.tools}:{}),
-      ...(request.cols?{cols:request.cols}:{}), ...(request.rows?{rows:request.rows}:{}),
       ...(request.idempotencyKey?{idempotencyKey:request.idempotencyKey}:{}),
     }, signal);
     return normalizeSession(value);
   }
+  async receipt(key:string):Promise<{id:string;status:string}|null>{
+    const value=await this.#send("/task-receipts/"+encodeURIComponent(key),"GET",undefined,undefined,true);
+    if(value===null)return null;
+    const {id}=normalizeSession(value);
+    const status=(value as Record<string,unknown>).status;
+    if(typeof status!=="string")throw new AppError("spawner_protocol","Invalid task receipt",502);
+    return {id,status};
+  }
   async stop(id:string, signal?:AbortSignal): Promise<void> {
     await this.#send(`/sessions/${encodeURIComponent(id)}`, "DELETE", undefined, signal);
   }
-  async #send(route:string, method:string, body:unknown, signal?:AbortSignal): Promise<unknown> {
+  async #send(route:string, method:string, body:unknown, signal?:AbortSignal, missing=false): Promise<unknown> {
     const timeout = AbortSignal.timeout(15000);
     let response: Response;
     try {
@@ -71,7 +79,8 @@ export class SwitchboardSpawner implements AgentSpawner {
         signal:signal ? AbortSignal.any([signal,timeout]) : timeout, redirect:"error",
       });
     } catch { throw new AppError("spawner_unavailable","Spawner request failed or was cancelled",503); }
-    if (!response.ok) throw new AppError(response.status===401?"spawner_auth":"spawner_rejected",`Spawner rejected the request (${response.status})`,503);
+    if (missing && response.status===404)return null;
+    if (!response.ok) throw new AppError(response.status===401?"spawner_auth":response.status>=500?"spawner_unavailable":"spawner_rejected",`Spawner rejected the request (${response.status})`,503);
     if (response.status === 204) return null;
     try { return await response.json(); } catch { throw new AppError("spawner_protocol","Invalid spawner response",502); }
   }

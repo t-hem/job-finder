@@ -1,13 +1,13 @@
 import { DatabaseSync } from "node:sqlite";
 import { defaultSettings } from "./settings.js";
-import { schema, immutableTables } from "./schema.js";
+import { schema, immutableTables, pendingSubmissions } from "./schema.js";
 
 /**
  * One schema, created whole on a new database. Pre-release databases (versions 1–5, built
  * from the old task/agent-run model) are refused rather than migrated: start a fresh data
  * directory and re-import the library.
  */
-export const SCHEMA_VERSION = 9;
+export const SCHEMA_VERSION = 10;
 /**
  * Runs `action` atomically. Nested calls join the enclosing transaction, so composite
  * workflow steps (accept a result, open its review, queue the next stage) commit together.
@@ -23,12 +23,19 @@ export function openDatabase(file:string): DatabaseSync {
   try {
     const version=Number(db.prepare("PRAGMA user_version").get()!["user_version"]);
     if(version>SCHEMA_VERSION)throw new Error(`Jobs schema ${version} is newer than this app (${SCHEMA_VERSION}); refusing to open it`);
-    if(version>0&&version<SCHEMA_VERSION)throw new Error(`Jobs schema ${version} is a pre-release layout that is no longer supported; move the data directory aside and start fresh (export the library first)`);
+    if(version>0&&version<9)throw new Error(`Jobs schema ${version} is a pre-release layout that is no longer supported; move the data directory aside and start fresh (export the library first)`);
     if(version===0 && db.prepare("SELECT name FROM sqlite_master WHERE type='table'").get())throw new Error("Unversioned nonempty jobs database; inspect before use");
     db.exec("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;");
     transaction(db,()=>{
       // Re-read under the write lock: another process may have just created it.
-      if(Number(db.prepare("PRAGMA user_version").get()!["user_version"])===SCHEMA_VERSION)return;
+      const lockedVersion=Number(db.prepare("PRAGMA user_version").get()!["user_version"]);
+      if(lockedVersion===SCHEMA_VERSION)return;
+      if(lockedVersion===9){
+        db.exec(pendingSubmissions);
+        db.exec("INSERT INTO stage_submissions SELECT id,NULL,0 FROM agent_sessions WHERE provider='switchboard' AND state='requested' AND external_id IS NULL");
+        db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`);
+        return;
+      }
       db.exec(schema);
       for(const table of immutableTables){
         // Identifiers are a compile-time allowlist, never request input.

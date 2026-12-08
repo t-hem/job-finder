@@ -84,7 +84,7 @@ for(const provider of ["switchboard","alternative"]){
   const fixtureFetch:typeof fetch=async(url,init)=>{
    calls++;assert.equal((init?.headers as Record<string,string>)["Authorization"],"Bearer private");
    const route=new URL(String(url)).pathname;
-   if(route==="/sessions"&&init?.method==="POST")return Response.json({id:"one",label:"fixture",status:"running"},{status:201});
+   if(route==="/tasks"&&init?.method==="POST")return Response.json({id:"one",label:"fixture",status:"running"},{status:201});
    if(route==="/sessions/one"&&init?.method==="DELETE")return new Response(null,{status:204});
    return new Response("",{status:404});
   };

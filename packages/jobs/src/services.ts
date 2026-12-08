@@ -59,12 +59,12 @@ export function createServices(config: ServiceConfig, store: SettingsStore, dir:
     if (deps.spawner) handle = deps.spawner({ provider, baseUrl });
     else if (config.spawnerToken || TOKENLESS_PROVIDERS.has(provider)) {
       handle = { provider, instance: baseUrl, spawner: createSpawner(provider, { baseUrl, token: config.spawnerToken ?? "",
-        onExchange: exchange => logExchange(db, provider, baseUrl, exchange) }) };
+        onExchange: exchange => {if(new URL(exchange.url).pathname.includes("/task-receipts/"))return;logExchange(db, provider, baseUrl, exchange);} }) };
     }
     spawnerCache = { revision, handle };
     return handle;
   };
-  const engine = new StageEngine({ db, store, library, renderer, reviews, applications, now, spawner,
+  const engine = new StageEngine({ db, store, library, renderer, reviews, applications, now, spawner, submissionSecret:config.token,
     bridgeUrl: () => store.current().value.spawner.bridgeUrl ?? `http://127.0.0.1:${config.port}/mcp`,
     toolNames: (stage, personaTools) => bridgeTools(stage, personaTools).map(tool => tool.name) });
   const bridge = new RunBridge({ db, library, renderer, engine: () => engine, now });

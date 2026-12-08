@@ -47,7 +47,7 @@ export function restoreBackup(source:string,destination:string):void{
   const target=path.resolve(destination);if(fs.existsSync(target))throw new Error("Restore requires a new, nonexistent data directory");
   const archive=path.resolve(source),database=path.join(archive,"jobs.sqlite");
   const raw=JSON.parse(fs.readFileSync(path.join(archive,"manifest.json"),"utf8")) as Partial<Manifest>;
-  if(raw.formatVersion!==2||raw.schemaVersion!==SCHEMA_VERSION||
+  if(raw.formatVersion!==2||(raw.schemaVersion!==SCHEMA_VERSION && raw.schemaVersion!==9)||
       typeof raw.databaseHash!=="string"||digest(fs.readFileSync(database))!==raw.databaseHash)throw new Error("Unsupported or corrupt backup manifest/database");
   const snapshot=new DatabaseSync(database,{readOnly:true});
   try{
@@ -64,7 +64,7 @@ export function restoreBackup(source:string,destination:string):void{
         // Session tokens belong to the original service: none of them works against the copy.
         // Stages keep their progress and can be resumed or handed off once jobs are re-enabled.
         const revoked=Number(store.db.prepare("UPDATE agent_sessions SET state='closed',closed_at=? WHERE state IN('requested','open')").run(new Date().toISOString()).changes);
-        store.db.exec("DELETE FROM scheduler_lock");
+        store.db.exec("DELETE FROM scheduler_lock; DELETE FROM stage_submissions");
         event(store.db,"archive.restored","database","main",{databaseHash:raw.databaseHash,dispatch:"disabled",sessionsRevoked:revoked});
       });
     }finally{store.close();}

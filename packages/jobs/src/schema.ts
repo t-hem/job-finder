@@ -7,6 +7,9 @@
  * has its own token, and starting a new one revokes the last, so a crashed or exhausted
  * agent is replaced without losing the stage's progress.
  */
+export const pendingSubmissions = `CREATE TABLE stage_submissions(
+  session_id TEXT PRIMARY KEY REFERENCES agent_sessions(id), request_json TEXT CHECK(request_json IS NULL OR json_valid(request_json)), retry_at INTEGER NOT NULL
+);`;
 export const schema = `
 CREATE TABLE settings_revisions (
  revision INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL,
@@ -120,6 +123,7 @@ CREATE TABLE agent_sessions (
  reason TEXT NOT NULL, error TEXT, created_at TEXT NOT NULL, closed_at TEXT, last_activity_at INTEGER,
  UNIQUE(stage_run_id,sequence)
 );
+${pendingSubmissions}
 CREATE TABLE resume_versions (
  id TEXT PRIMARY KEY NOT NULL, job_snapshot_id TEXT NOT NULL REFERENCES job_snapshots(id),
  profile_revision_id TEXT NOT NULL REFERENCES profile_revisions(id), template_revision_id TEXT NOT NULL REFERENCES template_revisions(id),

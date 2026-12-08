@@ -51,6 +51,7 @@ export const hashToken = (token: string): string => createHash("sha256").update(
 export type Row = Record<string, unknown>;
 export type SpawnerHandle = { spawner: AgentSpawner; provider: string; instance: string };
 export type StageDeps = {
+  submissionSecret:string;
   db: DatabaseSync; store: SettingsStore; library: Library; renderer: ResumeRenderer; reviews: Reviews; applications: Applications;
   /** The configured spawner, rebuilt when settings change; null when it cannot be built (no token). */
   spawner: () => SpawnerHandle | null;
