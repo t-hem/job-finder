@@ -27,7 +27,7 @@ import type { AgentSpawner, SpawnerCreateRequest } from "./adapters/spawner.js";
  * its review and creates the next stage, in one transaction. A session that crashed, ran out
  * of tokens or was closed is simply replaced (resume or handoff): the new session gets a new
  * token, the old token stops working, and the stage's progress is rebuilt from its recorded
- * tool calls. Nothing is ever polled.
+ * tool calls. Receipt lookup reconciles an uncertain create or checks an idle task before replacement.
  */
 
 export type StageName = "assemble" | "edit";
@@ -126,6 +126,8 @@ export class StageEngine {
       if (!run) throw new AppError("stage_missing", "Stage run not found", 404);
       if (!ACTIVE_STATES.includes(String(run["state"]))) throw new AppError("stage_closed", `This stage is ${String(run["state"])}; there is nothing left to work on`, 409);
       const replaced = db.prepare("SELECT * FROM agent_sessions WHERE stage_run_id=? AND state IN('requested','open')").all(stageRunId) as Row[];
+      if(reason==="dispatch" && (run.state!=="pending" || (recoverable && replaced.length)))
+        throw new AppError("stage_already_dispatched","This stage already has a dispatch in progress",409);
       const time = this.iso();
       db.prepare("UPDATE agent_sessions SET state='replaced',closed_at=? WHERE stage_run_id=? AND state IN('requested','open')").run(time, stageRunId);
       const sequence = Number((db.prepare("SELECT coalesce(max(sequence),0)+1 AS n FROM agent_sessions WHERE stage_run_id=?").get(stageRunId) as Row)["n"]);
@@ -257,7 +259,7 @@ export class StageEngine {
     return { run, session };
   }
 
-  /** Records that the session is alive; the only liveness signal there is. */
+  /** Record stage activity independently of the task or PTY lifecycle. */
   touch(session: Row): void {
     const now = this.now();
     this.deps.db.prepare("UPDATE agent_sessions SET last_activity_at=? WHERE id=?").run(now, String(session["id"]));
@@ -297,12 +299,15 @@ export class StageEngine {
       slots--;
     }
     if (!settings.spawner.autoResume || slots <= 0) return outcome;
-    const idle = db.prepare(`SELECT id FROM stage_runs WHERE state='dispatched' AND coalesce(last_activity_at,0)<? AND auto_resumes<? ORDER BY last_activity_at LIMIT ?`)
-      .all(idleBefore, MAX_AUTO_RESUMES, slots) as Row[];
+    const idle = db.prepare(`SELECT id FROM stage_runs WHERE state='dispatched' AND coalesce(last_activity_at,0)<? AND auto_resumes<? AND available_at<=? ORDER BY last_activity_at LIMIT ?`)
+      .all(idleBefore, MAX_AUTO_RESUMES, this.now(), slots) as Row[];
     for (const row of idle) {
       const session=db.prepare("SELECT * FROM agent_sessions WHERE stage_run_id=? ORDER BY sequence DESC LIMIT 1").get(String(row.id));
-      if(handle.spawner.receipt && session?.provider===handle.provider){
-        if(session.instance!==handle.instance || !session.external_id)continue;
+      if(session && (session.provider!==handle.provider || session.instance!==handle.instance || handle.spawner.receipt)){
+        // available_at also schedules the next idle check. A paused or unreachable
+        // task should neither occupy every scan nor trigger a receipt GET on every tick.
+        db.prepare("UPDATE stage_runs SET available_at=? WHERE id=? AND state='dispatched'").run(this.now()+60000,String(row.id));
+        if(session.provider!==handle.provider || session.instance!==handle.instance || !handle.spawner.receipt || !session.external_id)continue;
         const receipt=await handle.spawner.receipt(String(session.id)).catch(()=>null);
         if(receipt?.id!==session.external_id || !["awaiting_result","cancelled"].includes(receipt.status))continue;
         if(this.get(String(row.id))?.state!=="dispatched" || this.#session(String(session.id))?.state!=="open")continue;

@@ -21,10 +21,9 @@ export type SpawnerCreateRequest = {
   /** Generic creation key: a duplicate create must return the same session, not a second agent. */
   idempotencyKey?:string};
 /**
- * What this app needs from a spawner: create a session from a request, and close one. It is
- * never polled. Whether an agent is still working is learned from its MCP calls, and a
- * session that went quiet is replaced, not inspected. A provider without `create` (manual)
- * spawns nothing: its stages are handed off by pasting.
+ * Stage progress comes from the agent's MCP calls. Providers can expose a keyed
+ * receipt to recover an uncertain submission and check whether idle work can be replaced.
+ * A manual provider hands the stage off without spawning a session.
  */
 export interface AgentSpawner {
   readonly provider: string;
