@@ -14,6 +14,7 @@ import type { FileUpload } from "./adapters/application.js";
 import { policyScope } from "./policies.js";
 import { assertApplicationEditable } from "./applications.js";
 import { enterStage, finishStage } from "./history.js";
+import { QuestionBank } from "./questions.js";
 
 export { MAX_CAPTURE_AGE_MS } from "./evidence.js";
 
@@ -92,8 +93,19 @@ export class PreparationService {
       if (inspection.captcha) return this.#handoff(input, adapter, "captcha", "The form presents a CAPTCHA; complete it manually", snapshot, resumeId, inspection.formUrl);
       if (inspection.automationForbidden) return this.#handoff(input, adapter, "forbidden_automation", "Automation is not permitted for this target", snapshot, resumeId, inspection.formUrl);
 
+      // Every question the form asks is answered from the bank (an answer given for this
+      // application by field name wins). New questions are added to the bank; a required one
+      // without an answer makes the application wait for you, and it carries on once answered.
+      let host = "";
+      try { host = new URL(inspection.finalUrl || inspection.formUrl).host; } catch { /* recorded without a host */ }
+      const resolved = new QuestionBank(db, this.now).resolve(inspection.fields, input.answers, { adapterId: adapter.id, host, applicationId: String(application["id"]) });
+      const needed = resolved.unanswered.filter(question => question.required);
+      if (needed.length) return this.#recordNeedsInput(input, adapter, "unanswered_questions",
+        `${needed.length} question(s) need an answer in the answer bank: ${needed.map(question => question.question).join("; ")}`.slice(0, 500),
+        { snapshotId: snapshot["id"], resumeVersionId: resumeId, formUrl: inspection.formUrl, questionIds: needed.map(question => question.questionId) });
+
       upload = resumeUpload(db, this.deps.dir, String(application["id"]), String(resume["text_hash"]), resumeBytes);
-      const prepared = await adapter.prepare({ inspection, answers: input.answers, resume: upload }, context);
+      const prepared = await adapter.prepare({ inspection, answers: resolved.answers, resume: upload }, context);
       if (prepared.missing.length) return blocked("unsupported_required_fields", `Required fields could not be filled: ${prepared.missing.join(", ")}`);
 
       const manifest: Record<string, unknown> = {
@@ -102,7 +114,8 @@ export class PreparationService {
         resumeVersionId: resumeId, resumeTextHash: resume["text_hash"], resumeBytes: resumeBytes.byteLength,
         settingsRevision: input.settingsRevision, adapterId: adapter.id, adapterVersion: adapter.version,
         formUrl: inspection.formUrl, finalUrl: inspection.finalUrl, fields: inspection.fields,
-        filled: prepared.filled, answers: input.answers,
+        // Everything given for this application, plus the bank's answers for the form's fields.
+        filled: prepared.filled, answers: { ...input.answers, ...resolved.answers },
         // What was uploaded, not where the temporary copy lived (it is deleted after the session).
         uploads: prepared.uploads.map(({ localPath: _localPath, ...upload }) => upload),
         preparedAt: new Date(this.now()).toISOString(), status: "draft",
@@ -162,11 +175,13 @@ export class PreparationService {
     // Adapter options change what the adapter does, so they are part of the inputs too.
     return digest({ applicationId: input.applicationId, snapshotId: snapshot["id"], resumeId: resume["id"], snapshot: snapshot["content_hash"], resume: resume["text_hash"],
       settingsRevision: input.settingsRevision, adapterId: input.adapterId, formUrl: input.formUrl, answersHash,
+      // A changed answer in the bank must not reuse a draft filled from the old one.
+      answerBank: new QuestionBank(this.deps.db).revision(),
       adapterOptionsHash: digest(input.adapterOptions ?? null) });
   }
 
   /** A handoff is a durable inbox item, not an alert: resume, answers and URL included. */
-  #handoff(input: { applicationId: string; formUrl: string; answers: Record<string, string>; settingsRevision: number },
+  #handoff(input: { applicationId: string; formUrl: string; answers: Record<string, string>; settingsRevision: number; adapterOptions?: Record<string, unknown> },
     adapter: ApplicationAdapter, code: string, detail: string, snapshot: Record<string, unknown>, resumeId: string, formUrl = input.formUrl): PreparationOutcome {
     return this.#recordNeedsInput(input, adapter, code, detail, { snapshotId: snapshot["id"], resumeVersionId: resumeId, formUrl });
   }
@@ -181,7 +196,7 @@ export class PreparationService {
     return { attemptId: null, created: false, state: "blocked", code, detail };
   }
 
-  #recordNeedsInput(input: { applicationId: string; formUrl: string; answers: Record<string, string>; settingsRevision: number },
+  #recordNeedsInput(input: { applicationId: string; formUrl: string; answers: Record<string, string>; settingsRevision: number; adapterOptions?: Record<string, unknown> },
     adapter: ApplicationAdapter, code: string, detail: string, context: Record<string, unknown>): PreparationOutcome {
     const db = this.deps.db;
     const reviews = new Reviews(db, this.now);
@@ -202,7 +217,9 @@ export class PreparationService {
       enterStage(db, { applicationId: input.applicationId, stage: "needs_input", by: `${adapter.id} adapter`, detail: `${code}: ${detail}`.slice(0, 500), at: this.now() });
       reviews.open({ applicationId: input.applicationId, subjectType: "application-handoff", subjectId: input.applicationId, subjectVersion,
         title: `${adapter.id}: ${code}`, detail,
-        context: { ...context, code, formUrl: context["formUrl"] ?? input.formUrl, answers: input.answers, adapterId: adapter.id, adapterVersion: adapter.version },
+        // Everything needed to prepare this application again once you have done your part.
+        context: { ...context, code, formUrl: context["formUrl"] ?? input.formUrl, answers: input.answers, adapterId: adapter.id, adapterVersion: adapter.version,
+          adapterOptions: input.adapterOptions ?? null },
         settingsRevision: input.settingsRevision });
       event(db, "application.needs_input", "application", input.applicationId, { code }, this.now());
     });

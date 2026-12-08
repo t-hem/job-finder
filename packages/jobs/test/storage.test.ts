@@ -27,10 +27,10 @@ function preRelease(file:string,version:number) {
 }
 test('a new database gets the whole schema; pre-release layouts are refused untouched', t => {
   const {root,store}=fixture(t);
-  assert.equal(store.db.prepare("PRAGMA user_version").get()!.user_version,9);
+  assert.equal(store.db.prepare("PRAGMA user_version").get()!.user_version,10);
   assert.equal(store.current().revision,1);
   assert.throws(()=>store.db.exec("UPDATE settings_revisions SET actor='changed'"),/immutable/);
-  for(const version of [1,8]){
+  for(const version of [1,9]){
     const old=path.join(root,`v${version}.sqlite`);preRelease(old,version);
     assert.throws(()=>new SettingsStore(old),/pre-release layout/);
     const db=new DatabaseSync(old);

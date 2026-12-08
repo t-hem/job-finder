@@ -87,7 +87,7 @@ function showConnect(note = '') {
 const routes = [
   [/^#?\/?$/, () => workPage('active')], [/^#\/history$/, () => workPage('history')], [/^#\/app\/(.+)$/, applicationPage],
   [/^#\/stage\/(.+)$/, stagePage], [/^#\/stats$/, statsPage], [/^#\/sources$/, sourcesPage], [/^#\/library$/, libraryPage],
-  [/^#\/activity$/, activityPage], [/^#\/settings$/, settingsPage],
+  [/^#\/activity$/, activityPage], [/^#\/answers$/, answersPage], [/^#\/settings$/, settingsPage],
 ];
 let rendering = 0;
 async function render() {
@@ -109,9 +109,10 @@ async function render() {
 }
 async function refreshHeader() {
   try {
-    const [status, work] = await Promise.all([api('/api/status'), api('/api/work?view=active')]);
+    const [status, work, answers] = await Promise.all([api('/api/status'), api('/api/work?view=active'), api('/api/questions')]);
     $('service-state').textContent = status.scheduler?.reason ?? '';
     $('review-count').textContent = String(work.needsYou); $('review-count').hidden = work.needsYou === 0;
+    $('answer-count').textContent = String(answers.unanswered); $('answer-count').hidden = answers.unanswered === 0;
   } catch { /* the page itself reports errors */ }
 }
 window.addEventListener('hashchange', () => void render());
@@ -147,7 +148,8 @@ const skipItem = (item, reason) => api(`/api/work/${item.id}/skip`, { reason });
 const policyLabel = item => `résumé ${item.policies.resume} · application ${item.policies.application}`;
 
 function waitingLine(item) {
-  if (item.waiting.length) return item.waiting.map(entry => h('div', {}, pill(entry.kind.replace('-', ' '), entry.kind.startsWith('agent') ? 'bad' : 'warn'), ' ', entry.detail));
+  if (item.waiting.length) return item.waiting.map(entry => h('div', {}, pill(entry.kind.replace('-', ' '), entry.kind.startsWith('agent') ? 'bad' : 'warn'), ' ', entry.detail,
+    entry.kind === 'questions' ? [' ', h('a', { href: '#/answers' }, 'Answer them')] : null));
   if (item.agent) return h('span', { class: 'muted' }, `agent ${item.agent.state}${item.agent.sessions ? ` · session ${item.agent.sessions}` : ''} · ${item.agent.toolCalls} tool calls`);
   if (item.blockReason) return h('span', { class: 'muted' }, item.blockReason);
   return h('span', { class: 'muted' }, item.state);
@@ -246,6 +248,7 @@ async function applicationPage(id) {
 
     item.waiting.length ? h('div', { class: 'card attention' }, h('h3', {}, 'Waiting on you'),
       item.waiting.map(entry => h('div', { class: 'row' }, pill(entry.kind.replace('-', ' '), 'warn'), entry.detail,
+        entry.kind === 'questions' ? h('a', { href: '#/answers' }, 'Answer them (it carries on by itself once they are in)') : null,
         entry.reviewId ? [
           h('button', { class: 'primary', onclick: () => void act('Approved', () => api(`/api/reviews/${entry.reviewId}/decision`, { expectedVersion: entry.version, expectedSettingsRevision: settings.revision, decision: 'approve', reason: 'Approved individually' })) }, 'Approve'),
           h('button', { class: 'lazy', onclick: () => void act('Approved (lazy pass)', () => api(`/api/reviews/${entry.reviewId}/decision`, { expectedVersion: entry.version, expectedSettingsRevision: settings.revision, decision: 'approve', reason: LAZY_REASON })) }, 'Lazy pass'),
@@ -280,7 +283,7 @@ async function applicationPage(id) {
       h('summary', {}, attempt ? 'Prepare again' : 'Prepare application'),
       h('p', { class: 'muted' }, 'Fills the employer form with the selected résumé and these answers, then stops. Nothing is sent.'),
       h('label', {}, 'Form adapter ', adapter), h('label', {}, 'Application form URL ', formUrl),
-      h('label', {}, 'Answers (JSON: field name → value)', answers),
+      h('label', {}, 'Answers for this application only (JSON: field name → value). Everything else comes from the Answers page.', answers),
       h('button', { class: 'primary', onclick: () => void act('Prepared', () => api(`/api/applications/${id}/prepare`, {
         adapterId: adapter.value, ...(formUrl.value ? { formUrl: formUrl.value } : {}), answers: parseAnswers(answers.value) })) }, 'Prepare')) : null,
     open ? h('details', {}, h('summary', {}, 'I applied by hand'), manualCompletion(id)) : null,
@@ -472,6 +475,75 @@ async function libraryPage() {
         const file = event.target.files[0]; if (!file) return;
         void act('Library imported', async () => api('/api/library/import', JSON.parse(await file.text())));
       } }))),
+  ];
+}
+
+// ---------- answers ----------
+
+let answersView = sessionStorage.getItem('jobs.answersView') ?? 'needed';
+const ANSWER_TYPES = ['text', 'textarea', 'select', 'radio', 'checkbox', 'checkboxes', 'email', 'tel', 'url'];
+
+/** An editor for one answer, by its type. `read()` returns the answer to save (or null for none). */
+function answerEditor(question) {
+  const { answerType: type, options, answer } = question;
+  if (type === 'select' || (type === 'radio' && options.length > 6)) {
+    const select = h('select', {}, h('option', { value: '' }, '— no answer —'), options.map(option => h('option', { value: option, selected: answer === option }, option)));
+    return { el: select, read: () => select.value || null };
+  }
+  if (type === 'radio') {
+    const name = `q${question.id}`;
+    const inputs = options.map(option => h('input', { type: 'radio', name, value: option, checked: answer === option }));
+    return { el: h('div', { class: 'options' }, options.map((option, i) => h('label', { class: 'inline' }, inputs[i], option))),
+      read: () => inputs.find(input => input.checked)?.value ?? null };
+  }
+  if (type === 'checkboxes') {
+    const chosen = Array.isArray(answer) ? answer : [];
+    const inputs = options.map(option => h('input', { type: 'checkbox', value: option, checked: chosen.includes(option) }));
+    return { el: h('div', { class: 'options' }, options.map((option, i) => h('label', { class: 'inline' }, inputs[i], option))),
+      read: () => inputs.filter(input => input.checked).map(input => input.value) };
+  }
+  if (type === 'checkbox') {
+    const select = h('select', {}, h('option', { value: '' }, '— no answer —'), h('option', { value: 'true', selected: answer === 'true' }, 'Yes (checked)'), h('option', { value: 'false', selected: answer === 'false' }, 'No (unchecked)'));
+    return { el: select, read: () => select.value || null };
+  }
+  if (type === 'textarea') {
+    const area = h('textarea', { rows: 4, spellcheck: true }, typeof answer === 'string' ? answer : '');
+    return { el: area, read: () => area.value === '' ? null : area.value };
+  }
+  const input = h('input', { type: 'text', value: typeof answer === 'string' ? answer : '' });
+  return { el: input, read: () => input.value === '' ? null : input.value };
+}
+
+async function answersPage() {
+  const { questions, unanswered } = await api('/api/questions');
+  const shown = answersView === 'needed' ? questions.filter(q => q.answer === null) : questions;
+  const setView = view => { answersView = view; sessionStorage.setItem('jobs.answersView', view); void render(); };
+  const rows = shown.map(question => {
+    const editor = answerEditor(question);
+    const where = question.seenIn ? `${question.seenIn.host || question.seenIn.adapterId} · field ${question.seenIn.field}` : 'added by you';
+    return h('tr', { class: question.answer === null ? 'unanswered' : '' },
+      h('td', {}, h('div', {}, question.question), h('div', { class: 'muted' }, `${question.answerType}${question.options.length ? ` · ${question.options.length} options` : ''} · ${where}`)),
+      h('td', { class: 'answer' }, editor.el),
+      h('td', {}, h('div', { class: 'row' },
+        h('button', { class: 'primary', onclick: () => void act('Answer saved', () => api(`/api/questions/${question.id}/answer`, { answer: editor.read() }, 'PUT')) }, 'Save'),
+        h('button', { onclick: () => { if (confirm(`Remove "${question.question}" from the bank? If a form asks it again it comes back unanswered.`)) void act('Removed', () => api(`/api/questions/${question.id}`, undefined, 'DELETE')); } }, 'Remove'))));
+  });
+  const newQuestion = h('input', { type: 'text', size: 50, placeholder: 'Question, as forms ask it' });
+  const newType = h('select', {}, ANSWER_TYPES.map(type => h('option', { value: type }, type)));
+  const newOptions = h('textarea', { rows: 3, placeholder: 'Options, one per line (for select, radio, checkboxes)' });
+  return [
+    h('h1', {}, 'Answers'),
+    h('p', { class: 'muted' }, 'Every question an application form has asked. Answer each once; forms are filled from here. A question a form asks that is not here yet is added unanswered and counted in the badge, and an application that needs it waits, then carries on by itself once it is answered (while jobs are enabled and not paused). The same question shown differently on another site (a dropdown instead of buttons, say) is a separate entry.'),
+    h('div', { class: 'tabs' },
+      h('button', { class: answersView === 'needed' ? 'active' : '', onclick: () => setView('needed') }, `Needs an answer (${unanswered})`),
+      h('button', { class: answersView === 'all' ? 'active' : '', onclick: () => setView('all') }, `All (${questions.length})`)),
+    h('table', { class: 'answers' }, h('thead', {}, h('tr', {}, h('th', {}, 'Question'), h('th', {}, 'Answer'), h('th', {}, ''))), h('tbody', {}, rows)),
+    rows.length ? null : h('p', { class: 'empty' }, answersView === 'needed' ? 'Every question has an answer.' : 'No questions yet. They appear as application forms ask them.'),
+    h('h2', {}, 'Add a question'),
+    h('div', { class: 'row' }, newQuestion, newType),
+    newOptions,
+    h('div', { class: 'row' }, h('button', { onclick: () => void act('Question added', () => api('/api/questions', {
+      question: newQuestion.value, answerType: newType.value, options: newOptions.value.split('\n').map(line => line.trim()).filter(Boolean) })) }, 'Add')),
   ];
 }
 

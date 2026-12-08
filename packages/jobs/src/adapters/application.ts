@@ -9,7 +9,8 @@ import type { HttpClient } from "../net.js";
  * unless a context HTTP client is supplied.
  */
 export type ApplicationCapabilities = { prepare: boolean; fill: boolean; upload: boolean; submit: boolean; reconcile: boolean };
-export type FormFieldType = "text" | "email" | "tel" | "url" | "textarea" | "select" | "checkbox" | "file" | "hidden";
+/** `radio` and `checkboxes` are groups of inputs sharing one name; `checkboxes` takes a JSON list of options. */
+export type FormFieldType = "text" | "email" | "tel" | "url" | "textarea" | "select" | "radio" | "checkbox" | "checkboxes" | "file" | "hidden";
 export type FormField = { name: string; label: string; type: FormFieldType; required: boolean; options?: string[]; accept?: string[] };
 export type FormInspection = { formUrl: string; finalUrl: string; fields: FormField[]; captcha: boolean; automationForbidden: boolean };
 export type FileUpload = { field: string; /** SHA-256 of the bytes, as 64 hex characters. */ hash: string; filename: string; mimeType: string; /** Local file the browser must upload (a copy under data/uploads); absent for in-process adapters. */ localPath?: string };
@@ -131,7 +132,13 @@ export function checkboxValue(raw: string): "true" | "false" | null {
 }
 /** The value to fill for a field, or null when the answer cannot satisfy it. */
 function fillValue(field: FormField, raw: string): string | null {
-  if (field.type === "select") return field.options && !field.options.includes(raw) ? null : raw;
+  if (field.type === "select" || field.type === "radio") return field.options && !field.options.includes(raw) ? null : raw;
+  if (field.type === "checkboxes") {
+    let chosen: unknown;
+    try { chosen = JSON.parse(raw); } catch { return null; }
+    if (!Array.isArray(chosen) || chosen.some(item => typeof item !== "string" || (field.options && !field.options.includes(item)))) return null;
+    return field.required && !chosen.length ? null : JSON.stringify(chosen);
+  }
   if (field.type !== "checkbox") return raw;
   const checked = checkboxValue(raw);
   // A required checkbox (a consent, say) answered "no" cannot produce a valid form.

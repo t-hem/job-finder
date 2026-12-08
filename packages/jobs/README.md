@@ -207,6 +207,19 @@ writes an immutable `application_attempts` draft row with the full manifest and 
 settings and form, so repeating a preparation reuses the same draft and creates no
 duplicate. A `source_policy` revision is created with `submit:false`.
 
+**The answer bank** (`questions.ts`, the `questions` table, the Answers page) answers form
+questions once instead of per application. Every field a form asks (except the résumé upload
+and hidden fields) is looked up by its wording, answer type and options; a radio group or a
+group of checkboxes sharing a name is one question. An answer given for one application by
+field name wins over the bank. A question the bank has not seen is added unanswered and counted
+in the Answers badge. If a required one is unanswered, preparation stops with an
+`unanswered_questions` handoff (not something a lazy pass can approve); once every question it
+needs is answered, the application is prepared again by itself, one at a time, while jobs are
+enabled and not paused (otherwise continue it from its page). Any change to an answer changes
+the preparation key, so a draft filled from an older answer is never reused.
+`GET /api/questions`, `POST /api/questions`, `PUT /api/questions/:id/answer` (`{answer}`;
+`null` clears it) and `DELETE /api/questions/:id` edit it.
+
 The supervised browser (`browser.ts`) is one owned Chromium with a profile under the jobs
 data directory; ownership is proven by `--user-data-dir`, so a recycled PID is dropped
 rather than killed, and a reaped orphan is only reported dead once observed. `form.ts`
@@ -360,7 +373,7 @@ and the same works in reverse: Switchboard does not import jobs, and jobs import
 source. If a different agent-spawning app replaced Switchboard tomorrow, the diff is one
 adapter file.
 
-## Local data operations (schema 6)
+## Local data operations
 
 Use the same Node 22 runtime and `JOBS_DIR` as the service:
 

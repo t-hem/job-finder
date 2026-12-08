@@ -16,6 +16,7 @@ import type { SupervisedBrowser } from "./browser.js";
 import { schedulerStatus } from "./scheduler.js";
 import { submissionRoutes } from "./submission-api.js";
 import { recordsRoutes } from "./records-api.js";
+import { questionsRoutes } from "./questions-api.js";
 import { isReadOnly } from "./health.js";
 import { schedulerRoutes } from "./scheduler-api.js";
 import { screeningRoutes } from "./screening-api.js";
@@ -74,7 +75,7 @@ export function buildServer(config:ServiceConfig, store:SettingsStore, dir:strin
     if (isReadOnly(dir)) throw new AppError("read_only_archive", "This data directory is a read-only restore", 409);
     return services.bridge;
   });
-  for (const routes of [dashboardRoutes,postingsRoutes,applicationsRoutes,submissionRoutes,recordsRoutes,libraryRoutes,personasRoutes,schedulerRoutes,screeningRoutes,workRoutes])
+  for (const routes of [dashboardRoutes,postingsRoutes,applicationsRoutes,submissionRoutes,recordsRoutes,libraryRoutes,personasRoutes,schedulerRoutes,screeningRoutes,workRoutes,questionsRoutes])
     routes(app,services);
   for (const [route,name,type] of [["/","index.html","text/html"],["/app.js","app.js","text/javascript"],["/style.css","style.css","text/css"]] as const) {
     app.get(route,async(_req,reply)=>{
