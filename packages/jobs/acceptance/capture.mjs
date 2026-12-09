@@ -8,8 +8,8 @@ import path from 'node:path';
 import {createServer} from 'node:http';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-const connectUi=async(page,base,tokenValue)=>{await page.goto(base);await page.waitForSelector('input[type=password]');await page.type('input[type=password]',tokenValue);
- await page.evaluate(()=>[...document.querySelectorAll('button')].find(b=>b.textContent==='Connect').click());};
+// There is no login: opening the page is enough.
+const connectUi=async(page,base)=>{await page.goto(base);};
 const toastOf=page=>page.$eval('#toast',e=>e.hidden?'':e.textContent);
 const clickButton=(page,text)=>page.evaluate(text=>{const b=[...document.querySelectorAll('button')].find(x=>x.textContent===text);b?.click();return !!b;},text);
 import puppeteer from 'puppeteer-core';

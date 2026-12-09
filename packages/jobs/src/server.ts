@@ -7,7 +7,6 @@ import { stagePromptsRoutes } from "./stage-prompts-api.js";
 import { mcpRoutes } from "./mcp.js";
 import { workRoutes } from "./work-api.js";
 import { spawnerProviderRegistered } from "./adapters/spawner.js";
-import { timingSafeEqual } from "node:crypto";
 import Fastify, { type FastifyError } from "fastify";
 import type { ServiceConfig } from "./config.js";
 import { AppError, SourceError } from "./errors.js";
@@ -23,6 +22,25 @@ import { screeningRoutes } from "./screening-api.js";
 import { settingsUpdateSchema, type Settings } from "./settings.js";
 import type { SettingsStore } from "./store.js";
 
+const LOOPBACK = new Set(["localhost","127.0.0.1","[::1]"]);
+/**
+ * Who may use this service: there is no login. A request must be addressed to this machine by
+ * a name it answers to: loopback (any port), or a host in `allowedHosts` (its `tailscale serve`
+ * name). A web page cannot make the browser send either, so DNS rebinding cannot reach it. A
+ * request through an allowed host must also carry the Tailscale login that `tailscale serve`
+ * adds, and that login must be listed when `tailscaleLogins` is set.
+ */
+export function checkAccess(config: Pick<ServiceConfig,"allowedHosts"|"tailscaleLogins">, headers: Record<string, string | string[] | undefined>): void {
+  const host = String(headers["host"] ?? "").toLowerCase();
+  const name = host.startsWith("[") ? host.slice(0, host.indexOf("]") + 1) : host.replace(/:\d+$/, "");
+  if (LOOPBACK.has(name)) return;
+  if (!(config.allowedHosts ?? []).includes(name)) throw new AppError("host_denied", "This service only answers on this machine and its configured host names", 403);
+  const login = headers["tailscale-user-login"];
+  if (typeof login !== "string" || !login) throw new AppError("tailscale_identity_missing", "Requests through this host must come through tailscale serve", 403);
+  const allowed = config.tailscaleLogins;
+  if (allowed?.length && !allowed.includes(login.toLowerCase())) throw new AppError("tailscale_identity_denied", "That Tailscale login may not use this service", 403);
+}
+
 export function buildServer(config:ServiceConfig, store:SettingsStore, dir:string,
   options:{uiDir?:URL; deps?:ServiceDeps; browser?:SupervisedBrowser; services?:Services} = {}) {
   const services = options.services ?? createServices(config, store, dir, {...options.deps, browser:options.deps?.browser ?? options.browser});
@@ -32,6 +50,7 @@ export function buildServer(config:ServiceConfig, store:SettingsStore, dir:strin
   app.addHook("onRequest",async(req,reply)=>{
     reply.header("Cache-Control","no-store");
     reply.header("X-Content-Type-Options","nosniff");
+    checkAccess(config, req.headers);
     const origin = req.headers.origin;
     if (origin) {
       // Same host, directly (http) or through an HTTPS proxy such as `tailscale serve`.
@@ -45,9 +64,6 @@ export function buildServer(config:ServiceConfig, store:SettingsStore, dir:strin
     // A restored archive is inspectable but never dispatches: every write is refused.
     if (isReadOnly(dir) && (req.method === "POST" || req.method === "PUT"))
       throw new AppError("read_only_archive", "This data directory is a read-only restore; no work is dispatched from it", 409);
-    const provided = Buffer.from(req.headers.authorization ?? "");
-    const expected = Buffer.from(`Bearer ${config.token}`);
-    if (provided.length!==expected.length || !timingSafeEqual(provided,expected)) throw new AppError("unauthorized","A valid jobs service token is required",401);
   });
   app.setErrorHandler<FastifyError>((error, _req, reply)=>{
     if (error instanceof AppError) return reply.code(error.status).send({error:{code:error.code,message:error.message,fields:error.fields}});
@@ -63,7 +79,7 @@ export function buildServer(config:ServiceConfig, store:SettingsStore, dir:strin
   app.get("/api/status",async()=>({scheduler:schedulerStatus(store,store.db,services.now?.()),dataDirectory:dir,
     capabilities:{settings:true,import:true,discovery:true,screening:true,capture:Boolean(config.browserExecutablePath),resumes:true,pdf:false,agents:true,applications:true,submissions:Boolean(config.browserExecutablePath),records:true},
     readOnly:isReadOnly(dir),
-    bootstrap:{port:config.port,allowedOrigins:config.allowedOrigins,tokenConfigured:true,allowPrivateImport:config.allowPrivateImport===true}}));
+    bootstrap:{port:config.port,allowedOrigins:config.allowedOrigins,allowedHosts:config.allowedHosts??[],allowPrivateImport:config.allowPrivateImport===true}}));
   app.get("/api/settings",async()=>store.current());
   app.put<{Body:{expectedRevision:number;value:Settings}}>("/api/settings",{schema:{body:settingsUpdateSchema}},async(req)=>{
     const url = new URL(req.body.value.spawner.baseUrl);
@@ -73,7 +89,7 @@ export function buildServer(config:ServiceConfig, store:SettingsStore, dir:strin
       throw new AppError("unknown_provider","Spawner provider is not registered",400,[{path:"/spawner/provider",message:"No registered spawner provider by that id"}]);
     return store.update(req.body.expectedRevision,req.body.value);
   });
-  // The run bridge authenticates with session tokens, not the operator's service token.
+  // The run bridge also needs each agent session's own token.
   mcpRoutes(app, () => {
     if (isReadOnly(dir)) throw new AppError("read_only_archive", "This data directory is a read-only restore", 409);
     return services.bridge;

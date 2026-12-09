@@ -38,7 +38,7 @@ function fixture(t: TestContext, deps: PostingsDeps = {}) {
 test("manual import records text provenance and duplicate intake stays a single application", async t => {
   const { store, app } = fixture(t);
   const payload = { url: "https://jobs.example/post/2", company: "Acme", title: "Support Engineer", descriptionText: "Provide support for the platform." };
-  assert.equal((await app.inject({ url: "/api/import/manual" })).statusCode, 401);
+  assert.equal((await app.inject({ url: "/api/import/manual", headers: { host: "rebound.example" } })).statusCode, 403);
   const first = await app.inject({ url: "/api/import/manual", method: "POST", headers, payload });
   assert.equal(first.statusCode, 200);
   const body = first.json();

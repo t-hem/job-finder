@@ -62,7 +62,7 @@ test("dashboard APIs authenticate, validate decisions and download stored texts 
   const app=buildServer({port:7780,token:"test",allowedOrigins:[]},store,dir);
   const headers={authorization:"Bearer test"};
   for(const url of ["/api/dashboard","/api/diagnostics",`/api/reviews/${id}`,"/api/work","/api/stats",`/api/resume-texts/${resumeHash}`,`/api/receipts/${receiptHash}`]){
-    assert.equal((await app.inject({url})).statusCode,401);
+    assert.equal((await app.inject({url,headers:{host:"rebound.example:7780"}})).statusCode,403);
     assert.equal((await app.inject({url,headers})).statusCode,200);
   }
   const download=await app.inject({url:`/api/resume-texts/${resumeHash}`,headers});

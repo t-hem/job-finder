@@ -21,16 +21,13 @@ npm run jobs:test
 npm run jobs:start
 ```
 
-Open `http://127.0.0.1:7780`. Copy the jobs token from the private
-`data/service.json` (at the repository root) into the client connection field. It is
-separate from the Switchboard application token. Logs never print it. `JOBS_DIR` overrides the jobs data
+Open `http://127.0.0.1:7780`, or its `tailscale serve` address. There is no login. The service answers only to requests addressed to this machine (`localhost`, `127.0.0.1`, `[::1]`) or to a host name listed in `allowedHosts`, such as its `tailscale serve` name. Requests through an allowed host must carry the Tailscale login that `tailscale serve` adds, and match `tailscaleLogins` when that is set. A web page can't make your browser send either, so a site you visit can't reach it (DNS rebinding included). `JOBS_DIR` overrides the jobs data
 location at startup; moving a live database through settings is not supported.
-Service bootstrap (`port`, token, exact `allowedOrigins`, plus the optional
+Service bootstrap (`port`, the private `token` secret, `allowedHosts`, `tailscaleLogins`, exact `allowedOrigins`, plus the optional
 `browserExecutablePath` and `allowPrivateImport`) is machine-local and takes effect on
-restart. Keep the file private. The server binds loopback; a phone requires a separate
-tailnet HTTPS endpoint and its exact origin in `allowedOrigins`. No external endpoint
-is provisioned by this scaffold. No applicant data goes into client storage; the
-client stores only its connection token.
+restart. Keep the file private. The server binds loopback; for other devices put it
+behind `tailscale serve` (e.g. `sudo tailscale serve --bg --https=8445 http://127.0.0.1:7780`)
+and list that name in `allowedHosts`. The client stores nothing.
 
 `browserExecutablePath` points at an already-installed Chrome/Chromium; without it URL
 capture is reported unavailable (409) and manual text import still works. It is never
@@ -38,7 +35,7 @@ downloaded or started at install time. `allowPrivateImport` defaults to **false*
 refuses loopback/private/link-local targets for both fetching and browser navigation;
 only an isolated local fixture should set it true.
 
-`spawnerToken` is the **application** bearer token from the intake daemon’s `taskApplications` configuration, kept only in this private file. It is
+`spawnerToken` is Switchboard's shared intake key (`taskIntakeKey` in its `host.json`), kept only in this private file. It is
 needed for the worker to start agent sessions through the host. `POST /api/work/:id/tailor`
 creates the first stage, and `GET /api/stages/:id` reads a stage. Without the token, stages wait
 until you hand them off. The token is never returned to a client and never enters
@@ -64,8 +61,7 @@ Machine bootstrap secrets remain private local files, not round-tripped through 
 In Switchboard Settings, optionally save the Jobs service origin. The core client
 stores only that origin and checks `/health`; add the Switchboard UI origin to Jobs'
 `allowedOrigins` for cross-origin checks. An online service gets a Jobs link; an offline
-one keeps a connection-settings entry without blocking sessions. The Jobs token is
-entered in the standalone app, never placed in a link or copied from host settings.
+one keeps a connection-settings entry without blocking sessions.
 
 ## Dependency decisions
 

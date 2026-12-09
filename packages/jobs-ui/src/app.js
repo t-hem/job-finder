@@ -1,5 +1,8 @@
 // Job finder client. Plain modules, no build step. Every server-supplied string is
-// rendered as text (never as HTML), and the token lives only in this browser's storage.
+// rendered as text (never as HTML). There is no login: the service answers only on this
+// machine and through tailscale serve.
+
+localStorage.removeItem('jobs.token'); // left by versions that had a login
 
 const LAZY_REASON = 'Lazy pass: approved in bulk without individual review';
 // Stages are free strings written by the server; this only prettifies them.
@@ -38,14 +41,12 @@ function toast(text, error = false) {
   clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.hidden = true; }, error ? 9000 : 4000);
 }
 
-const token = () => localStorage.getItem('jobs.token') ?? '';
 async function api(route, body, method = body === undefined ? 'GET' : 'POST') {
   const response = await fetch(route, {
-    method, headers: { Authorization: `Bearer ${token()}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+    method, headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(120000),
   });
   const value = response.status === 204 ? null : await response.json().catch(() => null);
-  if (response.status === 401) { showConnect('The service token was refused.'); throw new Error('Not connected'); }
   if (!response.ok) {
     const fields = (value?.error?.fields ?? []).map(f => `${f.path}: ${f.message}`);
     throw new Error([value?.error?.message ?? `Request failed (${response.status})`, ...fields].join('\n'));
@@ -55,12 +56,12 @@ async function api(route, body, method = body === undefined ? 'GET' : 'POST') {
 /** Runs an action, reports its outcome, and re-renders the current page. */
 async function act(label, fn) {
   try { const result = await fn(); if (label) toast(label); await render(); return result; }
-  catch (error) { if (error.message !== 'Not connected') toast(error.message, true); }
+  catch (error) { toast(error.message, true); }
 }
 /** Every stored file comes from its own database table. */
 const fileRoute = (hash, kind) => ({ screenshot: `/api/screenshots/${hash}`, receipt: `/api/receipts/${hash}`, resume: `/api/resume-texts/${hash}` })[kind];
 async function download(hash, name, kind) {
-  const response = await fetch(fileRoute(hash, kind), { headers: { Authorization: `Bearer ${token()}` } });
+  const response = await fetch(fileRoute(hash, kind));
   if (!response.ok) return toast('Artifact unavailable.', true);
   const url = URL.createObjectURL(await response.blob());
   h('a', { href: url, download: name }).click();
@@ -71,17 +72,6 @@ const table = (headers, rows) => rows.length
   ? h('table', {}, h('thead', {}, h('tr', {}, headers.map(text => h('th', { class: text === '' ? 'check' : '' }, text)))), h('tbody', {}, rows))
   : h('p', { class: 'empty' }, 'Nothing here.');
 
-// ---------- connection ----------
-
-function showConnect(note = '') {
-  const input = h('input', { type: 'password', autocomplete: 'off', required: true, size: 40, value: token() });
-  $('view').replaceChildren(h('h1', {}, 'Connect'),
-    h('p', { class: 'muted' }, 'Enter the jobs token from your private service.json.'),
-    note ? h('p', {}, note) : null,
-    h('form', { onsubmit: event => { event.preventDefault(); localStorage.setItem('jobs.token', input.value); void render(); } },
-      h('div', { class: 'row' }, input, h('button', { class: 'primary' }, 'Connect'))));
-}
-
 // ---------- router ----------
 
 const routes = [
@@ -91,7 +81,6 @@ const routes = [
 ];
 let rendering = 0;
 async function render() {
-  if (!token()) return showConnect();
   const hash = location.hash || '#/';
   for (const link of $('nav').querySelectorAll('a')) link.classList.toggle('active', link.getAttribute('href') === hash || (/^#\/(app|stage)\//.test(hash) && link.getAttribute('href') === '#/'));
   const ticket = ++rendering;
@@ -101,7 +90,7 @@ async function render() {
     try {
       const content = await page(...match.slice(1).map(decodeURIComponent));
       if (ticket === rendering) $('view').replaceChildren(...[content].flat(Infinity).filter(node => node !== null && node !== undefined && node !== false));
-    } catch (error) { if (error.message !== 'Not connected' && ticket === rendering) $('view').replaceChildren(h('h1', {}, 'Error'), h('pre', {}, error.message)); }
+    } catch (error) { if (ticket === rendering) $('view').replaceChildren(h('h1', {}, 'Error'), h('pre', {}, error.message)); }
     void refreshHeader();
     return;
   }
@@ -137,7 +126,7 @@ function showChallenges(challenges) {
     if ('Notification' in window && Notification.permission === 'granted') new Notification('Job finder: solve a CAPTCHA', { body: `${c.company} — ${c.title}: solve it in the job-finder browser window.` });
   }
 }
-setInterval(() => { if (token() && !document.hidden) void refreshHeader(); }, 8000);
+setInterval(() => { if (!document.hidden) void refreshHeader(); }, 8000);
 window.addEventListener('hashchange', () => void render());
 
 // ---------- work items ----------
@@ -329,11 +318,11 @@ async function applicationPage(id) {
     h('details', {}, h('summary', {}, 'Full record (JSON)'), json(record)),
   ];
 }
-/** Shows a stored screenshot through a blob URL (the route needs the token), with a download button. */
+/** Shows a stored screenshot, with a download button. */
 function screenshotView(hash, name) {
   const holder = h('div', { class: 'screenshot' });
   void (async () => {
-    const response = await fetch(`/api/screenshots/${hash}`, { headers: { Authorization: `Bearer ${token()}` } });
+    const response = await fetch(`/api/screenshots/${hash}`);
     if (!response.ok) { holder.textContent = 'Screenshot unavailable.'; return; }
     holder.replaceChildren(h('img', { src: URL.createObjectURL(await response.blob()), alt: 'Captured posting' }));
   })();
@@ -649,7 +638,6 @@ async function settingsPage() {
     h('details', {}, h('summary', {}, 'Edit raw JSON'), raw,
       h('button', { onclick: () => { let body; try { body = JSON.parse(raw.value); } catch { return toast('That is not valid JSON', true); } void save(body); } }, 'Save JSON')),
     h('details', {}, h('summary', {}, 'Service details'), json({ dataDirectory: status.dataDirectory, bootstrap: status.bootstrap, capabilities: status.capabilities })),
-    h('div', { class: 'row' }, h('button', { onclick: () => { localStorage.removeItem('jobs.token'); showConnect('Token forgotten.'); } }, 'Forget token')),
   ];
 }
 

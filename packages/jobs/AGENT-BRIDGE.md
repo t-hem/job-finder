@@ -46,7 +46,7 @@ or a poll loop per agent.
 - The bearer is the session token (`jrt_…`).
 - It works only while the session is current and the stage is not finished. A replaced
   session gets 410.
-- The service token does not open the bridge, and a session token does not open `/api`.
+- Nothing else opens the bridge: `/api` needs no login, but `/mcp` always needs a current session token.
 
 | Stage | Tools |
 |---|---|

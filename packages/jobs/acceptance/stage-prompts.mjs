@@ -28,7 +28,7 @@ async function api(base,route,body,method){
 }
 try{
  const base=await startService(path.join(root,'service'),17940);
- assert.equal((await fetch(`${base}/api/stage-prompts`)).status,401);
+ assert.equal((await fetch(`${base}/api/stage-prompts`)).status,200,'no login: loopback is enough');
 
  // The service reads this app's own stage-prompts folder, one prompt per stage, with no setting.
  const listed=await api(base,'/api/stage-prompts');

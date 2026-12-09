@@ -135,6 +135,6 @@ test("an application waiting on answers carries on by itself once they are in, a
   assert.equal(added.json().created, true);
   assert.equal(added.json().question.answer, "they/them");
   assert.equal((await app.inject({ url: `/api/questions/${added.json().question.id}`, method: "DELETE", headers })).statusCode, 204);
-  assert.equal((await app.inject({ url: "/api/questions" })).statusCode, 401);
+  assert.equal((await app.inject({ url: "/api/questions", headers: { host: "rebound.example:7780" } })).statusCode, 403);
   await app.close();
 });

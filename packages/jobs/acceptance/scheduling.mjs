@@ -101,7 +101,7 @@ try{
  const afterDisable=(await api(base,'/api/scheduler')).body.status;
  assert.ok(!afterDisable.dueSources.includes('acme'),'a disabled source stops being scheduled');
 
- assert.equal((await fetch(`${base}/api/scheduler`)).status,401);
+ assert.equal((await fetch(`${base}/api/scheduler`)).status,200,'no login: loopback is enough');
 
  // Restart: settings and run history persist, and nothing is immediately due again.
  await stop(children[0]);children.length=0;

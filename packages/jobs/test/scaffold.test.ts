@@ -15,7 +15,7 @@ test("diagnostics reuse a timestamped snapshot until its TTL expires",async(t)=>
  let now=1_800_000_000_000;
  t.mock.method(Date,"now",()=>now);
  await fixture(async(app)=>{
-  assert.equal((await app.inject({url:"/api/diagnostics"})).statusCode,401);
+  assert.equal((await app.inject({url:"/api/diagnostics",headers:{host:"rebound.example"}})).statusCode,403);
   const first=(await app.inject({url:"/api/diagnostics",headers})).json();
   now+=59_999;
   assert.deepEqual((await app.inject({url:"/api/diagnostics",headers})).json(),first);
@@ -29,11 +29,22 @@ async function fixture(run:(app:ReturnType<typeof buildServer>,dir:string)=>Prom
  const app=buildServer({port:7780,token,allowedOrigins:["https://jobs.example.test"]},new SettingsStore(path.join(dir,"jobs.sqlite")),dir);
  try{await run(app,dir);}finally{await app.close();fs.rmSync(dir,{recursive:true,force:true});}
 }
-test("standalone settings are authenticated, versioned, durable and fail closed",async()=>fixture(async(app,dir)=>{
+test("access needs no token: loopback names, or a configured host carrying a Tailscale login",async()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),"jobs-access-"));
+ const app=buildServer({port:7780,token,allowedOrigins:[],allowedHosts:["box.tailnet.ts.net"],tailscaleLogins:["me@example.com"]},new SettingsStore(path.join(dir,"jobs.sqlite")),dir);
+ try{
+  const status=async(headers:Record<string,string>,url="/api/settings")=>(await app.inject({url,headers})).statusCode;
+  for(const host of ["127.0.0.1:7780","localhost:7780","[::1]:7780","localhost"])assert.equal(await status({host}),200,host);
+  // DNS rebinding: a page's own domain pointed at this machine is refused, on every route.
+  for(const url of ["/api/settings","/","/mcp","/health"])assert.equal(await status({host:"rebound.example:7780"},url),403,url);
+  assert.equal(await status({host:"box.tailnet.ts.net:8445"}),403,"through tailscale serve the login must be present");
+  assert.equal(await status({host:"box.tailnet.ts.net:8445","tailscale-user-login":"someone@else.com"}),403,"and listed");
+  assert.equal(await status({host:"box.tailnet.ts.net:8445","tailscale-user-login":"Me@Example.com"}),200);
+  assert.equal(await status({host:"other.tailnet.ts.net:8445","tailscale-user-login":"me@example.com"}),403,"only configured hosts");
+ }finally{await app.close();fs.rmSync(dir,{recursive:true,force:true});}
+});
+test("standalone settings are versioned, durable and fail closed",async()=>fixture(async(app,dir)=>{
  assert.equal((await app.inject({url:"/health"})).statusCode,200);
- for(const auth of [undefined,"Bearer wrong"]){
-  assert.equal((await app.inject({url:"/api/settings",headers:auth?{authorization:auth}:{}})).statusCode,401);
- }
  const initial=(await app.inject({url:"/api/settings",headers})).json();
  assert.equal(initial.value.enabled,false);assert.equal(initial.value.paused,true);
  assert.deepEqual(initial.value.reviews, { resume: "auto", application: "required" });
@@ -61,9 +72,9 @@ test("origins are explicit and credentials never appear in settings/status",asyn
  const allowed=await app.inject({url:"/api/settings",headers:{...headers,origin:"https://jobs.example.test"}});
  assert.equal(allowed.headers["access-control-allow-origin"],"https://jobs.example.test");
  // The page's own host is same-origin directly (http) and behind an HTTPS proxy (tailscale serve).
- for(const origin of ["http://box.example.ts.net:8445","https://box.example.ts.net:8445"])
-  assert.equal((await app.inject({url:"/api/settings",headers:{...headers,host:"box.example.ts.net:8445",origin}})).statusCode,200,origin);
- assert.equal((await app.inject({url:"/api/settings",headers:{...headers,host:"box.example.ts.net:8445",origin:"https://other.example.ts.net:8445"}})).statusCode,403);
+ for(const origin of ["http://localhost:7780","https://localhost:7780"])
+  assert.equal((await app.inject({url:"/api/settings",headers:{host:"localhost:7780",origin}})).statusCode,200,origin);
+ assert.equal((await app.inject({url:"/api/settings",headers:{host:"localhost:7780",origin:"https://localhost:7781"}})).statusCode,403);
  assert.ok(!allowed.body.includes(token));
  const saved=allowed.json();saved.value.spawner.baseUrl="https://user:secret@example.test";
  assert.equal((await app.inject({method:"PUT",url:"/api/settings",headers,payload:{expectedRevision:1,value:saved.value}})).statusCode,400);

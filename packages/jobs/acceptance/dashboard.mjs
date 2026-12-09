@@ -49,8 +49,7 @@ try{
  async function device(width){const context=await browser.createBrowserContext();const page=await context.newPage();
   page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>d.accept());
   await page.setViewport({width,height:844,isMobile:width<500,hasTouch:width<500});
-  await page.goto(`${jobsUrl}/#/`);await page.waitForSelector('input[type=password]');
-  await page.type('input[type=password]',token);await clickText(page,'button','Connect');
+  await page.goto(`${jobsUrl}/#/`); // no login
   await until(async()=>(await page.$eval('h1',e=>e.textContent)).startsWith('Applications (3)'),'the list shows every application');
   await until(async()=>page.evaluate(()=>document.querySelectorAll('tr.needs-you').length===3),'all three wait on a review');return page;}
  const desktop=await device(1200),phone=await device(390);
@@ -129,12 +128,8 @@ try{
  await phone.goto(`${jobsUrl}/#/settings`);
  await until(async()=>phone.evaluate(()=>[...document.querySelectorAll('label.inline')].find(l=>l.textContent==='Enabled')?.querySelector('input').checked),'shared settings');
  await setEnabled(phone,false);await until(async()=>!store.current().value.enabled,'disable preference');
- // A wrong token returns to the connect screen.
- await clickText(phone,'button','Forget token');await phone.waitForSelector('input[type=password]');
- await phone.type('input[type=password]','wrong-token');await clickText(phone,'button','Connect');
- await until(async()=>(await phone.$eval('main',e=>e.textContent)).includes('refused'),'authentication failure');
  assert.deepEqual(errors,[]);
- console.log('PASS standalone dashboard applications list, stale refusal, deny, lazy pass, answer bank, authentication and settings checks');
+ console.log('PASS standalone dashboard applications list, stale refusal, deny, lazy pass, answer bank and settings checks');
 }finally{
  await browser?.close();await app?.close();fs.rmSync(dir,{recursive:true,force:true});
 }

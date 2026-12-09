@@ -5,8 +5,8 @@ import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {createServer} from 'node:http';
-const connectUi=async(page,base,tokenValue)=>{await page.goto(base);await page.waitForSelector('input[type=password]');await page.type('input[type=password]',tokenValue);
- await page.evaluate(()=>[...document.querySelectorAll('button')].find(b=>b.textContent==='Connect').click());};
+// There is no login: opening the page is enough.
+const connectUi=async(page,base)=>{await page.goto(base);};
 const toastOf=page=>page.$eval('#toast',e=>e.hidden?'':e.textContent);
 const clickButton=(page,text)=>page.evaluate(text=>{const b=[...document.querySelectorAll('button')].find(x=>x.textContent===text);b?.click();return !!b;},text);
 import puppeteer from 'puppeteer-core';
@@ -26,7 +26,7 @@ async function start(){child=spawn(process.execPath,[new URL('../dist/index.js',
 async function stop(){if(!child||child.exitCode!==null)return;const done=once(child,'exit');child.kill('SIGTERM');const [code]=await done;assert.equal(code,0);}
 try{
  await start();
- assert.equal((await fetch(base+'/api/settings')).status,401);
+ assert.equal((await fetch(base+'/api/settings')).status,200,'no login: loopback is enough');
  let saved=await api('/api/settings');
  assert.equal(saved.value.enabled,false);assert.equal(saved.value.paused,true);
  saved.value.spawner.baseUrl=trapUrl;

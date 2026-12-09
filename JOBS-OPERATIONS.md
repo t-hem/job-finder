@@ -39,9 +39,8 @@ npm run jobs:test      # 117 tests
 npm run jobs:start     # http://127.0.0.1:7780
 ```
 
-The first start creates `$JOBS_DIR/service.json` (`0600`) with a random token. Open the
-client, paste that token into the connection field, and press **Connect**. The token is
-separate from the host token and is never logged.
+The first start creates `$JOBS_DIR/service.json` (`0600`). Open the client; there is no
+login. There is no login. The service answers only to requests addressed to this machine (`localhost`, `127.0.0.1`, `[::1]`) or to a host name listed in `allowedHosts`, such as its `tailscale serve` name. Requests through an allowed host must carry the Tailscale login that `tailscale serve` adds, and match `tailscaleLogins` when that is set. A web page can't make your browser send either, so a site you visit can't reach it (DNS rebinding included).
 
 `dist/` is not in git. Building the client is a deliberate step: the service serves
 `packages/jobs-ui/dist`, and returns `ui_not_built` until you run `npm run jobs:build`.
@@ -50,7 +49,10 @@ separate from the host token and is never logged.
 
 | Key | Meaning |
 | --- | --- |
-| `port`, `token` | Loopback port and the bearer token every client must present. |
+| `port` | Loopback port. |
+| `token` | The service's private secret; agent session tokens are derived from it. Nothing sends it, but keep it stable. |
+| `allowedHosts` | Host names besides loopback, without a port: e.g. `["box.tailnet.ts.net"]` for `tailscale serve`. |
+| `tailscaleLogins` | Optional Tailscale logins allowed through those hosts; without it any Tailscale login is accepted (one must be present). |
 | `allowedOrigins` | Extra exact origins (e.g. a tailnet HTTPS origin for the phone). Same-origin is always allowed. |
 | `browserExecutablePath` | Absolute path to Chrome. Without it, URL capture and all form work report unavailable instead of pretending. |
 | `browserVisible` | `true` shows the browser window instead of running headless (needs the desktop session's `DISPLAY`/`WAYLAND_DISPLAY`). Sites treat a visible browser with its own profile as the ordinary browser it is; some refuse headless Chrome outright. With it on, a CAPTCHA puzzle that appears when an application is sent is handed to you: the window comes to the front, the dashboard shows a banner (and a desktop alert, if allowed), and the send finishes by itself once you solve it. Unsolved after 8 minutes, nothing is sent. Headless, the send stops at the puzzle. |
@@ -78,7 +80,7 @@ outside git and both `0600`:
    (`agents.json` does hot-reload; `host.json` does not.) Verified 2026-09-17: after a restart,
    a newly spawned child's environment contained the key.
 
-2. **`$JOBS_DIR/service.json`** — the jobs token, and the `spawnerToken`/browser path above.
+2. **`$JOBS_DIR/service.json`** — the service secret, allowed hosts, and the `spawnerToken`/browser path above.
    Excluded from backups on purpose: a restored archive never carries bootstrap credentials.
 
 **Never put secrets in `agents.json`.** It is synced verbatim across the fleet, so anything

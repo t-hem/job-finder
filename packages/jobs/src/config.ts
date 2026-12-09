@@ -3,7 +3,22 @@ import path from "node:path";
 import { randomBytes } from "node:crypto";
 
 export type ServiceConfig = {
+  /**
+   * `token` is the service's private secret. It is not a login: nothing sends it. Agent
+   * session tokens are derived from it, so keep it stable across restarts.
+   */
   port:number; token:string; allowedOrigins:string[];
+  /**
+   * Host names this service answers to besides loopback, such as its `tailscale serve` name
+   * (`box.tailnet.ts.net`). A request addressed to anything else is refused, which is what
+   * stops a web page from reaching it through DNS rebinding.
+   */
+  allowedHosts?:string[];
+  /**
+   * Tailscale logins allowed through an allowed host. Requests through `tailscale serve`
+   * carry the sender's login; without this list any login is accepted, but one must be there.
+   */
+  tailscaleLogins?:string[];
   /** Optional machine-local browser for posting capture; absent means URL capture stays unavailable. */
   browserExecutablePath?:string;
   /**
@@ -44,6 +59,13 @@ export function loadServiceConfig(): {dir:string; config:ServiceConfig} {
     throw new Error("Invalid service.json: browserVisible must be a boolean");
   if (value.allowPrivateImport !== undefined && typeof value.allowPrivateImport !== "boolean")
     throw new Error("Invalid service.json: allowPrivateImport must be a boolean");
+  for (const field of ["allowedHosts","tailscaleLogins"] as const) {
+    const list = value[field];
+    if (list !== undefined && (!Array.isArray(list) || list.some(entry => typeof entry !== "string" || !entry.trim() || entry !== entry.toLowerCase().trim())))
+      throw new Error(`Invalid service.json: ${field} must be a list of lowercase names`);
+  }
+  if (value.allowedHosts?.some(host => host.includes(":") || host.includes("/")))
+    throw new Error("Invalid service.json: allowedHosts are bare host names, without a port or scheme");
   if (value.spawnerToken !== undefined && (typeof value.spawnerToken !== "string" || value.spawnerToken.length < 8))
     throw new Error("Invalid service.json: spawnerToken must be the application token (8+ characters)");
   return {dir,config:value};
