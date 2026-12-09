@@ -43,7 +43,15 @@ export function applicationsRoutes(app: FastifyInstance, services: Services): vo
   }, async req => {
     const formUrl = req.body.formUrl ?? String((store.db.prepare("SELECT j.canonical_url FROM applications a JOIN jobs j ON j.id=a.job_id WHERE a.id=?")
       .get(req.params.id) ?? (() => { throw new AppError("application_missing", "Application not found", 404); })())["canonical_url"]);
-    const adapterId = req.body.adapterId ?? applicationAdapterForUrl(formUrl);
+    // Named, else known from the URL, else the adapter of a source the job came from, when that
+    // source also applies (a Recruitee or Teamtailor career site on the employer's own domain).
+    const fromSource = () => {
+      const ids = new Set(applicationAdapterIds());
+      const rows = store.db.prepare("SELECT DISTINCT s.adapter_id FROM applications a JOIN job_aliases j ON j.job_id=a.job_id JOIN sources s ON s.id=j.source_id WHERE a.id=?")
+        .all(req.params.id) as { adapter_id: string }[];
+      return rows.map(row => row.adapter_id).find(id => ids.has(id) && id !== "fixture") ?? null;
+    };
+    const adapterId = req.body.adapterId ?? applicationAdapterForUrl(formUrl) ?? fromSource();
     if (!adapterId) throw new AppError("adapter_unknown", `No application adapter handles ${new URL(formUrl).hostname}; name one (manual hands it to you)`, 400);
     return preparation.prepare({
     applicationId: req.params.id, adapterId, formUrl,

@@ -196,6 +196,8 @@ const READ_FORM = String.raw`(profile) => {
     if (["search", "submit", "button", "reset", "image"].includes(type)) return null;
     // Only the application form, when the site names it: not a cookie banner's switches.
     if (profile.form && !el.closest(profile.form)) return null;
+    // A cookie dialog's switches are never questions, whichever site draws it.
+    if (el.closest("[id*='cookie' i], [class*='cookie' i], [data-ui*='cookie' i], [aria-label*='cookie' i]")) return null;
     if (!["radio", "checkbox", "file", "select", "hidden"].includes(type) && concealed(el)) return null;
     const key = keyOf(el);
     if (!key) return null;
@@ -290,15 +292,58 @@ const FILL = String.raw`({ selector, control, value, option, byLabel }) => {
 
 /** Runs in the page: what each known field shows now. A group reports once. */
 /** Presses a cookie banner's decline/reject control, if there is one; returns whether it did. */
-const DECLINE_COOKIES = String.raw`(() => {
+const DECLINE_COOKIES = String.raw`(async () => {
   const banner = "[id*='cookie' i], [class*='cookie' i], [data-ui*='cookie' i], [aria-label*='cookie' i], [id*='consent' i], [class*='consent' i], [data-ui*='consent' i]";
+  const text = el => (el.textContent || "").replace(/\s+/g, " ").trim();
+  const find = pattern => [...document.querySelectorAll("button, [role='button'], a")].find(el => el.closest(banner) && el.getClientRects().length
+    && pattern.test(text(el)) && !/(?:accept|allow) all/i.test(text(el)));
   const decline = /^(?:decline|reject|refuse|deny)(?: all| optional| non-essential)?(?: cookies)?$|^(?:use |allow |accept )?(?:only )?(?:strictly )?(?:necessary|essential)(?: cookies)?(?: only)?$/i;
-  const button = [...document.querySelectorAll("button, [role='button'], a")].find(el => el.closest(banner) && el.getClientRects().length
-    && decline.test((el.textContent || "").replace(/\s+/g, " ").trim()) && !/accept all|allow all/i.test(el.textContent || ""));
-  if (!button) return false;
-  button.click();
+  let button = find(decline);
+  if (button) { button.click(); return true; }
+  // No decline on the first screen (Cookiebot): open its preferences, leave only what is
+  // required ticked, and save that selection.
+  const manage = find(/^(?:manage|customi[sz]e|cookie settings|settings|preferences|more options|show details)/i);
+  if (!manage) return false;
+  manage.click();
+  await new Promise(resolve => setTimeout(resolve, 600));
+  button = find(decline);
+  if (button) { button.click(); return true; }
+  for (const box of document.querySelectorAll("input[type='checkbox']")) {
+    if (box.closest(banner) && box.getClientRects().length && box.checked && !box.disabled) box.click();
+  }
+  const save = find(/^(?:allow|save|confirm|accept)(?: my)? (?:selection|choices|preferences|settings)$/i);
+  if (!save) return false;
+  save.click();
   return true;
 })()`;
+
+/**
+ * Runs in the page on one control: brings it to the middle of the view and, if another layer
+ * (a site's notice or dialog) sits over it, presses that layer's close control. Returns whether
+ * the control is now the thing a click there would reach.
+ */
+const UNCOVER = String.raw`async (el) => {
+  const reached = () => {
+    el.scrollIntoView({ block: "center", inline: "center" });
+    const box = el.getBoundingClientRect();
+    const top = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+    return top ? (top === el || el.contains(top) || top.contains(el) ? true : top) : true;
+  };
+  const closer = /^(?:×|✕|✖|x|close|dismiss|got it|ok|okay|understood|i understand)$/i;
+  for (let tries = 0; tries < 3; tries++) {
+    const top = reached();
+    if (top === true) return true;
+    let close = null;
+    for (let layer = top; layer && layer !== document.body && !close; layer = layer.parentElement) {
+      close = [...layer.querySelectorAll("button, [role='button'], a")].find(b => b.getClientRects().length && !b.contains(el)
+        && (closer.test((b.textContent || "").replace(/\s+/g, " ").trim()) || /^(?:close|dismiss)/i.test(b.getAttribute("aria-label") || "")));
+    }
+    if (!close) return false;
+    close.click();
+    await new Promise(resolve => setTimeout(resolve, 400));
+  }
+  return reached() === true;
+}`;
 
 const OBSERVE = String.raw`({ targets, option, combobox }) => {
   const filled = [], uploads = [];
@@ -363,6 +408,11 @@ export class PuppeteerFormSession implements FormSession {
     // A cookie dialog can cover the form (Workable's sits over a backdrop that takes every click):
     // its decline control is pressed, never accept. Without one, the page is left as it is.
     if (await page.evaluate(DECLINE_COOKIES).catch(() => false)) await new Promise(resolve => setTimeout(resolve, 400));
+    // A site notice over the form (Channable's scam warning) is closed now, before anything is filled.
+    if (this.site.submit) {
+      const submit = await page.$(this.site.submit).catch(() => null);
+      if (submit) { await this.#uncover(page, submit); await submit.dispose().catch(() => undefined); }
+    }
     const read = await page.evaluate(`(${READ_FORM})(${JSON.stringify(this.site)})`) as (FormField & { selector: string; control: Target["control"]; byLabel?: boolean; listbox?: string })[];
     this.targets = new Map();
     const fields: FormField[] = [];
@@ -494,6 +544,14 @@ export class PuppeteerFormSession implements FormSession {
     await page.waitForNetworkIdle({ idleTime: 600, timeout: 15_000 }).catch(() => undefined);
   }
 
+  /** Whether a click on this control would reach it, after closing any notice over it. */
+  async #uncover(page: import("puppeteer-core").Page, control: unknown): Promise<boolean> {
+    const uncover = await page.evaluateHandle(`(${UNCOVER})`);
+    try { return await page.evaluate((fn, el) => (fn as unknown as (el: unknown) => Promise<boolean>)(el), uncover, control as never) as boolean; }
+    catch { return true; } // unable to tell: the press goes ahead as before
+    finally { await uncover.dispose().catch(() => undefined); }
+  }
+
   async observe(): Promise<ObservedForm> {
     const page = this.requirePage();
     const observed = await page.evaluate(`(${OBSERVE})(${JSON.stringify({ targets: [...this.targets], option: this.site.choiceButtons?.option ?? "button", combobox: this.site.combobox ?? null })})`) as
@@ -515,6 +573,11 @@ export class PuppeteerFormSession implements FormSession {
     }, PREVIEW_SELECTOR);
     const control = handle.asElement() as unknown as ClickHandle | null;
     if (!control) { await handle.dispose(); return false; }
+    // A site notice over the control would take the click: it is closed first, or nothing is pressed.
+    if (!await this.#uncover(page, control)) {
+      await control.dispose().catch(() => undefined);
+      throw new NothingSentError("submit_covered", "Something on the page covers the submit control and has no close button; nothing was sent", false);
+    }
     try { await control.click(); } finally { await control.dispose().catch(() => undefined); }
     await page.waitForNetworkIdle({ idleTime: 400, timeout: Math.min(this.options.timeoutMs ?? 20_000, 8000) }).catch(() => undefined);
     return true;

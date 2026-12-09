@@ -265,6 +265,16 @@ without a puzzle; one that asks for a puzzle comes to you as for any site.
 (`<company>.jobs.personio.de/xml?language=en`; a `.jobs.personio.com` host works too); applying
 through the hosted form at `/job/<id>/apply?language=en`. Its forms load Cloudflare Turnstile.
 
+**Recruitee** (`src/adapters/recruitee.ts`): discovery from each company's public offers list
+(`<company>.recruitee.com/api/offers/`, published offers only, with requirements and pay); applying
+through the hosted form at `/o/<slug>/c/new`, often on the company's own careers domain. Its forms
+load hCaptcha. Some companies (bunq) send that address to a careers site of their own, which is
+not Recruitee's form.
+
+`POST /api/applications/:id/prepare` with no `adapterId` takes the one the form's address names,
+else the adapter of a source the job came from when that source also applies, so a career site on
+an employer's own domain still gets its ATS's form adapter.
+
 Every form, whatever the site: a text field no person can see (off-screen, zero-size,
 transparent or `aria-hidden`) is a bot trap and is never read or filled; radio and checkbox
 options, and a dropdown's options, are offered by the text a person reads, while the site still
@@ -277,7 +287,11 @@ unticked-box "0") is never mistaken for the field; labels named by `aria-labelle
 an icon's fallback text; a pick-only dropdown (a read-only `role=combobox` with its own listbox) is
 opened with the keyboard to read its options and closed again, and answered by clicking the option;
 a field without a name is keyed by its stable `data-ui` before an id a React form generates afresh;
-a cookie dialog covering the form is declined (never accepted) when the form is opened; and a field
+a cookie dialog covering the form is declined (never accepted) when the form is opened, through
+its preferences screen with only the required cookies kept when its first screen has no decline;
+a cookie dialog's switches are never questions; a site notice covering the form is closed with its
+own close control, and if something still covers the submit control nothing is pressed
+(`submit_covered`, nothing sent); and a field
 with no label is titled by the heading just before it, its placeholder, or its name as words.
 
 `POST /api/applications/:id/prepare` needs neither `formUrl` (the posting's URL) nor

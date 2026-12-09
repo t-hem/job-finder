@@ -29,6 +29,7 @@ import "./adapters/breezy.js";
 import "./adapters/teamtailor.js";
 import "./adapters/workable.js";
 import "./adapters/personio.js";
+import "./adapters/recruitee.js";
 import "./adapters/fixture.js";
 
 /** Test and wiring seams; anything absent is built from the service configuration. */

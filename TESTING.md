@@ -14,6 +14,7 @@ node packages/jobs/acceptance/breezy.mjs
 node packages/jobs/acceptance/teamtailor.mjs
 node packages/jobs/acceptance/workable.mjs
 node packages/jobs/acceptance/personio.mjs
+node packages/jobs/acceptance/recruitee.mjs
 ~~~
 
 The rollout builds a disposable data directory and serves its own fixture employer. For external host integration, use a disposable Switchboard configured to expose its authenticated session API. Real-host crash recovery and real-model tailoring remain open in the [review](JOBS-REVIEW-2026-09-17.md).
