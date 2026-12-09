@@ -80,7 +80,7 @@ function nameSelector(name: string): string { return `[name='${safeKey(name)}']`
  * container's `data-field-path` (React forms often leave controls unnamed). `buttons` is a
  * question answered by clicking one of the site's choice buttons (Ashby's Yes/No).
  */
-type Target = { selector: string; type: string; control: "input" | "buttons" | "combobox"; /** Options are offered by their visible labels. */ byLabel?: boolean };
+type Target = { selector: string; type: string; control: "input" | "buttons" | "combobox" | "listbox"; /** Options are offered by their visible labels. */ byLabel?: boolean };
 
 /**
  * Runs in the page with the site profile. Reads every question: its key, text, type, options and
@@ -89,8 +89,21 @@ type Target = { selector: string; type: string; control: "input" | "buttons" | "
 const READ_FORM = String.raw`(profile) => {
   const questions = profile.question ? [].concat(profile.question) : [];
   // "Question *", "Question*Required" (a screen-reader word after the star), "Required. Question".
-  const marked = text => /[✱*]\s*(?:\(?required\)?\.?)?\s*$/i.test((text || "").trim()) || /^\s*required\.?\s/i.test(text || "");
-  const clean = text => (text || "").replace(/\s+/g, " ").replace(/\s*[✱*]\s*(?:\(?required\)?\.?)?\s*$/i, "").replace(/^\s*required\.?\s*/i, "").trim();
+  const marked = text => /[✱*]\s*(?:\(?required\)?\.?)?\s*$/i.test((text || "").trim()) || /^\s*(?:required\.?\s|[✱*])/i.test(text || "");
+  // An element's text as read, without an icon's fallback text ("SVGs not supported").
+  const textOf = el => {
+    if (!el) return "";
+    if (!el.querySelector("svg, script, style, template")) return el.textContent || "";
+    const copy = el.cloneNode(true);
+    for (const skip of copy.querySelectorAll("svg, script, style, template")) skip.remove();
+    return copy.textContent || "";
+  };
+  // The text of the elements an aria-labelledby names.
+  const labelledBy = el => {
+    const ids = (el && el.getAttribute("aria-labelledby") || "").split(/\s+/).filter(Boolean);
+    return ids.map(id => textOf(document.getElementById(id))).join(" ").trim();
+  };
+  const clean = text => (text || "").replace(/\s+/g, " ").replace(/\s*[✱*]\s*(?:\(?required\)?\.?)?\s*$/i, "").replace(/^\s*required\.?\s*/i, "").replace(/^\s*[✱*]\s*/, "").trim();
   // The nearest of the site's question containers, with its text and required marker.
   const question = el => {
     for (const q of questions) {
@@ -107,11 +120,12 @@ const READ_FORM = String.raw`(profile) => {
   };
   const labelOf = el => {
     const aria = el.getAttribute("aria-label"); if (aria) return aria;
-    if (el.id) { const explicit = document.querySelector('label[for="' + CSS.escape(el.id) + '"]'); if (explicit && explicit.textContent.trim()) return explicit.textContent; }
+    const named = labelledBy(el); if (named) return named;
+    if (el.id) { const explicit = document.querySelector('label[for="' + CSS.escape(el.id) + '"]'); if (explicit && textOf(explicit).trim()) return textOf(explicit); }
     // The site's own question text, when it names one: a wrapping label can also hold status
     // text ("Analyzing resume.") or a whole question with its controls.
     const asked = question(el); if (asked && asked.text.trim()) return asked.text;
-    const wrapped = el.closest("label"); if (wrapped && wrapped.textContent.trim()) return wrapped.textContent;
+    const wrapped = el.closest("label"); if (wrapped && textOf(wrapped).trim()) return textOf(wrapped);
     return precedingHeading(el) || el.getAttribute("placeholder") || humanize(el.getAttribute("name") || el.id || "");
   };
   // Last resort, a field's name as words: "eeoc.veteran_status" is asked as "Veteran status".
@@ -134,7 +148,7 @@ const READ_FORM = String.raw`(profile) => {
   // What a person reads next to one radio or checkbox: its own label.
   const optionLabel = el => {
     const explicit = el.id && document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
-    const text = (explicit && explicit.textContent) || (el.closest("label") && el.closest("label").textContent) || "";
+    const text = (explicit && textOf(explicit)) || (el.closest("label") && textOf(el.closest("label"))) || "";
     return clean(text);
   };
   // A field no person can see is a trap for bots (a honeypot): it is never read, so never filled.
@@ -151,6 +165,9 @@ const READ_FORM = String.raw`(profile) => {
   };
   const keyOf = el => {
     if (el.getAttribute("name")) return { key: el.getAttribute("name"), selector: "[name='" + el.getAttribute("name") + "']" };
+    // A site's own stable hook before an id, which React forms often generate afresh each load.
+    const ui = el.getAttribute("data-ui");
+    if (ui && /^[\w.-]+$/.test(ui) && document.querySelectorAll("[data-ui='" + ui + "']").length === 1) return { key: ui, selector: "[data-ui='" + ui + "']" };
     if (el.id) return { key: el.id, selector: "[id='" + el.id + "']" };
     const path = el.closest("[data-field-path]");
     if (path) { const p = path.getAttribute("data-field-path"); return { key: p, selector: "[data-field-path='" + p + "'] input, [data-field-path='" + p + "'] select, [data-field-path='" + p + "'] textarea" }; }
@@ -183,15 +200,18 @@ const READ_FORM = String.raw`(profile) => {
     const key = keyOf(el);
     if (!key) return null;
     const combobox = profile.combobox && el.matches(profile.combobox.input);
+    // A pick-only dropdown (role=combobox, read-only, with its own listbox): options are read by opening it.
+    const listbox = !combobox && el.getAttribute("role") === "combobox" && el.readOnly && (el.getAttribute("aria-controls") || el.getAttribute("aria-owns"));
     const options = tagName === "select" ? [...el.querySelectorAll("option")].map(o => o.getAttribute("value") || "").filter(Boolean) : [];
     const accept = type === "file" ? (el.getAttribute("accept") || "").split(",").map(v => v.trim()).filter(Boolean) : [];
     const label = labelOf(el), asked = question(el);
     const set = el.closest("fieldset"), legend = set && set.querySelector("legend");
-    return { name: key.key, selector: key.selector, control: combobox ? "combobox" : "input", label: clean(label), type,
+    const group = el.closest("[role='radiogroup'], [role='group']");
+    return { name: key.key, selector: key.selector, control: combobox ? "combobox" : listbox ? "listbox" : "input", label: clean(label), type: listbox ? "select" : type, listbox: listbox || undefined,
       required: el.required || el.getAttribute("aria-required") === "true" || marked(label) || !!(asked && asked.required),
       options: options.length ? options : undefined, accept: accept.length ? accept : undefined,
       // A group's question: its fieldset legend, else the site's question text.
-      groupLabel: clean(legend && legend.textContent) || clean(asked && asked.text), value: el.getAttribute("value") || "on",
+      groupLabel: clean(legend && textOf(legend)) || clean(labelledBy(group)) || clean(asked && asked.text), value: el.getAttribute("value") || "on",
       optionLabel: type === "radio" || type === "checkbox" ? optionLabel(el) : "" };
   }).filter(Boolean);
   // Radio buttons, and checkboxes sharing a name, are one question with options.
@@ -256,6 +276,17 @@ const FILL = String.raw`({ selector, control, value, option, byLabel }) => {
 }`;
 
 /** Runs in the page: what each known field shows now. A group reports once. */
+/** Presses a cookie banner's decline/reject control, if there is one; returns whether it did. */
+const DECLINE_COOKIES = String.raw`(() => {
+  const banner = "[id*='cookie' i], [class*='cookie' i], [data-ui*='cookie' i], [aria-label*='cookie' i], [id*='consent' i], [class*='consent' i], [data-ui*='consent' i]";
+  const decline = /^(?:decline|reject|refuse|deny)(?: all| optional| non-essential)?(?: cookies)?$|^(?:use |allow |accept )?(?:only )?(?:strictly )?(?:necessary|essential)(?: cookies)?(?: only)?$/i;
+  const button = [...document.querySelectorAll("button, [role='button'], a")].find(el => el.closest(banner) && el.getClientRects().length
+    && decline.test((el.textContent || "").replace(/\s+/g, " ").trim()) && !/accept all|allow all/i.test(el.textContent || ""));
+  if (!button) return false;
+  button.click();
+  return true;
+})()`;
+
 const OBSERVE = String.raw`({ targets, option, combobox }) => {
   const filled = [], uploads = [];
   const optionLabel = el => {
@@ -270,6 +301,7 @@ const OBSERVE = String.raw`({ targets, option, combobox }) => {
       if (pressed) filled.push({ field, value: pressed.textContent.trim() });
       continue;
     }
+    if (target.control === "listbox") { if (all[0].value) filled.push({ field, value: all[0].value }); continue; }
     if (target.control === "combobox") {
       // The widget shows what was chosen; its input is empty once an option is picked.
       const widget = all[0].closest(combobox.container);
@@ -314,12 +346,18 @@ export class PuppeteerFormSession implements FormSession {
     await assertImportableUrl(page.url(), { allowPrivate: options.allowPrivate });
     // Client-rendered forms draw their fields after load.
     await page.waitForNetworkIdle({ idleTime: 500, timeout: 8000 }).catch(() => undefined);
-    const read = await page.evaluate(`(${READ_FORM})(${JSON.stringify(this.site)})`) as (FormField & { selector: string; control: Target["control"]; byLabel?: boolean })[];
+    // A cookie dialog can cover the form (Workable's sits over a backdrop that takes every click):
+    // its decline control is pressed, never accept. Without one, the page is left as it is.
+    if (await page.evaluate(DECLINE_COOKIES).catch(() => false)) await new Promise(resolve => setTimeout(resolve, 400));
+    const read = await page.evaluate(`(${READ_FORM})(${JSON.stringify(this.site)})`) as (FormField & { selector: string; control: Target["control"]; byLabel?: boolean; listbox?: string })[];
     this.targets = new Map();
     const fields: FormField[] = [];
-    for (const { selector, control, byLabel, ...field } of read) {
+    for (const { selector, control, byLabel, listbox, ...field } of read) {
       if (this.targets.has(field.name)) continue; // one question per key
       this.targets.set(field.name, { selector, type: field.type, control, byLabel });
+      // A pick-only dropdown lists its options only while open: opened to read them, then closed.
+      if (control === "listbox" && listbox) field.options = await this.#listOptions(page, selector, listbox).catch(() => undefined);
+      if (control === "listbox" && !field.options?.length) { field.type = "text"; delete field.options; }
       fields.push(field);
     }
     const flags = await page.evaluate(`({ captcha: document.querySelector(${JSON.stringify(CAPTCHA_SELECTOR)}) !== null, forbidden: document.querySelector(${JSON.stringify(FORBIDDEN_SELECTOR)}) !== null })`) as { captcha: boolean; forbidden: boolean };
@@ -340,6 +378,7 @@ export class PuppeteerFormSession implements FormSession {
     const target = this.#target(field);
     const suggestions = this.site.autocomplete?.[field];
     if (suggestions) return this.#pickSuggestion(page, field, target.selector, value, suggestions.option);
+    if (target.control === "listbox") return this.#pickListOption(page, field, target.selector, value);
     if (target.control === "combobox" && this.site.combobox) {
       // A multiple choice is a JSON list: each option is picked in turn.
       const chosen = value.trim().startsWith("[") ? JSON.parse(value) as string[] : [value];
@@ -348,6 +387,51 @@ export class PuppeteerFormSession implements FormSession {
     }
     const ok = await page.evaluate(`(${FILL})(${JSON.stringify({ selector: target.selector, control: target.control, value, option: this.site.choiceButtons?.option ?? "button", byLabel: target.byLabel === true })})`);
     if (!ok) throw new SourceError("field_missing", `The form has no ${JSON.stringify(value)} for ${field}`, true);
+  }
+
+  /** Opens a dropdown as a keyboard user does (focus, then Arrow Down); a click if that does not. */
+  async #openList(input: import("puppeteer-core").ElementHandle): Promise<void> {
+    await input.focus();
+    await input.press("ArrowDown");
+    if (await input.evaluate(el => el.getAttribute("aria-expanded") === "true")) return;
+    await input.click().catch(() => undefined);
+  }
+
+  /** Opens a pick-only dropdown, reads its options' text and closes it again; nothing is chosen. */
+  async #listOptions(page: import("puppeteer-core").Page, selector: string, listbox: string): Promise<string[]> {
+    const input = await page.$(selector);
+    if (!input) return [];
+    try {
+      await this.#openList(input);
+      const options = `[id='${listbox.replace(/'/g, "")}'] [role='option']`;
+      await page.waitForFunction(`document.querySelectorAll(${JSON.stringify(options)}).length > 0`, { timeout: 3000 }).catch(() => undefined);
+      const texts = await page.evaluate(String.raw`[...document.querySelectorAll(${JSON.stringify(options)})].map(el => el.textContent.replace(/\s+/g, " ").trim()).filter(Boolean)`) as string[];
+      await page.keyboard.press("Escape");
+      return [...new Set(texts)];
+    } finally { await input.dispose().catch(() => undefined); }
+  }
+
+  /** Opens a pick-only dropdown and clicks the option whose text is the answer. */
+  async #pickListOption(page: import("puppeteer-core").Page, field: string, selector: string, value: string): Promise<void> {
+    const input = await page.$(selector);
+    if (!input) throw new SourceError("field_missing", `The form no longer has a field named ${field}`, true);
+    try {
+      const listbox = await input.evaluate(el => el.getAttribute("aria-controls") || el.getAttribute("aria-owns") || "");
+      await this.#openList(input);
+      const options = `[id='${listbox.replace(/'/g, "")}'] [role='option']`;
+      await page.waitForFunction(`document.querySelectorAll(${JSON.stringify(options)}).length > 0`, { timeout: 5000 }).catch(() => undefined);
+      const result = await page.evaluate(String.raw`((options, wanted) => {
+        const items = [...document.querySelectorAll(options)];
+        const texts = items.map(el => el.textContent.replace(/\s+/g, " ").trim());
+        const index = texts.findIndex(text => text.toLowerCase() === wanted);
+        if (index >= 0) items[index].click();
+        return { texts, clicked: index >= 0 };
+      })(${JSON.stringify(options)}, ${JSON.stringify(value.replace(/\s+/g, " ").trim().toLowerCase())})`) as { texts: string[]; clicked: boolean };
+      if (!result.clicked) {
+        await page.keyboard.press("Escape");
+        throw new SourceError("field_missing", `${JSON.stringify(value)} is not one of the options for ${field}: ${result.texts.slice(0, 6).join("; ")}`, false);
+      }
+    } finally { await input.dispose().catch(() => undefined); }
   }
 
   /**

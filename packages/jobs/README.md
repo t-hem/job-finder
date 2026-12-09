@@ -255,12 +255,22 @@ through the hosted form at `/jobs/<id>-<slug>/applications/new`, read only insid
 `#job-application-form` (not the cookie banner); its CV drop zone uploads the file itself when it
 is chosen.
 
+**Workable** (`src/adapters/workable.ts`): discovery from each account's public jobs list
+(`apply.workable.com/api/v1/widget/accounts/<account>?details=true`, where Workable's documented
+`www.workable.com/api/accounts/<account>` redirects); applying through the hosted form at
+`/<account>/j/<shortcode>/apply/` (React). Its forms load Cloudflare Turnstile: usually passed
+without a puzzle; one that asks for a puzzle comes to you as for any site.
+
 Every form, whatever the site: a text field no person can see (off-screen, zero-size,
 transparent or `aria-hidden`) is a bot trap and is never read or filled; radio and checkbox
 options are offered by the label a person reads, while the site still receives its own value;
 question text is what is visible (a hidden "*" does not make a question required, and a
 screen-reader "Required" is not part of the question); a hidden input sharing a field's name (Rails'
-unticked-box "0") is never mistaken for the field; and a field
+unticked-box "0") is never mistaken for the field; labels named by `aria-labelledby` are used, without
+an icon's fallback text; a pick-only dropdown (a read-only `role=combobox` with its own listbox) is
+opened with the keyboard to read its options and closed again, and answered by clicking the option;
+a field without a name is keyed by its stable `data-ui` before an id a React form generates afresh;
+a cookie dialog covering the form is declined (never accepted) when the form is opened; and a field
 with no label is titled by the heading just before it, its placeholder, or its name as words.
 
 `POST /api/applications/:id/prepare` needs neither `formUrl` (the posting's URL) nor
