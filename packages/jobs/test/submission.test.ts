@@ -113,6 +113,20 @@ test("a matching approval in review mode sends once and stores the observed rece
   assert.equal(JSON.parse(String(attempt.outcome_json)).observedBy, "service");
 });
 
+test("a possible duplicate holds an approved send until it is decided", async (t) => {
+  const f = await prepared(t);
+  const jobId = String(f.store.db.prepare("SELECT job_id FROM applications WHERE id=?").get(f.applicationId)!.job_id);
+  const other = f.postings.ingest({ adapterId: "fixture", company: "Elsewhere", title: "Other", descriptionText: "x", provenance: "manual", originalUrl: "https://other.example/job" }).jobId;
+  const time = new Date(NOW).toISOString();
+  f.store.db.prepare("INSERT INTO job_matches(id,job_id,other_job_id,similarity,reasons_json,state,created_at) VALUES('m1',?,?,0.9,'[]','open',?)").run(jobId, other, time);
+  assert.equal((await f.submission.submit(f.attemptId, { actor: "operator" })).blocked?.code, "possible_duplicate");
+  f.store.db.prepare("UPDATE job_matches SET state='same' WHERE id='m1'").run();
+  assert.equal((await f.submission.submit(f.attemptId, { actor: "operator" })).blocked?.code, "duplicate_job");
+  f.store.db.prepare("UPDATE job_matches SET state='different' WHERE id='m1'").run();
+  assert.equal((await f.submission.submit(f.attemptId, { actor: "operator" })).state, "submitted");
+  assert.equal(adapterOf(f).calls, 1, "sent once, only after the decision");
+});
+
 test("a known rejection is recorded as a rejection, not a success", async (t) => {
   const f = await prepared(t, { adapter: () => new ScriptedAdapter({ outcome: "rejected", confirmationText: "You are not eligible in this region" }) });
   const result = await f.submission.submit(f.attemptId, { actor: "operator" });

@@ -27,7 +27,7 @@ function preRelease(file:string,version:number) {
 }
 test('a new database gets the whole schema; pre-release layouts are refused untouched', t => {
   const {root,store}=fixture(t);
-  assert.equal(store.db.prepare("PRAGMA user_version").get()!.user_version,13);
+  assert.equal(store.db.prepare("PRAGMA user_version").get()!.user_version,14);
   assert.equal(store.current().revision,1);
   assert.throws(()=>store.db.exec("UPDATE settings_revisions SET actor='changed'"),/immutable/);
   for(const version of [1,8]){
@@ -59,7 +59,7 @@ test("both version 10 layouts upgrade without rebuilding the existing table", t=
     old.close();
     const upgraded=new SettingsStore(file);
     try {
-      assert.equal(upgraded.db.prepare("PRAGMA user_version").get()!.user_version,13);
+      assert.equal(upgraded.db.prepare("PRAGMA user_version").get()!.user_version,14);
       for(const name of [existing,missing,"migration_marker"]){
         assert.ok(upgraded.db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(name));
       }
@@ -78,7 +78,7 @@ test("version 12 upgrades to stage prompts: the persona columns are renamed and 
     JSON.stringify({...current.value,personaDirectory:"/home/someone/.switchboard/personas"}));
   store.close();store=new SettingsStore(file);
   try{
-    assert.equal(store.db.prepare("PRAGMA user_version").get()!.user_version,13);
+    assert.equal(store.db.prepare("PRAGMA user_version").get()!.user_version,14);
     const columns=(store.db.prepare("SELECT name FROM pragma_table_info('stage_runs')").all() as {name:string}[]).map(row=>row.name);
     assert.ok(columns.includes("prompt_id")&&columns.includes("prompt_text")&&!columns.includes("persona_id"));
     assert.ok(store.db.prepare("SELECT 1 FROM pragma_table_info('questions') WHERE name='scope'").get());
@@ -88,11 +88,25 @@ test("version 12 upgrades to stage prompts: the persona columns are renamed and 
     assert.match(String(store.db.prepare("SELECT sql FROM sqlite_master WHERE name='stage_input_immutable'").get()!.sql),/prompt_id,prompt_text/);
   }finally{store.close();}
 });
+test("version 13 upgrades to job matching: existing jobs get their posting keys and match keys", t=>{
+  const {root}=fixture(t),file=path.join(root,"v13.sqlite");
+  let store=new SettingsStore(file);
+  const time=new Date().toISOString();
+  store.db.prepare(`INSERT INTO jobs(id,canonical_url,dedup_key,company,title,location,normalized_json,discovered_at,last_seen_at)
+    VALUES('j1','https://job-boards.greenhouse.io/acme/jobs/123','https://job-boards.greenhouse.io/acme/jobs/123','Acme, Inc.','Site Reliability Engineer (Remote)',NULL,'{}',?,?)`).run(time,time);
+  store.db.exec(`DROP TABLE job_matches; DROP TABLE job_keys; DROP INDEX jobs_match_key; ALTER TABLE jobs DROP COLUMN match_key; PRAGMA user_version=13`);
+  store.close();store=new SettingsStore(file);
+  try{
+    assert.equal(store.db.prepare("PRAGMA user_version").get()!.user_version,14);
+    assert.deepEqual(store.db.prepare("SELECT key,job_id FROM job_keys").all().map(row=>({...row})),[{key:"greenhouse:123",job_id:"j1"}]);
+    assert.equal(store.db.prepare("SELECT match_key FROM jobs WHERE id='j1'").get()!.match_key,"acme|site reliability engineer");
+  }finally{store.close();}
+});
 test('foreign keys, deduplication, immutable evidence, and complete preflight constraints', t => {
   const {store}=fixture(t); const db=store.db;
   assert.throws(()=>db.exec("INSERT INTO screening_decisions VALUES('d','missing-job',NULL,1,'eligible',0,'[]','test','now')"),/FOREIGN KEY/);
-  db.exec("INSERT INTO jobs VALUES('job','https://example.test','dedup','Company','Role',NULL,'{}','now','now')");
-  assert.throws(()=>db.exec("INSERT INTO jobs VALUES('other','https://example.test','dedup','Company','Role',NULL,'{}','now','now')"),/UNIQUE/);
+  db.exec("INSERT INTO jobs VALUES('job','https://example.test','dedup','Company','Role',NULL,'{}','now','now',NULL)");
+  assert.throws(()=>db.exec("INSERT INTO jobs VALUES('other','https://example.test','dedup','Company','Role',NULL,'{}','now','now',NULL)"),/UNIQUE/);
   assert.throws(()=>db.exec("INSERT INTO job_snapshots VALUES('snap','job','application_preflight','now','url','url','description',NULL,'hash','1','{}','complete',NULL)"),/CHECK/);
   db.exec("INSERT INTO job_snapshots VALUES('snap','job','discovery','now','url','url','description',NULL,'hash','1','{}','partial',NULL)");
   assert.throws(()=>db.exec("DELETE FROM job_snapshots"),/immutable/);

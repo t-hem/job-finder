@@ -261,7 +261,11 @@ async function applicationPage(id) {
     item.waiting.length ? h('div', { class: 'card attention' }, h('h3', {}, 'Waiting on you'),
       item.waiting.map(entry => h('div', { class: 'row' }, pill(entry.kind.replace('-', ' '), 'warn'), entry.detail,
         entry.kind === 'questions' ? h('a', { href: '#/answers' }, 'Answer them (it carries on by itself once they are in)') : null,
-        entry.reviewId ? [
+        entry.kind === 'possible-duplicate' ? [
+          h('a', { href: `#/app/${entry.otherApplicationId}` }, 'Open the other'),
+          h('button', { onclick: () => { if (confirm('Same job: skip this application in favour of the other one?')) void act('Skipped as the same job', () => api(`/api/work/${id}/duplicates/${entry.matchId}`, { same: true })); } }, 'Same job'),
+          h('button', { onclick: () => void act('Kept as a different job', () => api(`/api/work/${id}/duplicates/${entry.matchId}`, { same: false })) }, 'Different jobs'),
+        ] : entry.reviewId ? [
           h('button', { class: 'primary', onclick: () => void act('Approved', () => api(`/api/reviews/${entry.reviewId}/decision`, { expectedVersion: entry.version, expectedSettingsRevision: settings.revision, decision: 'approve', reason: 'Approved individually' })) }, 'Approve'),
           h('button', { class: 'lazy', onclick: () => void act('Approved (lazy pass)', () => api(`/api/reviews/${entry.reviewId}/decision`, { expectedVersion: entry.version, expectedSettingsRevision: settings.revision, decision: 'approve', reason: LAZY_REASON })) }, 'Lazy pass'),
           h('button', { onclick: () => void act('Denied', () => api(`/api/reviews/${entry.reviewId}/decision`, { expectedVersion: entry.version, expectedSettingsRevision: settings.revision, decision: 'deny', reason: prompt('Why?') || 'Denied' })) }, 'Deny'),

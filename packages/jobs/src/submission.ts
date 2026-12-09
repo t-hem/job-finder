@@ -249,6 +249,11 @@ export class SubmissionService {
     if (!application || ["submitted", "rejected"].includes(String(application["state"])) ||
         db.prepare("SELECT 1 FROM application_attempts WHERE application_id=? AND state='submitted' LIMIT 1").get(applicationId))
       return { code: "application_finished", detail: "This application already has a recorded outcome; nothing is sent again" };
+    // One job listed twice must not be applied to twice: an undecided pair holds the send.
+    const duplicate = db.prepare(`SELECT m.state FROM job_matches m JOIN applications a ON a.job_id=m.job_id
+      WHERE a.id=? AND m.state IN('open','same') ORDER BY m.state='same' DESC LIMIT 1`).get(applicationId) as Record<string, unknown> | undefined;
+    if (duplicate?.["state"] === "same") return { code: "duplicate_job", detail: "This was decided to be the same job as another application; nothing is sent" };
+    if (duplicate) return { code: "possible_duplicate", detail: "This may be the same job as another application; decide on its page before sending" };
     if (application["selected_resume_id"] !== attempt["resume_id"])
       return { code: "resume_changed", detail: "The selected resume changed; prepare and review a new attempt before sending" };
     const settings = this.deps.store.current().value;

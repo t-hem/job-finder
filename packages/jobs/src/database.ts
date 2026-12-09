@@ -1,13 +1,14 @@
 import { DatabaseSync } from "node:sqlite";
 import { defaultSettings } from "./settings.js";
-import { schema, immutableTables, pendingSubmissions, questionsTable, scopedAnswersTable } from "./schema.js";
+import { schema, immutableTables, pendingSubmissions, questionsTable, scopedAnswersTable, jobMatchingTables } from "./schema.js";
+import { matchKey, postingKeys } from "./matching.js";
 
 /**
  * One schema, created whole on a new database. Pre-release databases (versions 1–5, built
  * from the old task/agent-run model) are refused rather than migrated: start a fresh data
  * directory and re-import the library.
  */
-export const SCHEMA_VERSION = 13;
+export const SCHEMA_VERSION = 14;
 /**
  * Runs `action` atomically. Nested calls join the enclosing transaction, so composite
  * workflow steps (accept a result, open its review, queue the next stage) commit together.
@@ -30,7 +31,7 @@ export function openDatabase(file:string): DatabaseSync {
       // Re-read under the write lock: another process may have just created it.
       const lockedVersion=Number(db.prepare("PRAGMA user_version").get()!["user_version"]);
       if(lockedVersion===SCHEMA_VERSION)return;
-      if(lockedVersion>=9 && lockedVersion<=12){
+      if(lockedVersion>=9 && lockedVersion<=13){
         // Two releases used version 10, one with questions and one with pending submissions.
         const tableExists=db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?");
         if(!tableExists.get("questions"))db.exec(questionsTable);
@@ -44,6 +45,19 @@ export function openDatabase(file:string): DatabaseSync {
         if(!tableExists.get("stage_submissions")){
           db.exec(pendingSubmissions);
           db.exec("INSERT INTO stage_submissions SELECT id,NULL,0 FROM agent_sessions WHERE provider='switchboard' AND state='requested' AND external_id IS NULL");
+        }
+        // Version 14: posting keys and match keys, filled in for the jobs already here.
+        if(!db.prepare("SELECT 1 FROM pragma_table_info('jobs') WHERE name='match_key'").get())
+          db.exec("ALTER TABLE jobs ADD COLUMN match_key TEXT; CREATE INDEX jobs_match_key ON jobs(match_key);");
+        if(!tableExists.get("job_keys")){
+          db.exec(jobMatchingTables);
+          const time=new Date().toISOString(), setKey=db.prepare("UPDATE jobs SET match_key=? WHERE id=?");
+          const addKey=db.prepare("INSERT INTO job_keys(key,job_id,created_at) VALUES(?,?,?) ON CONFLICT(key) DO NOTHING");
+          for(const job of db.prepare("SELECT id,company,title,canonical_url FROM jobs ORDER BY discovered_at,rowid").all()){
+            setKey.run(matchKey(String(job["company"]),String(job["title"])),String(job["id"]));
+            const urls=[String(job["canonical_url"]),...db.prepare("SELECT original_url FROM job_aliases WHERE job_id=?").all(String(job["id"])).map(row=>String(row["original_url"]))];
+            for(const key of new Set(urls.flatMap(postingKeys)))addKey.run(key,String(job["id"]),time);
+          }
         }
         db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`);
         return;

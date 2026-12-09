@@ -1,3 +1,4 @@
+import { event } from "./events.js";
 import type { FastifyInstance } from "fastify";
 import type { DatabaseSync } from "node:sqlite";
 import type { Services } from "./services.js";
@@ -73,6 +74,28 @@ export function workRoutes(app: FastifyInstance, services: Services): void {
     const cancelled = engine.cancelForApplication(req.params.id, `Skipped: ${req.body.reason}`);
     screening.skip(String(application["job_id"]), req.body.reason, store.current().revision);
     return { skipped: true, cancelledStages: cancelled };
+  });
+
+  /**
+   * Decides a possible duplicate. The same job: this application is skipped (its stages
+   * cancelled), pointing at the other. Different jobs: the question is closed and nothing else
+   * changes.
+   */
+  app.post<{ Params: { id: string; matchId: string }; Body: { same: boolean } }>("/api/work/:id/duplicates/:matchId", {
+    schema: { body: { type: "object", additionalProperties: false, required: ["same"], properties: { same: { type: "boolean" } } } },
+  }, async req => {
+    const match = db.prepare(`SELECT m.*,o.company,o.title,(SELECT id FROM applications WHERE job_id=m.other_job_id) AS other_application
+      FROM job_matches m JOIN jobs o ON o.id=m.other_job_id JOIN applications a ON a.job_id=m.job_id WHERE m.id=? AND a.id=?`).get(req.params.matchId, req.params.id) as Row | undefined;
+    if (!match) throw new AppError("match_missing", "No such possible duplicate for this application", 404);
+    if (match["state"] !== "open") throw new AppError("match_decided", `Already decided: ${String(match["state"])}`, 409);
+    const time = new Date(engine.now()).toISOString();
+    db.prepare("UPDATE job_matches SET state=?,decided_at=?,decided_by='you' WHERE id=? AND state='open'").run(req.body.same ? "same" : "different", time, req.params.matchId);
+    event(db, "posting.duplicate_decided", "application", req.params.id, { matchId: req.params.matchId, same: req.body.same, otherJobId: match["other_job_id"] }, engine.now());
+    if (!req.body.same) return { same: false };
+    const reason = `Same job as ${String(match["company"])}: ${String(match["title"])} (application ${String(match["other_application"])})`;
+    const cancelled = engine.cancelForApplication(req.params.id, `Skipped: ${reason}`);
+    screening.skip(String(match["job_id"]), reason, store.current().revision);
+    return { same: true, cancelledStages: cancelled };
   });
 
   app.get<{ Params: { id: string } }>("/api/stages/:id", async req => {
@@ -169,8 +192,15 @@ function build(db: DatabaseSync, engine: StageEngine, settings: Settings, id: st
   const attempt = db.prepare("SELECT id,state,manifest_json,created_at,finished_at FROM application_attempts WHERE application_id=? AND state!='cancelled' ORDER BY created_at DESC, rowid DESC LIMIT 1").get(id) as Row | undefined;
   const policies = { resume: reviewPolicy(db, settings, id, "resume"), application: reviewPolicy(db, settings, id, "application") };
   // Each thing that cannot move without you, in words.
-  const waiting: { kind: string; detail: string; reviewId?: string; version?: number; stageRunId?: string; attemptId?: string; manifestHash?: string }[] = [];
+  const waiting: { kind: string; detail: string; reviewId?: string; version?: number; stageRunId?: string; attemptId?: string; manifestHash?: string;
+    matchId?: string; otherApplicationId?: string }[] = [];
   if (!closed) {
+    // A possible duplicate is only yours to decide; nothing approves it in bulk.
+    for (const match of db.prepare(`SELECT m.id,m.reasons_json,o.company,o.title,o.location,oa.id AS other_application,oa.state AS other_state
+        FROM job_matches m JOIN jobs o ON o.id=m.other_job_id JOIN applications oa ON oa.job_id=o.id
+        WHERE m.job_id=? AND m.state='open' ORDER BY m.created_at`).all(String(application["job_id"])) as Row[])
+      waiting.push({ kind: "possible-duplicate", matchId: String(match["id"]), otherApplicationId: String(match["other_application"]),
+        detail: `Possibly the same job as ${String(match["company"])}: ${String(match["title"])}${match["location"] ? ` (${String(match["location"])})` : ""}, which is ${String(match["other_state"])}. ${(JSON.parse(String(match["reasons_json"])) as string[]).join("; ")}.` });
     for (const review of reviews) {
       // Waiting on answers is not something to approve: it is done on the Answers page, and the
       // application carries on by itself once they are in.

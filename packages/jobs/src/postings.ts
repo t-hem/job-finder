@@ -4,8 +4,9 @@ import { transaction } from "./database.js";
 import { event } from "./events.js";
 import { AppError } from "./errors.js";
 import { Screenshots, screenshotKey } from "./screenshots.js";
-import { textDigest } from "./html.js";
+import { htmlToText, textDigest } from "./html.js";
 import { enterStage, finishStage, screenshotArtifact } from "./history.js";
+import { locationsCompatible, matchKey, postingKeys, SAME_TEXT, textSimilarity } from "./matching.js";
 
 const TRACKING = [/^utm_/i, /^gclid$/i, /^fbclid$/i, /^msclkid$/i, /^mc_(cid|eid)$/i, /^_hsenc$/i, /^_hsmi$/i, /^gh_src$/i, /^ref$/i, /^source$/i];
 
@@ -81,22 +82,36 @@ export class Postings {
         const alias = this.db.prepare("SELECT job_id FROM job_aliases WHERE source_id=? AND external_id=?").get(input.sourceId, input.externalId);
         if (alias) jobId = String(alias["job_id"]);
       }
+      // The same ATS posting under another address (apply page, embed, regional host): one job.
+      const keys = [...new Set([input.originalUrl, canonicalUrl].flatMap(postingKeys))];
+      if (!jobId) for (const key of keys) {
+        const known = this.db.prepare("SELECT job_id FROM job_keys WHERE key=?").get(key);
+        if (!known) continue;
+        jobId = String(known["job_id"]);
+        event(this.db, "posting.matched", "job", jobId, { key, url: canonicalUrl, adapterId: input.adapterId }, this.now());
+        break;
+      }
       if (!jobId) {
         jobId = randomUUID();
         const normalized = {
           location: input.location ?? null, department: input.department ?? null,
           employmentType: input.employmentType ?? null, postedAt: input.postedAt ?? null,
           provenance: input.provenance, descriptionHtml: input.descriptionHtml ?? null,
+          // Plain text only when there is no HTML to derive it from: kept to recognise a duplicate.
+          ...(input.descriptionHtml ? {} : { descriptionText: input.descriptionText }),
           source: { adapterId: input.adapterId, externalId: input.externalId ?? null },
         };
-        this.db.prepare(`INSERT INTO jobs(id,canonical_url,dedup_key,company,title,location,normalized_json,discovered_at,last_seen_at)
-          VALUES(?,?,?,?,?,?,?,?,?)`).run(jobId, canonicalUrl, dedupKey, input.company.trim(), input.title.trim(),
-          input.location ?? null, JSON.stringify(normalized), time, time);
+        this.db.prepare(`INSERT INTO jobs(id,canonical_url,dedup_key,company,title,location,normalized_json,discovered_at,last_seen_at,match_key)
+          VALUES(?,?,?,?,?,?,?,?,?,?)`).run(jobId, canonicalUrl, dedupKey, input.company.trim(), input.title.trim(),
+          input.location ?? null, JSON.stringify(normalized), time, time, matchKey(input.company, input.title));
         created = true;
         event(this.db, "posting.ingested", "job", jobId, { adapterId: input.adapterId, provenance: input.provenance, canonicalUrl }, this.now());
       } else {
         this.db.prepare("UPDATE jobs SET last_seen_at=? WHERE id=?").run(time, jobId);
       }
+      for (const key of keys)
+        this.db.prepare("INSERT INTO job_keys(key,job_id,created_at) VALUES(?,?,?) ON CONFLICT(key) DO NOTHING").run(key, jobId, time);
+      if (created) this.#flagPossibleDuplicates(jobId, input, time);
       if (input.sourceId && input.externalId) {
         this.db.prepare(`INSERT INTO job_aliases(id,job_id,source_id,external_id,original_url,discovered_at) VALUES(?,?,?,?,?,?)
           ON CONFLICT(source_id,external_id) DO NOTHING`).run(randomUUID(), jobId, input.sourceId, input.externalId, input.originalUrl, time);
@@ -110,6 +125,30 @@ export class Postings {
           detail: `${input.company}: ${input.title}`, at: this.now() });
       return { jobId, applicationId: String(application!["id"]), created, dedupKey, canonicalUrl };
     });
+  }
+
+  /**
+   * A new job with another's company and title, near-identical text and locations that do not
+   * rule it out may be the same job listed elsewhere. It stays its own job; the pair is put to
+   * the operator, and its application cannot be sent until they decide.
+   */
+  #flagPossibleDuplicates(jobId: string, input: IngestInput, time: string): void {
+    // A job's text: its latest capture, else the description its source listed.
+    const candidates = this.db.prepare(`SELECT j.id,j.location,j.canonical_url,coalesce((SELECT description_text FROM job_snapshots s WHERE s.job_id=j.id
+        ORDER BY s.captured_at DESC, s.rowid DESC LIMIT 1),json_extract(j.normalized_json,'$.descriptionHtml'),json_extract(j.normalized_json,'$.descriptionText')) AS text
+      FROM jobs j WHERE j.match_key=? AND j.id<>? ORDER BY j.discovered_at DESC LIMIT 20`).all(matchKey(input.company, input.title), jobId);
+    for (const candidate of candidates) {
+      if (!locationsCompatible(input.location ?? null, candidate["location"] === null ? null : String(candidate["location"]))) continue;
+      const theirs = candidate["text"] === null ? "" : htmlToText(String(candidate["text"]));
+      // Either text missing: the text cannot clear it, so the question is asked.
+      const similarity = input.descriptionText.trim() && theirs.trim() ? textSimilarity(input.descriptionText, theirs) : null;
+      if (similarity !== null && similarity < SAME_TEXT) continue;
+      const reasons = ["same company and title", input.location || candidate["location"] ? "locations overlap or are unstated" : "no locations stated",
+        similarity === null ? "one listing has no text to compare" : `${Math.round(similarity * 100)}% of the text is shared`];
+      this.db.prepare(`INSERT INTO job_matches(id,job_id,other_job_id,similarity,reasons_json,state,created_at) VALUES(?,?,?,?,?,'open',?)
+        ON CONFLICT(job_id,other_job_id) DO NOTHING`).run(randomUUID(), jobId, String(candidate["id"]), similarity ?? 0, JSON.stringify(reasons), time);
+      event(this.db, "posting.possible_duplicate", "job", jobId, { otherJobId: candidate["id"], similarity, reasons }, this.now());
+    }
   }
 
   /**

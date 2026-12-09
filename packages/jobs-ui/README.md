@@ -33,6 +33,8 @@ Pages (hash routes):
   agents at once, idle minutes, auto-resume, and the stage prompts in use).
 - A banner appears when a send hits a CAPTCHA you need to solve in the visible browser window.
 - An application's Agent card says when Switchboard has not started its stage yet, and why.
+- A possible duplicate (the same company and title elsewhere, with near-identical text) is
+  listed under "waiting on you" with **Same job** and **Different jobs**; the lazy pass skips it.
 
 Acceptance: `dashboard.mjs`, `review.mjs`, `capture.mjs`, `library.mjs`, `records.mjs` and `scaffold.mjs` in
 `packages/jobs/acceptance` drive these pages in Chromium when `JOBS_BROWSER_EXECUTABLE` is set.

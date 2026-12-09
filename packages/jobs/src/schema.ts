@@ -35,6 +35,18 @@ export const scopedAnswersTable = `CREATE TABLE scoped_answers (
  created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
  PRIMARY KEY(question_id,scope,scope_key)
 );`;
+/** Version 14: one job under several addresses (job_keys), and possible duplicates to decide (job_matches). */
+export const jobMatchingTables = `CREATE TABLE job_keys (
+ key TEXT PRIMARY KEY NOT NULL CHECK(length(key)>0), job_id TEXT NOT NULL REFERENCES jobs(id), created_at TEXT NOT NULL
+);
+CREATE INDEX job_keys_job ON job_keys(job_id);
+CREATE TABLE job_matches (
+ id TEXT PRIMARY KEY NOT NULL, job_id TEXT NOT NULL REFERENCES jobs(id), other_job_id TEXT NOT NULL REFERENCES jobs(id),
+ similarity REAL NOT NULL, reasons_json TEXT NOT NULL CHECK(json_valid(reasons_json)),
+ state TEXT NOT NULL CHECK(state IN('open','same','different')), created_at TEXT NOT NULL, decided_at TEXT, decided_by TEXT,
+ CHECK(job_id<>other_job_id), UNIQUE(job_id,other_job_id)
+);
+CREATE INDEX job_matches_open ON job_matches(state,job_id);`;
 export const schema = `
 CREATE TABLE settings_revisions (
  revision INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL,
@@ -70,9 +82,10 @@ CREATE TABLE jobs (
  id TEXT PRIMARY KEY NOT NULL, canonical_url TEXT NOT NULL, dedup_key TEXT NOT NULL UNIQUE,
  company TEXT NOT NULL, title TEXT NOT NULL, location TEXT,
  normalized_json TEXT NOT NULL CHECK(json_valid(normalized_json)),
- discovered_at TEXT NOT NULL, last_seen_at TEXT NOT NULL
+ discovered_at TEXT NOT NULL, last_seen_at TEXT NOT NULL, match_key TEXT
 );
 CREATE INDEX jobs_company ON jobs(company);
+CREATE INDEX jobs_match_key ON jobs(match_key);
 CREATE TABLE job_aliases (
  id TEXT PRIMARY KEY NOT NULL, job_id TEXT NOT NULL REFERENCES jobs(id), source_id TEXT NOT NULL REFERENCES sources(id),
  external_id TEXT NOT NULL, original_url TEXT NOT NULL, discovered_at TEXT NOT NULL,
@@ -181,6 +194,7 @@ CREATE TABLE application_attempts (
 );
 ${questionsTable}
 ${scopedAnswersTable}
+${jobMatchingTables}
 CREATE TABLE review_decisions (
  id TEXT PRIMARY KEY NOT NULL, subject_type TEXT NOT NULL, subject_id TEXT NOT NULL, subject_version TEXT NOT NULL,
  decision TEXT NOT NULL CHECK(decision IN('approve','deny','request_changes')), reason TEXT,

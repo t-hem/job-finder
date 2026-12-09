@@ -49,7 +49,7 @@ conveniences.
 - Storage: built-in `node:sqlite`, verified on Node 22.23.2 / SQLite 3.51.3. This Node
   release labels it experimental; the jobs runtime is constrained to the tested minor
   line rather than assuming all Node 22 releases expose the same API. SQL uses prepared
-  statements, transactions, foreign keys and a busy timeout. The schema is version 13;
+  statements, transactions, foreign keys and a busy timeout. The schema is version 14;
   older versions from 9 on are upgraded in place at startup, earlier ones are refused.
 - HTTP: Fastify **5.12.4**. Outbound HTTP uses `node:http`/`node:https` directly
   (`src/net.ts`) so each connection uses the DNS answer it checked. Browser: `puppeteer-core`
@@ -108,7 +108,24 @@ Imports never create an application attempt and never submit anything:
 Dedup is on a canonicalized URL (host lowercased, query sorted, tracking parameters
 and fragments stripped, trailing slash removed) and ignores the transport scheme, so a
 redirect or the same canonical URL from two sources produces one posting and one
-application. Evidence is write-once: `job_snapshots` cannot be updated or deleted, so a
+application.
+
+**One job under several addresses** (`src/matching.ts`). Every address a posting is seen at is
+read for **posting keys**: the id an ATS gives one posting, which appears in its board page, its
+apply page, an embed on the employer's site (`?gh_jid=`, `?ashby_jid=`) and regional hosts
+(`greenhouse:<id>`, `lever:<uuid>`, `ashby:<uuid>`, `workable:<shortcode>`,
+`smartrecruiters:<id>`, `rippling:<uuid>`; Breezy, Teamtailor, Personio and Recruitee ids are
+per site, so the site is part of the key). A new address with a known key joins that job:
+one job, one application. Without one, a new job with another's company and title (normalised:
+"Acme, Inc." is "Acme", "(Remote)" is dropped), near-identical text (60% of word trigrams
+shared, or no text to compare) and compatible locations (the same title in Berlin and in Toronto
+is two openings) is recorded in `job_matches` as a **possible duplicate**: never merged on a
+guess. Its application shows it under "waiting on you" with **Same job** (it is skipped,
+pointing at the other) and **Different jobs**; a lazy pass never decides it, and until it is
+decided the send gate refuses (`possible_duplicate`; `duplicate_job` once decided the same).
+`POST /api/work/:id/duplicates/:matchId` (`{same}`) records the decision.
+
+Evidence is write-once: `job_snapshots` cannot be updated or deleted, so a
 posting that later changes or disappears stays archived. Snapshot text is rendered as
 text only; captured markup is never executed.
 

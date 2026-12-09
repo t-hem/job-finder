@@ -238,15 +238,17 @@ For breadth on top of that: Adzuna and USAJOBS have free real APIs, HN "Who's Hi
 Discovery and form adapters exist for Greenhouse, Lever, Ashby, Workable, Breezy, Teamtailor,
 Personio, Recruitee and Rippling, each read-only checked against live boards and forms and
 tested against a local copy of its form layout ([TESTING.md](./TESTING.md)). Discovery is
-scheduled, checkpointed and screened; postings are deduplicated by canonical URL.
+scheduled, checkpointed and screened. One posting under several addresses (board page, apply
+page, an embed on the employer's site) is one job by its ATS posting id; the same company and
+title with near-identical text elsewhere is flagged as a possible duplicate for the operator.
 
 SmartRecruiters has discovery (public Posting API, no key) but no form adapter: its form is
 web components in shadow DOM, spans two pages whose screening questions only appear after the
 first is filled (they are not public without the employer's key), and DataDome refuses
 headless Chrome (a visible browser loads it). Its postings use the manual handoff.
 
-Not built: a SmartRecruiters form adapter, Workday (not pursued), the JobSpy
-worker (optional), and matching the same job across different sites when the URLs differ.
+Not built: a SmartRecruiters form adapter, Workday (not pursued) and the JobSpy worker
+(optional).
 No real application has been sent yet.
 
 ## Live apply-page probe (2026-12-08)
