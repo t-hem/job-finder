@@ -1,4 +1,5 @@
 import { event } from "./events.js";
+import { adapterTodo } from "./adapter-todo.js";
 import type { FastifyInstance } from "fastify";
 import type { DatabaseSync } from "node:sqlite";
 import type { Services } from "./services.js";
@@ -217,15 +218,17 @@ function build(db: DatabaseSync, engine: StageEngine, settings: Settings, id: st
     if (agent && agent.state === "pending" && agent.dispatchFailures) waiting.push({ kind: "agent-failed", detail: `${agent.label}: ${agent.lastError}`, stageRunId: agent.id });
   }
   const stage = last ? { stage: String(last["stage"]), enteredAt: last["entered_at"], enteredBy: last["entered_by"], detail: last["detail"] ?? null, open: Boolean(open) } : null;
-  return { application, state, closed, stage, agent, reviews, attempt, policies, waiting, needsYou: waiting.length > 0 };
+  return { application, state, closed, stage, agent, reviews, attempt, policies, waiting, needsYou: waiting.length > 0,
+    adapterTodo: closed ? null : adapterTodo(db, String(application["job_id"])) };
 }
 
 function summary(db: DatabaseSync, engine: StageEngine, settings: Settings, id: string) {
-  const { application, state, closed, stage, agent, waiting, needsYou, policies } = build(db, engine, settings, id);
+  const { application, state, closed, stage, agent, waiting, needsYou, policies, adapterTodo: todo } = build(db, engine, settings, id);
   const stages = Number((db.prepare("SELECT count(*) AS n FROM stage_history WHERE application_id=?").get(id) as Row)["n"]);
   return { id, company: application["company"], title: application["title"], location: application["location"], url: application["canonical_url"],
     state, closed, needsYou, waiting, updatedAt: application["updated_at"], createdAt: application["created_at"], blockReason: application["block_reason"],
-    stage, stages, agent: agent ? { id: agent.id, stage: agent.stage, state: agent.state, idle: agent.idle, toolCalls: agent.toolCalls, sessions: agent.sessions } : null, policies };
+    stage, stages, agent: agent ? { id: agent.id, stage: agent.stage, state: agent.state, idle: agent.idle, toolCalls: agent.toolCalls, sessions: agent.sessions } : null, policies,
+    adapterTodo: todo };
 }
 
 function detail(db: DatabaseSync, engine: StageEngine, settings: Settings, id: string) {
@@ -245,7 +248,7 @@ function detail(db: DatabaseSync, engine: StageEngine, settings: Settings, id: s
   const snapshot = db.prepare("SELECT id,completeness,captured_at FROM job_snapshots WHERE job_id=? ORDER BY completeness='complete' DESC, captured_at DESC, rowid DESC LIMIT 1").get(String(application["job_id"])) ?? null;
   return {
     id, company: application["company"], title: application["title"], location: application["location"], url: application["canonical_url"],
-    state: built.state, closed: built.closed, needsYou: built.needsYou, waiting: built.waiting, blockReason: application["block_reason"], updatedAt: application["updated_at"],
+    state: built.state, closed: built.closed, needsYou: built.needsYou, waiting: built.waiting, adapterTodo: built.adapterTodo, blockReason: application["block_reason"], updatedAt: application["updated_at"],
     selectedResumeId: application["selected_resume_id"] ?? null, snapshot, stage: built.stage, agent: built.agent,
     // The stage history: one row per stage entered, oldest first.
     history: (db.prepare("SELECT * FROM stage_history WHERE application_id=? ORDER BY id").all(id) as Row[]).map(historyRow),

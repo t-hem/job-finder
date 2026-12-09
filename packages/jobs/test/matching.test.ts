@@ -115,3 +115,19 @@ test("a possible duplicate waits on you, holds the send, and your decision skips
   assert.deepEqual([after.waiting.length, after.state], [0, "discovered"]);
   await app.close();
 });
+
+test("an application on a site without a form adapter is noted, and marked unique when listed nowhere else", async (t) => {
+  const { adapterTodo, adapterTodoSummary } = await import("../src/adapter-todo.js");
+  const { postings } = fixture(t);
+  const only = postings.ingest(listing("https://jobs.smartrecruiters.com/Acme/744000166266279-site-reliability-engineer"));
+  assert.deepEqual([adapterTodo(postings.db, only.jobId)?.site, adapterTodo(postings.db, only.jobId)?.unique], ["SmartRecruiters", true]);
+  assert.deepEqual(adapterTodoSummary(postings.db), [{ site: "SmartRecruiters", applications: 1, unique: 1 }]);
+  // The same posting embedded under a Greenhouse id too, or a possible duplicate elsewhere: not unique.
+  const both = postings.ingest(listing("https://jobs.smartrecruiters.com/Beta/744000166266280-x", { company: "Beta", descriptionText: "Short." }));
+  postings.db.prepare("INSERT INTO job_keys(key,job_id,created_at) VALUES('greenhouse:1',?,'now')").run(both.jobId);
+  assert.equal(adapterTodo(postings.db, both.jobId)?.unique, false);
+  const elsewhere = postings.ingest(listing("https://acme.example/careers/sre"));
+  assert.equal(adapterTodo(postings.db, elsewhere.jobId), null, "no SmartRecruiters key: nothing to note");
+  assert.equal(adapterTodo(postings.db, only.jobId)?.unique, false, "flagged as a possible duplicate of the other listing");
+  assert.deepEqual(adapterTodoSummary(postings.db), [{ site: "SmartRecruiters", applications: 2, unique: 0 }]);
+});

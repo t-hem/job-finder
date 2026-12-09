@@ -247,7 +247,8 @@ web components in shadow DOM, spans two pages whose screening questions only app
 first is filled (they are not public without the employer's key), and DataDome refuses
 headless Chrome (a visible browser loads it). Its postings use the manual handoff.
 
-Not built: a SmartRecruiters form adapter, Workday (not pursued) and the JobSpy worker
+Not built: a SmartRecruiters form adapter (deferred: its applications are marked "adapter todo",
+and the Sources page counts those listed nowhere else, the cases that would justify building it), Workday (not pursued) and the JobSpy worker
 (optional).
 No real application has been sent yet.
 

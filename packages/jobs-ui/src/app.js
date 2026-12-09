@@ -160,6 +160,8 @@ const skipItem = (item, reason) => api(`/api/work/${item.id}/skip`, { reason });
 const policyLabel = item => `résumé ${item.policies.resume} · application ${item.policies.application}`;
 
 function waitingLine(item) {
+  const todo = item.adapterTodo ? h('div', {}, pill('adapter todo', item.adapterTodo.unique ? 'warn' : ''), ' ', item.adapterTodo.note) : null;
+  if (todo && !item.waiting.length) return todo;
   if (item.waiting.length) return item.waiting.map(entry => h('div', {}, pill(entry.kind.replace('-', ' '), entry.kind.startsWith('agent') ? 'bad' : 'warn'), ' ', entry.detail,
     entry.kind === 'questions' ? [' ', h('a', { href: '#/answers' }, 'Answer them')] : null));
   if (item.agent) return h('span', { class: 'muted' }, `agent ${item.agent.state}${item.agent.sessions ? ` · session ${item.agent.sessions}` : ''} · ${item.agent.toolCalls} tool calls`);
@@ -252,6 +254,7 @@ async function applicationPage(id) {
     h('div', { class: 'row' }, pill(stageName(item.stage?.stage), item.needsYou ? 'warn' : ''), pill(item.state),
       item.url ? h('a', { href: item.url, target: '_blank', rel: 'noopener noreferrer' }, 'Posting') : null,
       item.blockReason ? h('span', { class: 'muted' }, item.blockReason) : null),
+    item.adapterTodo ? h('div', { class: 'row' }, pill('adapter todo', item.adapterTodo.unique ? 'warn' : ''), item.adapterTodo.note) : null,
     h('div', { class: 'row' },
       h('label', { class: 'inline' }, 'Résumé review ', policySelect('resume')),
       h('label', { class: 'inline' }, 'Application review ', policySelect('application')),
@@ -438,6 +441,8 @@ async function sourcesPage() {
 
   return [
     h('h1', {}, 'Sources'),
+    ...(status.adapterTodo ?? []).map(t => h('p', { class: 'muted' }, `${t.site}: the form adapter is todo. ${t.applications} open application${t.applications === 1 ? '' : 's'} there, `
+      + `${t.unique} listed nowhere else${t.unique ? ' (cases for building it)' : ''}.`)),
     table(['Source', 'Adapter', 'Enabled', ''], (sources.sources ?? []).map(source => h('tr', {},
       h('td', {}, source.id, h('div', { class: 'muted' }, source.sourceKey)), h('td', {}, source.adapterId),
       h('td', {}, source.enabled ? pill('on', 'good') : pill('off')),

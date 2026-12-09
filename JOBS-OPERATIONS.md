@@ -100,6 +100,8 @@ Everything is editable in the dashboard; the API equivalents are listed for scri
   each page, so a cap, a rate limit, a stop or a crash resumes instead of restarting.
 - **Capture**: importing a posting by URL stores its exact text and a full-page screenshot;
   manual text import records that there is no screenshot.
+- **Adapter todo**: a SmartRecruiters application is applied to by hand and marked "adapter
+  todo"; it is highlighted when the job is listed nowhere else. The Sources page counts them.
 - **Duplicates**: a posting seen at another address of the same ATS posting joins its job. A
   listing elsewhere with the same company, title and near-identical text is flagged on its
   application as a possible duplicate: choose **Same job** (it is skipped) or **Different
