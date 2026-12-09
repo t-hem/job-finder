@@ -96,7 +96,7 @@ export function buildServer(config:ServiceConfig, store:SettingsStore, dir:strin
   });
   for (const routes of [dashboardRoutes,postingsRoutes,applicationsRoutes,submissionRoutes,recordsRoutes,libraryRoutes,stagePromptsRoutes,schedulerRoutes,screeningRoutes,workRoutes,questionsRoutes])
     routes(app,services);
-  for (const [route,name,type] of [["/","index.html","text/html"],["/app.js","app.js","text/javascript"],["/style.css","style.css","text/css"]] as const) {
+  for (const [route,name,type] of [["/","index.html","text/html"],["/app.js","app.js","text/javascript"],["/style.css","style.css","text/css"],["/favicon.svg","favicon.svg","image/svg+xml"],["/favicon.ico","favicon.svg","image/svg+xml"]] as const) {
     app.get(route,async(_req,reply)=>{
       const file=new URL(name,uiDir);
       if (!fs.existsSync(file)) return reply.code(503).send({error:{code:"ui_not_built",message:"Build packages/jobs-ui first"}});
