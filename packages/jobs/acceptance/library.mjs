@@ -112,7 +112,7 @@ try{
  assert.match(dashboard.body.resumes.find(r=>r.id===rendered.resumeVersionId).text_hash,/^[0-9a-f]{64}$/,'the résumé text is stored in the database');
 
  if(process.env.JOBS_BROWSER_EXECUTABLE){
-  browser=await puppeteer.launch({headless:true,executablePath:process.env.JOBS_BROWSER_EXECUTABLE,args:['--no-sandbox','--disable-dev-shm-usage']});
+  browser=await puppeteer.launch({headless:true,executablePath:process.env.JOBS_BROWSER_EXECUTABLE,args:['--disable-dev-shm-usage']});
   const page=await browser.newPage();const errors=[];page.on('pageerror',error=>errors.push(error.message));
   await connectUi(page,`${first.url}/#/library`,token);
   await until(async()=>page.evaluate(()=>document.body.textContent.includes('profile revision(s)')),'library summary');

@@ -145,6 +145,7 @@ export class PreparationService {
       const manifest: Record<string, unknown> = {
         applicationId: application["id"], jobId: application["job_id"],
         snapshotId: snapshot["id"], snapshotContentHash: snapshot["content_hash"], snapshotCapturedAt: snapshot["captured_at"],
+        snapshotScreenshotHash: snapshot["screenshot_hash"] ?? null,
         resumeVersionId: resumeId, resumeTextHash: resume["text_hash"], resumeBytes: resumeBytes.byteLength,
         settingsRevision: input.settingsRevision, adapterId: adapter.id, adapterVersion: adapter.version,
         formUrl: inspection.formUrl, finalUrl: inspection.finalUrl, fields: inspection.fields,

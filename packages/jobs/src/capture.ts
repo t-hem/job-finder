@@ -1,6 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import puppeteer, { type Browser } from "puppeteer-core";
 import type { SupervisedBrowser } from "./browser.js";
+import { CHROME_ARGS } from "./browser.js";
 import { SourceError } from "./errors.js";
 import { assertImportableUrl, withRetries } from "./net.js";
 import { webpScreenshot } from "./screenshots.js";
@@ -46,7 +47,7 @@ export class BrowserPageCapture implements PageCapture {
     if (!this.browser || !this.browser.connected) {
       this.browser = await puppeteer.launch({
         executablePath: this.executablePath, headless: true,
-        args: ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
+        args: [...CHROME_ARGS, "--disable-gpu"],
       });
     }
     return this.browser;

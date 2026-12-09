@@ -16,7 +16,7 @@ export type StageFinish = { applicationId: string;
   /** Only finish the open row if it is this stage (or belongs to this stage run). */
   stage?: string; stageRunId?: string;
   /** What produced the result: `agent claude/sonnet (session 2)`, `you`, `auto`, `lazy pass`... */
-  producedBy: string; outcome: "done" | "approved" | "denied" | "cancelled" | "failed" | "left";
+  producedBy: string; outcome: "done" | "approved" | "denied" | "changes requested" | "cancelled" | "failed" | "left";
   result: string; resultData?: unknown; artifacts?: Artifact[]; at: number };
 
 /** A résumé text, which lives in the database's resume_texts table. */

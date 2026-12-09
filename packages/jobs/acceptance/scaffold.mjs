@@ -33,7 +33,7 @@ try{
  saved=await api('/api/settings',{expectedRevision:saved.revision,value:saved.value});
  await delay(1200);assert.equal(requests,0,'disabled startup never contacts the configured spawner');
  if(process.env.JOBS_BROWSER_EXECUTABLE){
-  browser=await puppeteer.launch({protocolTimeout:15000,headless:true,executablePath:process.env.JOBS_BROWSER_EXECUTABLE,args:['--no-sandbox','--disable-dev-shm-usage']});
+  browser=await puppeteer.launch({protocolTimeout:15000,headless:true,executablePath:process.env.JOBS_BROWSER_EXECUTABLE,args:['--disable-dev-shm-usage']});
   const page=await browser.newPage();await page.setViewport({width:390,height:844,isMobile:true,hasTouch:true});
   const rawSettings=async(page,edit)=>page.evaluate(edit=>{const t=[...document.querySelectorAll('details')].find(d=>d.textContent.startsWith('Edit raw JSON')).querySelector('textarea');
    const v=JSON.parse(t.value);Object.assign(v,JSON.parse(edit));t.value=JSON.stringify(v);},JSON.stringify(edit));

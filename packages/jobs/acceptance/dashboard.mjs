@@ -43,7 +43,7 @@ try{
  app=buildServer({port:0,token,allowedOrigins:[]},store,dir,{services});
  await app.listen({port:0,host:'127.0.0.1'});
  const jobsUrl=`http://127.0.0.1:${app.server.address().port}`;
- browser=await puppeteer.launch({headless:true,executablePath:process.env.JOBS_BROWSER_EXECUTABLE,args:['--no-sandbox','--disable-dev-shm-usage']});
+ browser=await puppeteer.launch({headless:true,executablePath:process.env.JOBS_BROWSER_EXECUTABLE,args:['--disable-dev-shm-usage']});
  const errors=[];
  const toastText=page=>page.$eval('#toast',e=>e.hidden?'':e.textContent);
  async function device(width){const context=await browser.createBrowserContext();const page=await context.newPage();

@@ -73,9 +73,16 @@ export function readOwnership(file: string): BrowserOwnership | null {
 }
 
 type Launch = (options: { executablePath: string; userDataDir: string; visible: boolean }) => Promise<Browser>;
+/**
+ * Chrome keeps its own sandbox: employer pages are untrusted, and the sandbox is what stops a
+ * renderer exploit from reaching this machine. It needs unprivileged user namespaces (or the
+ * setuid helper Chrome packages install); without them the launch fails rather than quietly
+ * running unsandboxed.
+ */
+export const CHROME_ARGS = ["--disable-dev-shm-usage"];
 const launchChromium: Launch = ({ executablePath, userDataDir, visible }) => puppeteer.launch({
   executablePath, headless: !visible, userDataDir, defaultViewport: visible ? null : undefined,
-  args: ["--no-sandbox", "--disable-dev-shm-usage", ...(visible ? [] : ["--disable-gpu"])],
+  args: [...CHROME_ARGS, ...(visible ? [] : ["--disable-gpu"])],
 });
 
 export class SupervisedBrowser {

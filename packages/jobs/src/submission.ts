@@ -295,9 +295,20 @@ export class SubmissionService {
   }
 
   #evidence(manifest: Record<string, unknown>, db: DatabaseSync): Gate | null {
-    const snapshot = db.prepare("SELECT captured_at,completeness FROM job_snapshots WHERE id=?").get(String(manifest["snapshotId"])) as Record<string, unknown> | undefined;
+    const snapshot = db.prepare("SELECT captured_at,completeness,content_hash,lower(hex(screenshot_hash)) AS screenshot_hash FROM job_snapshots WHERE id=?").get(String(manifest["snapshotId"])) as Record<string, unknown> | undefined;
     if (!snapshot) return { code: "missing_evidence", detail: "The posting capture for this attempt no longer exists" };
     if (String(snapshot["completeness"]) !== "complete") return { code: "missing_evidence", detail: "The posting capture is not complete" };
+    // The capture is the one that was approved: same text, same screenshot, and the stored
+    // screenshot's bytes still match their hash.
+    if (manifest["snapshotContentHash"] !== undefined && snapshot["content_hash"] !== manifest["snapshotContentHash"])
+      return { code: "evidence_changed", detail: "The posting capture's text differs from the approved one; nothing was sent" };
+    const screenshot = snapshot["screenshot_hash"] === null ? null : String(snapshot["screenshot_hash"]);
+    if (manifest["snapshotScreenshotHash"] !== undefined && screenshot !== manifest["snapshotScreenshotHash"])
+      return { code: "evidence_changed", detail: "The posting screenshot differs from the approved one; nothing was sent" };
+    if (screenshot !== null) {
+      try { if (!new Screenshots(db).get(screenshot)) return { code: "missing_evidence", detail: "The posting screenshot is missing; nothing was sent" }; }
+      catch { return { code: "corrupt_evidence", detail: "The posting screenshot does not match its hash; nothing was sent" }; }
+    }
     const capturedAt = Date.parse(String(snapshot["captured_at"]));
     if (!Number.isFinite(capturedAt) || this.now() - capturedAt > this.captureAge) return { code: "stale_capture", detail: "The posting capture is older than the freshness window" };
     try { new ResumeTexts(this.deps.db).read(String(manifest["resumeTextHash"])); }

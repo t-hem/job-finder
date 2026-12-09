@@ -50,6 +50,12 @@ export class Discovery {
     const adapter = createSourceAdapter(source.adapterId);
     const searchRunId = randomUUID();
     const startedAt = new Date(this.now()).toISOString();
+    // A run still marked running was cut off (the service died mid-scan): runs never overlap,
+    // since the scheduler's lease and single-flight guard admit one at a time. Close it as
+    // interrupted, keeping its last saved checkpoint, so this run can resume from it.
+    const interrupted = this.db.prepare(`UPDATE search_runs SET state='blocked',finished_at=?,error_json=? WHERE source_id=? AND state='running'`)
+      .run(startedAt, JSON.stringify({ code: "interrupted", message: "The service stopped during this scan" }), source.id).changes;
+    if (interrupted) event(this.db, "discovery.interrupted_closed", "source", source.id, { runs: Number(interrupted) }, this.now());
     let checkpoint: unknown | null = options.resume ? this.resumeCheckpoint(sourceId) : null;
     let discovered = 0, created = 0, pages = 0;
     transaction(this.db, () => {

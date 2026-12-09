@@ -1,0 +1,27 @@
+# systemd user unit for the job-finder service. Install with:
+#   systemctl --user link ~/job-finder/deploy/job-finder.service
+#   systemctl --user enable --now job-finder
+# Logs: journalctl --user -u job-finder -f
+# After pulling changes: npm run build, then systemctl --user restart job-finder
+[Unit]
+Description=job-finder service (dashboard, worker and agent tool bridge)
+After=network-online.target
+Wants=network-online.target
+# Give up after 3 failures in 5 minutes instead of restart-looping in silence.
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=simple
+WorkingDirectory=%h/job-finder
+# Jobs requires Node 22.23.x (node:sqlite); the nvm install is pinned here on purpose.
+ExecStart=%h/.nvm/versions/node/v22.23.2/bin/node --disable-warning=ExperimentalWarning packages/jobs/dist/index.js
+Restart=on-failure
+RestartSec=5
+# SIGTERM lets the service stop its worker and the Chrome it supervises; then the rest of
+# the cgroup (Chrome, if it lingers) is cleaned up.
+KillMode=mixed
+TimeoutStopSec=25
+
+[Install]
+WantedBy=default.target

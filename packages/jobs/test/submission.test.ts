@@ -313,6 +313,18 @@ test("missing evidence, a corrupt resume and a superseded attempt block the send
   assert.equal((await corrupt.submission.submit(gone, { actor: "scheduler" })).blocked?.code, "corrupt_resume");
   assert.equal(adapterOf(corrupt).calls, 0);
 
+  // The approved screenshot: a different one, or stored bytes that no longer match their hash.
+  const shot = String((corrupt.store.db.prepare("SELECT lower(hex(screenshot_hash)) AS h FROM job_snapshots WHERE id=?").get(snapshotId) as Record<string, unknown>)["h"]);
+  const resumeTextHash = String((corrupt.store.db.prepare("SELECT lower(hex(text_hash)) AS h FROM resume_versions LIMIT 1").get() as Record<string, unknown>)["h"]);
+  const swapped = craftAttempt(corrupt, "draft", { manifestHash: "d".repeat(64), formUrl: FORM, snapshotId, resumeTextHash, snapshotScreenshotHash: "e".repeat(64), answers: ANSWERS });
+  assert.equal((await corrupt.submission.submit(swapped, { actor: "scheduler" })).blocked?.code, "evidence_changed");
+  // Bit rot or a hand edit: the table itself refuses updates, so the test lifts that guard.
+  corrupt.store.db.exec("DROP TRIGGER IF EXISTS screenshots_immutable_update");
+  corrupt.store.db.prepare("UPDATE screenshots SET image=? WHERE hash=?").run(Buffer.from("RIFF\0\0\0\0WEBPtampered"), Buffer.from(shot, "hex"));
+  const tampered = craftAttempt(corrupt, "draft", { manifestHash: "f".repeat(64), formUrl: FORM, snapshotId, resumeTextHash, snapshotScreenshotHash: shot, answers: ANSWERS });
+  assert.equal((await corrupt.submission.submit(tampered, { actor: "scheduler" })).blocked?.code, "corrupt_evidence");
+  assert.equal(adapterOf(corrupt).calls, 0);
+
   const stale = fixture(t, {});
   const staleService = new SubmissionService({ store: stale.store, db: stale.store.db, dir: stale.dir, http: offline, now: () => NOW, captureAgeMs: -1, createAdapter: () => stale.holder.adapter });
   const staleOutcome = await stale.preparation.prepare({ applicationId: stale.applicationId, adapterId: "fixture", formUrl: FORM, answers: ANSWERS, settingsRevision: stale.store.current().revision });

@@ -70,6 +70,21 @@ test("a stopping service ends a scan between pages and keeps its checkpoint", as
   assert.equal(outcome.discovered + resumed.discovered, 5, "the next run resumes where the stop left off");
 });
 
+test("a scan cut off by a crash is closed as interrupted and resumed from its last checkpoint", async (t) => {
+  const { store, discovery } = fixture(t, { acme: { companyName: "Acme", boardId: "acme",
+    fixture: { pagination: { pageSize: 2 }, postings: [1, 2, 3, 4, 5].map(n => job(`j${n}`)) } } });
+  // What a SIGKILL after the first page leaves behind: a running row with its saved checkpoint.
+  const first = await discovery.run("acme", { settingsRevision: 1, cap: 2 });
+  store.db.prepare("UPDATE search_runs SET state='running',finished_at=NULL,error_json=NULL WHERE id=?").run(first.searchRunId);
+  const resumed = await discovery.run("acme", { settingsRevision: 1, cap: 10, resume: true });
+  const crashed = store.db.prepare("SELECT state,finished_at,error_json FROM search_runs WHERE id=?").get(first.searchRunId)!;
+  assert.equal(crashed.state, "blocked", "never left running forever");
+  assert.ok(crashed.finished_at);
+  assert.equal(JSON.parse(String(crashed.error_json)).code, "interrupted");
+  assert.equal(resumed.discovered, 3, "resumed after the two postings already saved");
+  assert.equal(store.db.prepare("SELECT count(*) AS n FROM search_runs WHERE state='running'").get()!.n, 0);
+});
+
 test("a rate limit is retried with the stated backoff and then succeeds", async (t) => {
   const { discovery } = fixture(t, { acme: { companyName: "Acme", boardId: "acme",
     fixture: { rateLimit: { firstAttempts: 1, retryAfterMs: 1 }, postings: [job("a"), job("b")] } } });

@@ -1,5 +1,10 @@
 import { lookup } from "node:dns/promises";
-import { isIP } from "node:net";
+import { lookup as dnsLookup, type LookupAddress, type LookupOptions } from "node:dns";
+import http from "node:http";
+import https from "node:https";
+import { isIP, type LookupFunction } from "node:net";
+import type { Readable } from "node:stream";
+import zlib from "node:zlib";
 import { SourceError } from "./errors.js";
 
 export type HttpResponse = {
@@ -74,8 +79,51 @@ export async function assertImportableUrl(value: string, options: { allowPrivate
 export const MAX_REDIRECTS = 5;
 
 /**
+ * The DNS answer the connection itself uses, checked: every address must be public. Checking
+ * a separate lookup first and then letting the request resolve again would let a hostile DNS
+ * server answer differently the second time (DNS rebinding); here there is no second time.
+ */
+export function guardedLookup(allowPrivate: boolean): LookupFunction {
+  return ((hostname: string, options: LookupOptions, callback: (error: NodeJS.ErrnoException | null, address: string | LookupAddress[], family?: number) => void) => {
+    dnsLookup(hostname, { ...options, all: true }, (error, addresses) => {
+      if (error) return callback(error, []);
+      const list = addresses as LookupAddress[];
+      if (!allowPrivate && (list.length === 0 || list.some(entry => isPrivateAddress(entry.address)))) {
+        const refused = Object.assign(new Error(`Refusing to connect to ${hostname}: it resolves to a private address`), { code: "EPRIVATE" });
+        return callback(refused, []);
+      }
+      if (options.all) return callback(null, list);
+      callback(null, list[0]!.address, list[0]!.family);
+    });
+  }) as LookupFunction;
+}
+
+type RawResponse = { status: number; headers: Record<string, string>; body: Readable };
+/** One GET with no redirect handling, connecting only to addresses `guardedLookup` allows. */
+function rawGet(url: URL, headers: Record<string, string>, allowPrivate: boolean, signal: AbortSignal): Promise<RawResponse> {
+  return new Promise((resolve, reject) => {
+    const request = (url.protocol === "https:" ? https : http).get(url, {
+      headers: { ...headers, "accept-encoding": "gzip, deflate, br" }, signal, lookup: guardedLookup(allowPrivate),
+      // A fresh connection per request: a pooled socket must not carry one host's check to another.
+      agent: false,
+    }, response => {
+      const flat: Record<string, string> = {};
+      for (const [key, value] of Object.entries(response.headers)) if (value !== undefined) flat[key] = Array.isArray(value) ? value.join(", ") : value;
+      const encoding = (flat["content-encoding"] ?? "").trim().toLowerCase();
+      const decoded = encoding === "gzip" || encoding === "x-gzip" ? response.pipe(zlib.createGunzip())
+        : encoding === "deflate" ? response.pipe(zlib.createInflate())
+        : encoding === "br" ? response.pipe(zlib.createBrotliDecompress()) : response;
+      if (decoded !== response) response.on("error", error => decoded.destroy(error));
+      resolve({ status: response.statusCode ?? 0, headers: flat, body: decoded });
+    });
+    request.on("error", reject);
+  });
+}
+
+/**
  * Fetch text with an SSRF guard on every hop. Redirects are followed manually so the
- * private-address check cannot be bypassed by a redirect into the local network.
+ * private-address check cannot be bypassed by a redirect into the local network, and the
+ * connection uses exactly the addresses that were checked.
  */
 export class FetchHttpClient implements HttpClient {
   constructor(private readonly options: { allowPrivate: boolean; timeoutMs?: number; maxBytes?: number; userAgent?: string }) {}
@@ -88,46 +136,38 @@ export class FetchHttpClient implements HttpClient {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
-        const response = await fetch(url, {
-          redirect: "manual", signal: controller.signal,
-          headers: { accept: options.accept ?? "application/json, text/html;q=0.9, */*;q=0.5", "user-agent": this.options.userAgent ?? "switchboard-jobs/0.1 (local personal use)" },
-        });
-      const location = response.headers.get("location");
-      if (response.status >= 300 && response.status < 400 && location) {
-        await response.body?.cancel();
-        if (hop === MAX_REDIRECTS) throw new SourceError("too_many_redirects", "Posting redirected too many times", false);
-        current = new URL(location, url).toString();
-        continue;
-      }
-      const contentType = response.headers.get("content-type") ?? "";
-      const declared = Number(response.headers.get("content-length") ?? "0");
-      if (declared > maxBytes) {
-        await response.body?.cancel();
-        throw new SourceError("response_too_large", "Posting response exceeds the configured size limit", false);
-      }
-      const chunks: Uint8Array[] = [];
-      let size = 0;
-      const reader = response.body?.getReader();
-      if (reader) try {
-        for (;;) {
-          const chunk = await reader.read();
-          if (chunk.done) break;
-          size += chunk.value.byteLength;
+        const response = await rawGet(url, { accept: options.accept ?? "application/json, text/html;q=0.9, */*;q=0.5", "user-agent": this.options.userAgent ?? "switchboard-jobs/0.1 (local personal use)" },
+          this.options.allowPrivate, controller.signal);
+        const location = response.headers["location"];
+        if (response.status >= 300 && response.status < 400 && location) {
+          response.body.destroy();
+          if (hop === MAX_REDIRECTS) throw new SourceError("too_many_redirects", "Posting redirected too many times", false);
+          current = new URL(location, url).toString();
+          continue;
+        }
+        const contentType = response.headers["content-type"] ?? "";
+        if (Number(response.headers["content-length"] ?? "0") > maxBytes) {
+          response.body.destroy();
+          throw new SourceError("response_too_large", "Posting response exceeds the configured size limit", false);
+        }
+        const chunks: Buffer[] = [];
+        let size = 0;
+        for await (const chunk of response.body) {
+          size += (chunk as Buffer).byteLength;
           if (size > maxBytes) {
-            await reader.cancel();
+            response.body.destroy();
             throw new SourceError("response_too_large", "Posting response exceeds the configured size limit", false);
           }
-          chunks.push(chunk.value);
+          chunks.push(chunk as Buffer);
         }
-      } finally { reader.releaseLock(); }
-      const buffer = Buffer.concat(chunks, size);
-      return {
-        url: url.toString(), status: response.status, contentType,
-        body: buffer.toString("utf8"), fetchedAt: new Date().toISOString(),
-        headers: Object.fromEntries(response.headers.entries()),
-      };
+        return {
+          url: url.toString(), status: response.status, contentType,
+          body: Buffer.concat(chunks, size).toString("utf8"), fetchedAt: new Date().toISOString(),
+          headers: response.headers,
+        };
       } catch (error) {
         if (error instanceof SourceError) throw error;
+        if ((error as { code?: string }).code === "EPRIVATE") throw new SourceError("url_not_permitted", (error as Error).message, false);
         throw new SourceError("source_unreachable", controller.signal.aborted ? "Posting request timed out" : "Posting request failed", true);
       } finally { clearTimeout(timer); }
     }

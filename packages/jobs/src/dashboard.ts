@@ -56,7 +56,7 @@ export function dashboardRoutes(app:FastifyInstance,{db,reviews,engine}:Services
     const by=req.body.reason===LAZY_REASON?"lazy pass":"you";
     let used:boolean|null=null;
     if(applicationId&&item["subject_type"]==="resume"){
-      finishStage(db,{applicationId,stage:"resume_review",producedBy:by,outcome:req.body.decision==="approve"?"approved":"denied",result:req.body.reason||req.body.decision,at:Date.now()});
+      finishStage(db,{applicationId,stage:"resume_review",producedBy:by,outcome:({approve:"approved",deny:"denied",request_changes:"changes requested"} as const)[req.body.decision],result:req.body.reason||req.body.decision,at:Date.now()});
       if(req.body.decision==="approve")used=engine.useResume(applicationId,String(item["subject_id"]),by);
     }
     return {decisionId,resumeSelected:used};

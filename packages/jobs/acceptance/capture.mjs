@@ -150,7 +150,7 @@ try{
  assert.equal(afterPartial.body.jobs.length,6,'partial scan stored its posting and closed nothing');
 
  // 9. The dashboard renders captured text as text: archived markup never executes.
- browser=await puppeteer.launch({headless:true,executablePath:process.env.JOBS_BROWSER_EXECUTABLE,args:['--no-sandbox','--disable-dev-shm-usage']});
+ browser=await puppeteer.launch({headless:true,executablePath:process.env.JOBS_BROWSER_EXECUTABLE,args:['--disable-dev-shm-usage']});
  const page=await browser.newPage();
  await connectUi(page,`${permissive.url}/#/sources`,token);
  await until(async()=>page.evaluate(()=>document.querySelector('h1')?.textContent==='Sources'),'sources page');
