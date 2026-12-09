@@ -261,9 +261,16 @@ is chosen.
 `/<account>/j/<shortcode>/apply/` (React). Its forms load Cloudflare Turnstile: usually passed
 without a puzzle; one that asks for a puzzle comes to you as for any site.
 
+**Personio** (`src/adapters/personio.ts`): discovery from each company's documented XML feed
+(`<company>.jobs.personio.de/xml?language=en`; a `.jobs.personio.com` host works too); applying
+through the hosted form at `/job/<id>/apply?language=en`. Its forms load Cloudflare Turnstile.
+
 Every form, whatever the site: a text field no person can see (off-screen, zero-size,
 transparent or `aria-hidden`) is a bot trap and is never read or filled; radio and checkbox
-options are offered by the label a person reads, while the site still receives its own value;
+options, and a dropdown's options, are offered by the text a person reads, while the site still
+receives its own value (so an answer given by field name is that text too); a field inside a
+labelled group ("Name *" over "First" and "Last") is asked as "Name: First" and takes the group's
+required mark;
 question text is what is visible (a hidden "*" does not make a question required, and a
 screen-reader "Required" is not part of the question); a hidden input sharing a field's name (Rails'
 unticked-box "0") is never mistaken for the field; labels named by `aria-labelledby` are used, without

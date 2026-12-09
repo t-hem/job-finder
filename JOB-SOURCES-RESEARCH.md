@@ -270,5 +270,5 @@ Every vendor apply API (Lever, Ashby, Greenhouse) needs the employer's key, so a
 always the hosted form in the browser. Invisible challenges score the browser and usually pass;
 whether they turn into puzzles is only learned from real sends. Order decided: Lever, Ashby,
 Greenhouse; Breezy, Teamtailor; Workable, Personio, Recruitee, Rippling; SmartRecruiters last.
-Lever, Ashby, Greenhouse, Breezy, Teamtailor and Workable have landed (discovery and form); a send-time puzzle is handed to the person
+Lever, Ashby, Greenhouse, Breezy, Teamtailor, Workable and Personio have landed (discovery and form); a send-time puzzle is handed to the person
 at the visible browser window.

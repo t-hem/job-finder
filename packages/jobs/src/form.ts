@@ -202,9 +202,17 @@ const READ_FORM = String.raw`(profile) => {
     const combobox = profile.combobox && el.matches(profile.combobox.input);
     // A pick-only dropdown (role=combobox, read-only, with its own listbox): options are read by opening it.
     const listbox = !combobox && el.getAttribute("role") === "combobox" && el.readOnly && (el.getAttribute("aria-controls") || el.getAttribute("aria-owns"));
-    const options = tagName === "select" ? [...el.querySelectorAll("option")].map(o => o.getAttribute("value") || "").filter(Boolean) : [];
+    const choices = tagName === "select" ? [...el.querySelectorAll("option")].filter(o => o.getAttribute("value")) : [];
+    // A dropdown is offered by the text a person reads ("A1 (Beginner)", not "opt_a1_beginner").
+    const texts = choices.map(o => clean(o.textContent));
+    const selectByText = choices.length > 0 && texts.every(Boolean) && new Set(texts).size === texts.length;
+    const options = selectByText ? texts : choices.map(o => o.getAttribute("value"));
     const accept = type === "file" ? (el.getAttribute("accept") || "").split(",").map(v => v.trim()).filter(Boolean) : [];
-    const label = labelOf(el), asked = question(el);
+    let label = labelOf(el); const asked = question(el);
+    // Fields in a labelled group ("Name *" over "First" and "Last") are asked with the group's text.
+    const fieldset = !["radio", "checkbox"].includes(type) && el.closest("[role='group'][aria-labelledby]");
+    const groupText = fieldset ? labelledBy(fieldset) : "";
+    if (groupText && clean(groupText) && !clean(label).toLowerCase().includes(clean(groupText).toLowerCase())) label = clean(groupText) + ": " + clean(label) + (marked(groupText) ? " *" : "");
     const set = el.closest("fieldset"), legend = set && set.querySelector("legend");
     const group = el.closest("[role='radiogroup'], [role='group']");
     return { name: key.key, selector: key.selector, control: combobox ? "combobox" : listbox ? "listbox" : "input", label: clean(label), type: listbox ? "select" : type, listbox: listbox || undefined,
@@ -212,7 +220,7 @@ const READ_FORM = String.raw`(profile) => {
       options: options.length ? options : undefined, accept: accept.length ? accept : undefined,
       // A group's question: its fieldset legend, else the site's question text.
       groupLabel: clean(legend && textOf(legend)) || clean(labelledBy(group)) || clean(asked && asked.text), value: el.getAttribute("value") || "on",
-      optionLabel: type === "radio" || type === "checkbox" ? optionLabel(el) : "" };
+      optionLabel: type === "radio" || type === "checkbox" ? optionLabel(el) : "", byLabel: selectByText || undefined };
   }).filter(Boolean);
   // Radio buttons, and checkboxes sharing a name, are one question with options.
   const seen = new Map();
@@ -267,6 +275,11 @@ const FILL = String.raw`({ selector, control, value, option, byLabel }) => {
     }
     return true;
   }
+  if (tagName === "select" && byLabel) {
+    const option = [...el.options].find(o => o.textContent.replace(/\s+/g, " ").replace(/\s*[✱*]\s*$/, "").trim() === value);
+    if (!option) return false;
+    value = option.value;
+  }
   // The native setter, then input/change: React ignores a plain .value assignment.
   const proto = tagName === "textarea" ? HTMLTextAreaElement.prototype : tagName === "select" ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
   Object.getOwnPropertyDescriptor(proto, "value").set.call(el, value);
@@ -320,6 +333,7 @@ const OBSERVE = String.raw`({ targets, option, combobox }) => {
     if (target.type === "radio") { const on = all.find(el => el.checked); if (on) filled.push({ field, value: answerOf(on) }); continue; }
     if (target.type === "checkboxes") { filled.push({ field, value: JSON.stringify(all.filter(el => el.checked).map(answerOf)) }); continue; }
     if (target.type === "checkbox") { filled.push({ field, value: all[0].checked ? "true" : "false" }); continue; }
+    if (target.byLabel && all[0].tagName === "SELECT") { const chosen = all[0].selectedOptions[0]; if (chosen && chosen.value) filled.push({ field, value: chosen.textContent.replace(/\s+/g, " ").trim() }); continue; }
     if (all[0].value !== "") filled.push({ field, value: all[0].value });
   }
   return { filled, uploads };

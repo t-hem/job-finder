@@ -107,7 +107,7 @@ const paths = browserPaths(dir);
 const browser = new SupervisedBrowser({ executablePath: chrome, ...paths });
 const preparation = new PreparationService({ store, db: store.db, dir, http: new FetchHttpClient({ allowPrivate: true }), now,
   createSession: () => new PuppeteerFormSession(browser) });
-const answers = { name: 'Ada Lovelace', email: 'ada@example.test', workAuth: 'yes', coverLetter: 'Hello' };
+const answers = { name: 'Ada Lovelace', email: 'ada@example.test', workAuth: 'Yes', coverLetter: 'Hello' };
 const run = (extra = {}) => ({ applicationId, adapterId: 'fixture-form', formUrl: `${origin}/apply`, answers, settingsRevision: 1, allowPrivate: true, ...extra });
 
 try {
@@ -157,7 +157,7 @@ try {
   assert.equal(seen.prepareCalls, 1, 'an identical preparation never re-contacts the site');
 
   // Changed answers create a new attempt (a prior review cannot silently carry over).
-  const changed = await preparation.prepare(run({ answers: { ...answers, workAuth: 'no' } }));
+  const changed = await preparation.prepare(run({ answers: { ...answers, workAuth: 'No' } }));
   assert.equal(changed.created, true);
   assert.notEqual(changed.attemptId, first.attemptId);
   seen = await (await fetch(`${origin}/__record`)).json();
