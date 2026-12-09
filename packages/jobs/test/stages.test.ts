@@ -346,7 +346,7 @@ test("the spawner gets one generic request per session, and every exchange is lo
   const sent: { url: string; init: RequestInit }[] = [];
   const fakeFetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
     sent.push({ url: String(input), init: init ?? {} });
-    return init?.method === "POST" ? new Response(JSON.stringify({ id: "s-1" }), { status: 201 }) : new Response(null, { status: 204 });
+    return init?.method === "POST" ? new Response(JSON.stringify({ id: "s-1" }), { status: 202 }) : new Response(null, { status: 204 });
   }) as typeof fetch;
   const spawner = new SwitchboardSpawner({ baseUrl: "http://127.0.0.1:7777", token: "host-token-for-tests",
     onExchange: exchange => logExchange(f.store.db, "switchboard", "http://127.0.0.1:7777", exchange) }, fakeFetch);
@@ -355,7 +355,8 @@ test("the spawner gets one generic request per session, and every exchange is lo
     tools: ["get_task", "finalize_resume"], idempotencyKey: String(session.id) };
   assert.deepEqual(await spawner.create(request), { id: "s-1" });
   const { harness, label, model, prompt, mcpServers, tools, idempotencyKey } = request;
-  assert.deepEqual(JSON.parse(String(sent[0]!.init.body)), { harness, label, model, prompt, mcpServers, tools, idempotencyKey }, "no command line: the spawner adapts it");
+  assert.deepEqual(JSON.parse(String(sent[0]!.init.body)), { source: "job-finder", harness, label, model, prompt, mcpServers, tools, idempotencyKey }, "no command line: the spawner adapts it");
+  assert.equal((sent[0]!.init.headers as Record<string, string>)["X-Switchboard-Source"], "job-finder");
   assert.equal(typeof (spawner as unknown as Record<string, unknown>)["inspect"], "undefined", "there is nothing to poll");
 
   const log = f.store.db.prepare("SELECT * FROM spawner_exchanges ORDER BY id").all();

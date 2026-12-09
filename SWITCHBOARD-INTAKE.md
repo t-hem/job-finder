@@ -4,6 +4,16 @@
 - [x] Recover interrupted submissions with the original session key before starting more work.
 - [x] Rehearse one synthetic assembly stage in draft mode with a private MCP endpoint.
 
+## Current contract (Switchboard generic intake)
+
+- **Address:** use Switchboard's tailnet origin (`https://<host>.<tailnet>.ts.net:8443`) as `spawner.baseUrl`, even on the same machine. Phone access then uses the same path.
+- **Credential:** the bearer is Switchboard's shared intake key (`taskIntakeKey` in its `host.json`), stored as `spawnerToken` in job-finder's `service.json`. The old per-application credential is retired.
+- **Submit:** `POST /tasks` takes `source: "job-finder"`, `harness` and `model` (all required), plus `label`, `prompt`, `mcpServers`, `tools` and `idempotencyKey` (the stage session id).
+  - **202:** returns the task id.
+  - **400:** names the problem, with a `missing` array for absent fields; the stage page shows it.
+  - **409 duplicate:** carries the original task in `detail.taskId`. Our key is unique per session, so it is this session's own earlier submission, and job-finder adopts that task instead of launching another.
+- **Other calls:** receipt lookups (`GET /task-receipts/{key}`) and stops (`DELETE /sessions/{taskId}`) send `X-Switchboard-Source: job-finder` with the same bearer.
+
 Switchboard owns worker selection, gating and PTYs. Job-finder owns stage creation, bridge authorization, résumé validation and completion. GET /task-receipts/{key} provides an application-scoped receipt for recovery without exposing the original launch envelope.
 
 The jobs worker records the immutable request without its bridge bearer before sending. It derives that individual bearer using the local service secret and session ID. On recovery it first looks up the receipt. An active, unacknowledged submission can replay the same request with the same key against the original instance. Preserve service.json across restarts. A closed/replaced session can recover and close an existing task without launching another. Automatic idle replacement checks the task receipt; a live, paused, held or unreachable task keeps its original session. Domain completion still requires the stage's finish tool.

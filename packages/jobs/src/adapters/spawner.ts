@@ -11,8 +11,8 @@ export type McpServerConfig = {name:string; transport:"http"; url:string; header
 export type SpawnerCreateRequest = {
   /** Which agent harness to run (e.g. `claude`, `pi`); the spawner knows how to launch it. */
   harness:string; label:string; cols?:number; rows?:number;
-  /** Model id for the agent, e.g. `openrouter/deepseek/deepseek-v4.1-flash`. */
-  model?:string;
+  /** Model id for the agent, e.g. `openrouter/deepseek/deepseek-v4.1-flash`. Required by Switchboard. */
+  model:string;
   /** The agent's complete instructions for this session. */
   prompt?:string;
   mcpServers?:McpServerConfig[];
@@ -39,6 +39,18 @@ export type SpawnerOptions = {baseUrl:string; token:string;
   onExchange?:(exchange:SpawnerExchange)=>void};
 export type SpawnerConstructor = (options:SpawnerOptions) => AgentSpawner;
 
+/** How job-finder identifies itself to Switchboard: tasks, receipts and stops are scoped to it. */
+export const SWITCHBOARD_SOURCE = "job-finder";
+
+/**
+ * Switchboard's generic task intake. The bearer is Switchboard's shared intake key
+ * (`taskIntakeKey` in its host.json), kept in service.json as `spawnerToken`.
+ * - POST /tasks takes `source`, `harness` and `model` (all required) plus the launch envelope,
+ *   and answers 202 with the task id. A reused idempotency key answers 409 with the original
+ *   task in `detail.taskId`: our key is the session id, so that is this session's own earlier
+ *   submission (a replay after a lost acknowledgement) and it is adopted, never launched twice.
+ * - Every other call names the source in `X-Switchboard-Source`.
+ */
 export class SwitchboardSpawner implements AgentSpawner {
   readonly provider = "switchboard";
   private readonly request: typeof fetch;
@@ -49,9 +61,10 @@ export class SwitchboardSpawner implements AgentSpawner {
     if (!options.token) throw new AppError("missing_secret","Spawner credentials have not been configured");
   }
   async create(request:SpawnerCreateRequest, signal?:AbortSignal): Promise<SpawnerSession> {
+    if (!request.model?.trim()) throw new AppError("spawner_rejected","Switchboard needs a model for every task; set one in the stage prompt",400);
     const value = await this.#send("/tasks", "POST", {
-      harness:request.harness, label:request.label,
-      ...(request.model?{model:request.model}:{}), ...(request.prompt?{prompt:request.prompt}:{}),
+      source:SWITCHBOARD_SOURCE, harness:request.harness, model:request.model, label:request.label,
+      ...(request.prompt?{prompt:request.prompt}:{}),
       ...(request.mcpServers?.length?{mcpServers:request.mcpServers}:{}), ...(request.tools?{tools:request.tools}:{}),
       ...(request.idempotencyKey?{idempotencyKey:request.idempotencyKey}:{}),
     }, signal);
@@ -73,13 +86,25 @@ export class SwitchboardSpawner implements AgentSpawner {
     let response: Response;
     try {
       response = await this.request(this.options.baseUrl.replace(/\/$/, "")+route, {
-        method, headers:{Authorization:`Bearer ${this.options.token}`,"Content-Type":"application/json"},
+        method, headers:{Authorization:`Bearer ${this.options.token}`,"Content-Type":"application/json","X-Switchboard-Source":SWITCHBOARD_SOURCE},
         body:body===undefined?undefined:JSON.stringify(body),
         signal:signal ? AbortSignal.any([signal,timeout]) : timeout, redirect:"error",
       });
     } catch { throw new AppError("spawner_unavailable","Spawner request failed or was cancelled",503); }
     if (missing && response.status===404)return null;
-    if (!response.ok) throw new AppError(response.status===401?"spawner_auth":response.status>=500?"spawner_unavailable":"spawner_rejected",`Spawner rejected the request (${response.status})`,503);
+    if (response.status===409 && route==="/tasks" && method==="POST") {
+      // Already accepted under this session's key: the same task, not a new one.
+      const body = await response.json().catch(()=>null) as {detail?:{taskId?:unknown}}|null;
+      if (typeof body?.detail?.taskId==="string" && body.detail.taskId) return {id:body.detail.taskId};
+      throw new AppError("spawner_protocol","Switchboard reported a duplicate without the original task",502);
+    }
+    if (!response.ok) {
+      const body = await response.json().catch(()=>null) as {error?:unknown;missing?:unknown}|null;
+      const why = typeof body?.error==="string" ? `: ${body.error.slice(0,300)}` : "";
+      const missingFields = Array.isArray(body?.missing) ? ` (missing ${body!.missing.join(", ")})` : "";
+      throw new AppError(response.status===401?"spawner_auth":response.status>=500?"spawner_unavailable":"spawner_rejected",
+        `Spawner rejected the request (${response.status})${why}${missingFields}`,503);
+    }
     if (response.status === 204) return null;
     try { return await response.json(); } catch { throw new AppError("spawner_protocol","Invalid spawner response",502); }
   }

@@ -84,18 +84,43 @@ for(const provider of ["switchboard","alternative"]){
   const fixtureFetch:typeof fetch=async(url,init)=>{
    calls++;assert.equal((init?.headers as Record<string,string>)["Authorization"],"Bearer private");
    const route=new URL(String(url)).pathname;
-   if(route==="/tasks"&&init?.method==="POST")return Response.json({id:"one",label:"fixture",status:"running"},{status:201});
+   if(route==="/tasks"&&init?.method==="POST")return Response.json({id:"one"},{status:202});
    if(route==="/sessions/one"&&init?.method==="DELETE")return new Response(null,{status:204});
    return new Response("",{status:404});
   };
   const adapter=createSpawner(provider,options,{switchboard:opts=>new SwitchboardSpawner(opts,fixtureFetch),alternative:()=>fake});
   assert.equal(calls,0,"constructing an integration performs no background request");
-  assert.equal((await adapter.create!({harness:"claude",label:"fixture"})).id,"one");
+  assert.equal((await adapter.create!({harness:"claude",model:"m/n",label:"fixture"})).id,"one");
   await adapter.stop!("one");
  });
 }
 test("unknown providers and aborted external requests fail visibly",async()=>{
  assert.throws(()=>createSpawner("missing",{baseUrl:"http://localhost",token:"secret"}),/Unknown/);
  const adapter=new SwitchboardSpawner({baseUrl:"http://localhost",token:"secret"},async()=>{throw Error("do not expose request credentials");});
- await assert.rejects(adapter.create({harness:"claude",label:"x"}),/failed or was cancelled/);
+ await assert.rejects(adapter.create({harness:"claude",model:"m/n",label:"x"}),/failed or was cancelled/);
+});
+
+test("Switchboard intake: a duplicate is the same task, a refusal says why, and every call names the source",async()=>{
+ const sent:{route:string;method:string;headers:Record<string,string>;body:unknown}[]=[];
+ let next:Response=Response.json({id:"t-1"},{status:202});
+ const fixtureFetch:typeof fetch=async(url,init)=>{
+  sent.push({route:new URL(String(url)).pathname,method:init?.method??"GET",headers:init?.headers as Record<string,string>,body:init?.body?JSON.parse(String(init.body)):null});
+  return next;
+ };
+ const adapter=new SwitchboardSpawner({baseUrl:"https://switchboard.example.ts.net:8443",token:"intake-key"},fixtureFetch);
+ const request={harness:"pi",model:"openrouter/deepseek/deepseek-v4.1-flash",label:"jobs:a:answer:s",prompt:"Go.",idempotencyKey:"session-1"};
+ assert.deepEqual(await adapter.create(request),{id:"t-1"});
+ assert.equal((sent[0]!.body as Record<string,unknown>)["source"],"job-finder");
+ // A replay after a lost acknowledgement: Switchboard already has it under this key.
+ next=Response.json({error:"Duplicate task",detail:{taskId:"t-1",externalId:null,sessionId:"pty-9"}},{status:409});
+ assert.deepEqual(await adapter.create(request),{id:"t-1"},"adopted, not launched twice");
+ next=Response.json({error:"Missing required fields: model",missing:["model"]},{status:400});
+ await assert.rejects(adapter.create(request),/\(400\): Missing required fields: model \(missing model\)/);
+ await assert.rejects(adapter.create({...request,model:" "}),/needs a model/);
+ next=Response.json({id:"t-1",status:"running"},{status:200});
+ assert.deepEqual(await adapter.receipt("session-1"),{id:"t-1",status:"running"});
+ next=new Response(null,{status:204});
+ await adapter.stop("t-1");
+ assert.deepEqual(sent.map(r=>[r.method,r.route,r.headers["X-Switchboard-Source"],r.headers["Authorization"]]).slice(-2),
+  [["GET","/task-receipts/session-1","job-finder","Bearer intake-key"],["DELETE","/sessions/t-1","job-finder","Bearer intake-key"]]);
 });
