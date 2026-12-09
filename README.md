@@ -28,4 +28,4 @@ Open http://127.0.0.1:7780 (or its `tailscale serve` address). There is no login
 
 Chrome (`browserExecutablePath` in service.json) enables posting capture and form work; it runs with its own sandbox. To run agent stages, set Switchboard's tailnet URL in settings and its shared intake key as `spawnerToken` in service.json ([contract](SWITCHBOARD-INTAKE.md)). Switchboard runs as an independent service and starts each stage's agent; the agent gets its tools from this app's MCP run bridge ([details](packages/jobs/AGENT-BRIDGE.md)). The `manual` provider lets you paste a run into any MCP-capable agent instead.
 
-See [operations](JOBS-OPERATIONS.md), [verification](TESTING.md), the [service internals](packages/jobs/README.md), [stage prompts](packages/jobs/STAGE-PROMPTS.md) and the [database](packages/jobs/DATABASE.md).
+See [operations](JOBS-OPERATIONS.md), [verification](TESTING.md), [decisions](DECISIONS.md), the [service internals](packages/jobs/README.md), [stage prompts](packages/jobs/STAGE-PROMPTS.md) and the [database](packages/jobs/DATABASE.md).

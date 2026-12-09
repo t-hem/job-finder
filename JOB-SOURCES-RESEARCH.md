@@ -1,6 +1,6 @@
 # Job sources and adapter implementation notes
 
-Research date: 2026-09-16. Companion to [JOB-APPLICATION-PLAN.md](./JOB-APPLICATION-PLAN.md).
+Research date: 2026-09-16, status updated 2026-12-09. Decisions drawn from it are in [DECISIONS.md](./DECISIONS.md).
 Documentation reviewed; no live scraping, accounts, notifications or applications tested.
 Listed API support is not a blanket determination that every employer permits every
 kind of automation. Recheck documentation and site policy when enabling a real target.
