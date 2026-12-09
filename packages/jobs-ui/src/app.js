@@ -109,12 +109,35 @@ async function render() {
 }
 async function refreshHeader() {
   try {
-    const [status, work, answers] = await Promise.all([api('/api/status'), api('/api/work?view=active'), api('/api/questions')]);
+    const [status, work, answers, live] = await Promise.all([api('/api/status'), api('/api/work?view=active'), api('/api/questions'), api('/api/challenges')]);
     $('service-state').textContent = status.scheduler?.reason ?? '';
     $('review-count').textContent = String(work.needsYou); $('review-count').hidden = work.needsYou === 0;
     $('answer-count').textContent = String(answers.unanswered); $('answer-count').hidden = answers.unanswered === 0;
+    showChallenges(live.challenges);
   } catch { /* the page itself reports errors */ }
 }
+
+// A send waiting for a person to solve a CAPTCHA puzzle in the browser window. It is live: the
+// send carries on by itself once the puzzle is solved, so this is checked every few seconds.
+const alerted = new Set();
+function showChallenges(challenges) {
+  const banner = $('challenge-banner');
+  banner.hidden = challenges.length === 0;
+  if (!challenges.length) { banner.replaceChildren(); return; }
+  const time = iso => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  banner.replaceChildren(
+    h('strong', {}, 'Solve a CAPTCHA puzzle in the job-finder browser window. '),
+    ...challenges.map(c => h('span', {}, h('a', { href: `#/app/${c.applicationId}` }, `${c.company} — ${c.title}`), ` (waiting until ${time(c.until)}). `)),
+    'The application sends itself once it is solved; if it is not, nothing is sent.',
+    'Notification' in window && Notification.permission === 'default'
+      ? h('button', { onclick: () => void Notification.requestPermission().then(() => showChallenges(challenges)) }, 'Alert me on this computer') : null);
+  for (const c of challenges) {
+    if (alerted.has(c.attemptId)) continue;
+    alerted.add(c.attemptId);
+    if ('Notification' in window && Notification.permission === 'granted') new Notification('Job finder: solve a CAPTCHA', { body: `${c.company} — ${c.title}: solve it in the job-finder browser window.` });
+  }
+}
+setInterval(() => { if (token() && !document.hidden) void refreshHeader(); }, 8000);
 window.addEventListener('hashchange', () => void render());
 
 // ---------- work items ----------

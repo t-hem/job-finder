@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import puppeteer from 'puppeteer-core';
 import {buildServer} from '../dist/server.js';
+import {createServices} from '../dist/services.js';
 import {SettingsStore} from '../dist/store.js';
 import {Postings} from '../dist/postings.js';
 import {Reviews} from '../dist/reviews.js';
@@ -38,7 +39,8 @@ try{
   select:bank.add({question:'Country',answerType:'select',options:['Canada','United States']}).question,
   yesNo:bank.add({question:'I agree to the privacy notice',answerType:'checkbox'}).question,
  };
- app=buildServer({port:0,token,allowedOrigins:[]},store,dir);
+ const services=createServices({port:0,token,allowedOrigins:[]},store,dir);
+ app=buildServer({port:0,token,allowedOrigins:[]},store,dir,{services});
  await app.listen({port:0,host:'127.0.0.1'});
  const jobsUrl=`http://127.0.0.1:${app.server.address().port}`;
  browser=await puppeteer.launch({headless:true,executablePath:process.env.JOBS_BROWSER_EXECUTABLE,args:['--no-sandbox','--disable-dev-shm-usage']});
@@ -91,6 +93,14 @@ try{
  await until(async()=>desktop.$eval('#answer-count',e=>e.hidden),'badge clears');
  await clickText(desktop,'.tabs button','All (5)');
  await until(async()=>desktop.evaluate(()=>document.querySelectorAll('table.answers tbody tr').length===5),'all answers listed');
+ // A send waiting on a puzzle in the browser window shows on every page, links to its
+ // application, and goes away by itself when the send stops waiting.
+ let live=[{applicationId:apps.lazy,attemptId:'attempt-1',company:'Co lazy',title:'Role lazy',formUrl:'https://example.test',since:new Date().toISOString(),until:new Date(Date.now()+480000).toISOString()}];
+ services.submission.liveChallenges=()=>live;
+ await until(async()=>desktop.$eval('#challenge-banner',e=>!e.hidden&&e.textContent.includes('Solve a CAPTCHA puzzle')&&e.textContent.includes('Co lazy — Role lazy')),'challenge banner');
+ assert.equal(await desktop.$eval('#challenge-banner a',a=>a.getAttribute('href')),`#/app/${apps.lazy}`);
+ live=[];
+ await until(async()=>desktop.$eval('#challenge-banner',e=>e.hidden),'banner clears');
  // Settings are shared: enable on the desktop, see it on the phone, disable there.
  const setEnabled=async(page,on)=>{await page.goto(`${jobsUrl}/#/settings`);await page.waitForFunction(()=>document.querySelector('h1')?.textContent==='Settings');
   await page.evaluate(on=>{const box=[...document.querySelectorAll('label.inline')].find(l=>l.textContent==='Enabled').querySelector('input');if(box.checked!==on)box.click();

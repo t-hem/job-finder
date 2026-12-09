@@ -67,16 +67,21 @@ document.querySelector('[name=location]').addEventListener('input', event => {
     }
   }, 250);
 });
-document.getElementById('btn-submit').addEventListener('click', async () => {
-  // A failed invisible check shows a puzzle, and the form is not posted until it is solved.
+// A failed invisible check shows a puzzle, and the form is posted only once it is solved
+// (solvePuzzle stands in for the person at the window).
+window.solvePuzzle = () => { document.getElementById('puzzle').style.display = 'none'; void post(); };
+document.getElementById('btn-submit').addEventListener('click', () => {
   if (location.search.includes('puzzle')) { document.getElementById('puzzle').style.display = 'block'; return; }
+  void post();
+});
+async function post() {
   const fields = {};
   for (const [key, value] of new FormData(formEl)) if (typeof value === 'string') fields[key] = key in fields ? [fields[key], value].flat() : value;
   const file = document.querySelector('[name=resume]').files[0];
   const payload = { fields, file: file ? { name: file.name, sha256: hex(await crypto.subtle.digest('SHA-256', await file.arrayBuffer())) } : null };
   await fetch(location.pathname, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
   location.href = location.pathname.replace(/apply$/, 'thanks');
-});
+}
 </script></body></html>`;
 const thanks = '<!doctype html><html><body><div class="template-thank-you"><h3 data-qa="msg-submit-success">Application submitted!</h3><p>Thanks for applying to Acme.</p></div></body></html>';
 
@@ -113,15 +118,20 @@ const seed = name => {
   store.db.prepare('UPDATE applications SET selected_resume_id=? WHERE id=?').run(`resume-${name}`, id);
   return id;
 };
-const apps = { sent: seed('sent'), puzzle: seed('puzzle') };
+const apps = { sent: seed('sent'), solved: seed('solved'), unsolved: seed('unsolved'), headless: seed('headless') };
 const browser = new SupervisedBrowser({ executablePath: chrome, ...browserPaths(dir) });
 const config = { port: 0, token: 'lever-acceptance-token', allowedOrigins: [], allowPrivateImport: true };
-const app = buildServer(config, store, dir, { browser, deps: { http: new FetchHttpClient({ allowPrivate: true }) } });
-const api = async (url, payload, method = payload ? 'POST' : 'GET') => {
-  const response = await app.inject({ url, method, headers: { authorization: `Bearer ${config.token}` }, payload });
+// A visible browser waits for a person (shortened here); a headless one never does.
+const WAIT_MS = 8000;
+const app = buildServer(config, store, dir, { browser, deps: { http: new FetchHttpClient({ allowPrivate: true }), challengeWaitMs: WAIT_MS } });
+const headless = buildServer(config, store, dir, { browser, deps: { http: new FetchHttpClient({ allowPrivate: true }), challengeWaitMs: 0 } });
+const call = server => async (url, payload, method = payload ? 'POST' : 'GET') => {
+  const response = await server.inject({ url, method, headers: { authorization: `Bearer ${config.token}` }, payload });
   return { status: response.statusCode, body: response.body ? response.json() : null };
 };
-const formUrl = (id, puzzle = false) => `${origin}/acme/${id === apps.sent ? '0a0a0a0a-0000-4000-8000-000000000001' : '0a0a0a0a-0000-4000-8000-000000000002'}/apply${puzzle ? '?puzzle=1' : ''}`;
+const api = call(app);
+const postingIds = Object.fromEntries(Object.keys(apps).map((name, i) => [apps[name], `0a0a0a0a-0000-4000-8000-00000000000${i + 1}`]));
+const formUrl = (id, puzzle = false) => `${origin}/acme/${postingIds[id]}/apply${puzzle ? '?puzzle=1' : ''}`;
 const answers = { name: 'Ada Lovelace', email: 'ada@example.test', location: 'toronto, on, can' };
 
 try {
@@ -177,14 +187,48 @@ try {
   const receipt = await app.inject({ url: `/api/receipts/${sent.body.receiptHash}`, headers: { authorization: `Bearer ${config.token}` } });
   assert.match(receipt.body, /Application submitted!/, 'the receipt is the site\'s own confirmation');
 
-  // A puzzle instead of a send: nothing was posted, the attempt stays approved, and it says why.
-  const second = await api(`/api/applications/${apps.puzzle}/prepare`, { adapterId: 'lever', formUrl: formUrl(apps.puzzle, true), answers });
-  assert.equal(second.body.state, 'draft', JSON.stringify(second.body));
-  await approve(second.body, apps.puzzle);
-  const blocked = await api(`/api/attempts/${second.body.attemptId}/submit`, {});
-  assert.equal(blocked.body.blocked?.code, 'challenge_presented', JSON.stringify(blocked.body));
-  assert.equal(blocked.body.state, 'approved', 'nothing was sent, so it can be sent again');
-  assert.equal(record.posts.length, 1, 'the puzzle stopped the post');
+  // A puzzle instead of a send: the window is handed to a person, the dashboard says so, and
+  // once it is solved the site posts and the send finishes with its receipt.
+  const prepared = async (name, server = api) => {
+    const draft = await server(`/api/applications/${apps[name]}/prepare`, { adapterId: 'lever', formUrl: formUrl(apps[name], true), answers });
+    assert.equal(draft.body.state, 'draft', JSON.stringify(draft.body));
+    await approve(draft.body, apps[name]);
+    return draft.body.attemptId;
+  };
+  const live = async () => (await api('/api/challenges')).body.challenges;
+  const solvedAttempt = await prepared('solved');
+  const sending = api(`/api/attempts/${solvedAttempt}/submit`, {});
+  for (let i = 0; i < 60 && !(await live()).length; i++) await new Promise(resolve => setTimeout(resolve, 100));
+  const [handedOff] = await live();
+  assert.equal(handedOff?.applicationId, apps.solved, 'the dashboard shows which application is waiting on you');
+  assert.equal(handedOff.company, "Acme");
+  assert.equal(record.posts.length, 1, 'nothing is posted while the puzzle is up');
+  const pages = await (await browser.ensure()).pages();
+  await pages.find(page => page.url().includes('puzzle')).evaluate(() => window.solvePuzzle());
+  const solved = await sending;
+  assert.equal(solved.body.outcome, 'submitted', JSON.stringify(solved.body));
+  assert.equal(record.posts.length, 2);
+  assert.deepEqual(await live(), [], 'the banner clears');
+  const solvedEvents = store.db.prepare("SELECT kind,payload_json FROM events WHERE kind LIKE 'application.challenge_%' ORDER BY id").all().map(e => [e.kind, JSON.parse(e.payload_json).solved]);
+  assert.deepEqual(solvedEvents, [['application.challenge_waiting', undefined], ['application.challenge_done', true]]);
+
+  // Not solved in time: nothing was posted, it stays approved, and it says why.
+  const unsolvedAttempt = await prepared('unsolved');
+  const started = Date.now();
+  const expired = await api(`/api/attempts/${unsolvedAttempt}/submit`, {});
+  assert.equal(expired.body.blocked?.code, 'challenge_presented', JSON.stringify(expired.body));
+  assert.match(expired.body.blocked.detail, /not solved within/);
+  assert.ok(Date.now() - started >= WAIT_MS, 'it waited for the person');
+  assert.equal(expired.body.state, 'approved', 'nothing was sent, so it can be sent again');
+  assert.equal(record.posts.length, 2, 'the puzzle stopped the post');
+  assert.deepEqual(await live(), []);
+
+  // Headless, nobody can see the window: it stops at once.
+  const headlessAttempt = await prepared('headless', call(headless));
+  const stopped = await call(headless)(`/api/attempts/${headlessAttempt}/submit`, {});
+  assert.equal(stopped.body.blocked?.code, 'challenge_presented');
+  assert.doesNotMatch(stopped.body.blocked.detail, /not solved within/);
+  assert.equal(record.posts.length, 2);
   console.log('lever acceptance: ALL PASS');
 } finally {
   await app.close().catch(() => undefined);

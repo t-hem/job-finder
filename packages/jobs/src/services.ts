@@ -14,7 +14,7 @@ import { Library } from "./library.js";
 import { ResumeRenderer } from "./resume.js";
 import { Applications } from "./applications.js";
 import { PreparationService } from "./preparation.js";
-import { SubmissionService } from "./submission.js";
+import { SubmissionService, CHALLENGE_WAIT_MS } from "./submission.js";
 import { Records } from "./records.js";
 import { Screening } from "./screening.js";
 import { DiscoveryScheduler } from "./scheduler.js";
@@ -28,6 +28,8 @@ import "./adapters/fixture.js";
 
 /** Test and wiring seams; anything absent is built from the service configuration. */
 export type ServiceDeps = { http?: HttpClient; capture?: CaptureService | null; now?: () => number; browser?: SupervisedBrowser; createSession?: () => FormSession;
+  /** How long a send waits for a person to solve a puzzle; by default 8 minutes with a visible browser, else 0. */
+  challengeWaitMs?: number;
   /** Replaces the configured spawner (tests). */
   spawner?: (settings: { provider: string; baseUrl: string }) => SpawnerHandle | null };
 
@@ -74,7 +76,9 @@ export function createServices(config: ServiceConfig, store: SettingsStore, dir:
     config, store, db, dir, now, browser, http, createSession, capture, postings, sources, discovery, library,
     reviews, renderer, applications,
     preparation: new PreparationService({ store, db, dir, http, now, createSession }),
-    submission: new SubmissionService({ store, db, dir, http, now, createSession, allowPrivate: config.allowPrivateImport === true }),
+    submission: new SubmissionService({ store, db, dir, http, now, createSession, allowPrivate: config.allowPrivateImport === true,
+      // Only a window someone can see can be handed to them.
+      challengeWaitMs: deps.challengeWaitMs ?? (config.browserVisible === true ? CHALLENGE_WAIT_MS : 0) }),
     records: new Records({ db, now }),
     screening: new Screening(db, now),
     scheduler: new DiscoveryScheduler({ store, sources, discovery, lock, owner: `jobs-${process.pid}`, now }),

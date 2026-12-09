@@ -48,3 +48,6 @@ code { font-size: 12px; }
 .answers .options label { margin: 2px 0; }
 tr.unanswered td:first-child { box-shadow: inset 3px 0 #c2410c; }
 .screenshot img { max-width: 100%; max-height: 40rem; overflow: auto; border: 1px solid #2c333e; border-radius: 5px; margin: 8px 0; }
+.challenge-banner { background: #7c2d12; color: #fff; padding: 10px 20px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.challenge-banner a { color: #fff; text-decoration: underline; }
+.challenge-banner button { margin-left: auto; }

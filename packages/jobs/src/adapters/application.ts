@@ -61,11 +61,17 @@ export interface FormSession {
    * Presses the site's real submit control. Called only by the submission service. Throw
    * `NothingSentError` only for a failure known to precede the press.
    */
-  submitForm(): Promise<SubmitConfirmation>;
+  submitForm(options?: { challenge?: ChallengeHandoff }): Promise<SubmitConfirmation>;
   screenshot(): Promise<Uint8Array>;
   close(): Promise<void>;
 }
-export type ApplicationContext = { http: HttpClient; allowPrivate: boolean; session?: FormSession };
+/**
+ * A puzzle the submit press brought up, handed to a person at the browser window. `waiting`
+ * is called once when the session starts waiting (the window is brought forward); `done` once
+ * when it stops, solved or not. With `waitMs` 0 nobody is asked and nothing waits.
+ */
+export type ChallengeHandoff = { waitMs: number; waiting(): void; done(solved: boolean): void };
+export type ApplicationContext = { http: HttpClient; allowPrivate: boolean; session?: FormSession; challenge?: ChallengeHandoff };
 
 export interface ApplicationAdapter {
   readonly id: string;
@@ -225,7 +231,7 @@ export class BrowserFormAdapter implements ApplicationAdapter {
     if (opened.automationForbidden) throw new SourceError("submit_blocked", "The site now forbids automation; nothing was sent", false);
     const intended = await fillLiveForm(session, opened.fields, input.answers, input.resume);
     if (intended.missing.length) throw new SourceError("unsupported_required_fields", `Required fields could not be filled: ${intended.missing.join(", ")}`, false);
-    const confirmation = await session.submitForm();
+    const confirmation = await session.submitForm({ challenge: context.challenge });
     const image = await session.screenshot().catch(() => null);
     const text = confirmation.confirmationText?.trim() ?? null;
     // No readable confirmation is not a success: it is an unknown the operator must resolve.

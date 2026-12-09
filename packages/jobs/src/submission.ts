@@ -8,7 +8,7 @@ import { reviewPolicy } from "./applications.js";
 import { AUTO_REASON } from "./reviews.js";
 import type { HttpClient } from "./net.js";
 import { Policies, type Policy } from "./policies.js";
-import { createApplicationAdapter, type ApplicationAdapter, type FormSession, type SubmitOutcome } from "./adapters/application.js";
+import { createApplicationAdapter, type ApplicationAdapter, type ChallengeHandoff, type FormSession, type SubmitOutcome } from "./adapters/application.js";
 import { MAX_CAPTURE_AGE_MS, releaseUpload, resumeUpload } from "./evidence.js";
 import type { FileUpload } from "./adapters/application.js";
 import { isWebp, Screenshots, screenshotHex, screenshotKey } from "./screenshots.js";
@@ -17,6 +17,10 @@ import { Receipts, ResumeTexts, hashKey } from "./texts.js";
 
 /** How long a `submitting` attempt may stay unresolved before it is honestly called unknown. */
 export const SUBMISSION_GRACE_MS = 10 * 60 * 1000;
+/** How long a send waits for a person to solve a puzzle in the visible browser: inside the grace period, so the sweep never races it. */
+export const CHALLENGE_WAIT_MS = 8 * 60 * 1000;
+/** A send waiting on a person at the browser window right now. Lives only as long as the send. */
+export type LiveChallenge = { applicationId: string; attemptId: string; company: string; title: string; formUrl: string; since: string; until: string };
 export { MAX_CAPTURE_AGE_MS } from "./evidence.js";
 
 export type Gate = { code: string; detail: string };
@@ -33,7 +37,7 @@ function trackSubmit(inner: FormSession, beforePress: () => void): { session: Fo
     uploadFile: (field, filePath) => inner.uploadFile(field, filePath),
     observe: () => inner.observe(),
     clickPreview: () => inner.clickPreview(),
-    submitForm: () => { beforePress(); pressed = true; return inner.submitForm(); },
+    submitForm: options => { beforePress(); pressed = true; return inner.submitForm(options); },
     screenshot: () => inner.screenshot(),
     close: () => inner.close(),
   };
@@ -53,7 +57,8 @@ export class SubmissionService {
   private readonly createAdapter: (id: string) => ApplicationAdapter;
   private readonly createSession?: () => FormSession;
   constructor(private readonly deps: { store: SettingsStore; db: DatabaseSync; dir: string; http: HttpClient;
-    now?: () => number; captureAgeMs?: number; createAdapter?: (id: string) => ApplicationAdapter; createSession?: () => FormSession; graceMs?: number; allowPrivate?: boolean }) {
+    now?: () => number; captureAgeMs?: number; createAdapter?: (id: string) => ApplicationAdapter; createSession?: () => FormSession; graceMs?: number; allowPrivate?: boolean;
+    /** 0 (headless) stops at a puzzle; otherwise how long to wait for a person to solve it. */ challengeWaitMs?: number }) {
     this.now = deps.now ?? Date.now;
     this.captureAge = deps.captureAgeMs ?? MAX_CAPTURE_AGE_MS;
     this.createAdapter = deps.createAdapter ?? (id => createApplicationAdapter(id));
@@ -106,7 +111,8 @@ export class SubmissionService {
       }) : undefined;
       resume = resumeUpload(this.deps.db, this.deps.dir, applicationId, String(manifest["resumeTextHash"]));
       result = await adapter.submit({ attemptId, formUrl, idempotencyKey: String(attempt["idempotency_key"]),
-        answers: (manifest["answers"] ?? {}) as Record<string, string>, resume }, { http: this.deps.http, allowPrivate: this.deps.allowPrivate === true, session: tracked?.session });
+        answers: (manifest["answers"] ?? {}) as Record<string, string>, resume }, { http: this.deps.http, allowPrivate: this.deps.allowPrivate === true, session: tracked?.session,
+        challenge: this.#handoff(attemptId, applicationId, formUrl) });
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       const code = error instanceof SourceError ? error.code : "submit_failed";
@@ -196,6 +202,26 @@ export class SubmissionService {
    * attempt: this process has sent nothing yet, so any of them belongs to a process that died,
    * however recently. One jobs service per data directory is assumed.
    */
+  readonly #live = new Map<string, LiveChallenge>();
+  /** Sends waiting right now for a person to solve a puzzle in the browser window. */
+  liveChallenges(): LiveChallenge[] { return [...this.#live.values()]; }
+  #handoff(attemptId: string, applicationId: string, formUrl: string): ChallengeHandoff {
+    const waitMs = this.deps.challengeWaitMs ?? 0;
+    return {
+      waitMs,
+      waiting: () => {
+        const job = this.deps.db.prepare("SELECT j.company,j.title FROM applications a JOIN jobs j ON j.id=a.job_id WHERE a.id=?").get(applicationId) as Record<string, unknown> | undefined;
+        this.#live.set(attemptId, { applicationId, attemptId, company: String(job?.["company"] ?? ""), title: String(job?.["title"] ?? ""), formUrl,
+          since: new Date(this.now()).toISOString(), until: new Date(this.now() + waitMs).toISOString() });
+        event(this.deps.db, "application.challenge_waiting", "application", applicationId, { attemptId, waitMs }, this.now());
+      },
+      done: solved => {
+        if (!this.#live.delete(attemptId)) return;
+        event(this.deps.db, "application.challenge_done", "application", applicationId, { attemptId, solved }, this.now());
+      },
+    };
+  }
+
   sweepStale(options: { interrupted?: boolean } = {}): { swept: number } {
     const db = this.deps.db;
     const stale = (options.interrupted

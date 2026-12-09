@@ -220,6 +220,14 @@ with a resumable cap; applying through the hosted form at `/apply` (a posting UR
 into it). The résumé goes in first, so Lever's résumé reader cannot overwrite the answers;
 "Current location" takes Lever's own suggestion matching the answer exactly (or the only one
 starting with it); the submit is Lever's button, and the receipt is its thank-you page.
+**A puzzle at send time** is handed to a person, never worked around. With `browserVisible`,
+the session brings the window forward and waits up to 8 minutes (inside the 10-minute send
+grace period) for the puzzle to be solved there; `GET /api/challenges` lists sends waiting
+right now, the dashboard shows them as a banner, and `application.challenge_waiting` /
+`challenge_done` events record it. Solved, the site posts and the send finishes normally;
+unsolved with the page never left, it is `challenge_presented` with nothing sent. Headless,
+it stops at once.
+
 `POST /api/applications/:id/prepare` needs neither `formUrl` (the posting's URL) nor
 `adapterId` (picked from that URL's site).
 

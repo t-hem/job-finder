@@ -3,7 +3,7 @@ import { NothingSentError, SourceError } from "./errors.js";
 import { assertImportableUrl } from "./net.js";
 import { guardBrowserRequests } from "./browser-network.js";
 import { webpScreenshot } from "./screenshots.js";
-import type { FormField, FormInspection, FormSession, ObservedForm, SiteProfile, SubmitConfirmation } from "./adapters/application.js";
+import type { ChallengeHandoff, FormField, FormInspection, FormSession, ObservedForm, SiteProfile, SubmitConfirmation } from "./adapters/application.js";
 
 /** Narrow browser-side interop: these callbacks are serialized into the page, not run in Node. */
 type ControlLike = {
@@ -279,7 +279,7 @@ export class PuppeteerFormSession implements FormSession {
    * Nothing is inferred: if the site shows no readable confirmation, both fields are null
    * and the caller must treat the send as unknown.
    */
-  async submitForm(): Promise<SubmitConfirmation> {
+  async submitForm(options: { challenge?: ChallengeHandoff } = {}): Promise<SubmitConfirmation> {
     const page = this.requirePage();
     const handle = this.site.submit ? await page.evaluateHandle((selector: string) => (globalThis as unknown as FormGlobals).document.querySelector(selector), this.site.submit)
       : await page.evaluateHandle((marked: string, generic: string[]) => {
@@ -312,21 +312,37 @@ export class PuppeteerFormSession implements FormSession {
     if (confirmed) {
       // The site's own confirmation: its thank-you URL or element. While neither shows, a
       // challenge puzzle the press brought up means the form was never posted.
-      const deadline = Date.now() + timeout;
-      for (;;) {
+      let deadline = Date.now() + timeout;
+      const handoff = options.challenge && options.challenge.waitMs > 0 ? options.challenge : null;
+      let asked = false;
+      const finish = (solved: boolean) => { if (asked) { asked = false; handoff!.done(solved); } };
+      try { for (;;) {
         const state = await page.evaluate(`(() => ({ confirmed: ${confirmed.url ? `new RegExp(${JSON.stringify(confirmed.url)}).test(location.href)` : "false"}
           || ${confirmed.selector ? `document.querySelector(${JSON.stringify(confirmed.selector)}) !== null` : "false"},
           text: (${confirmed.selector ? `document.querySelector(${JSON.stringify(confirmed.selector)})` : "null"} || document.querySelector("main") || document.body)?.innerText?.trim().slice(0, 2000) ?? null,
           challenge: ${CHALLENGE_SCRIPT}.visible }))()`).catch(() => null) as { confirmed: boolean; text: string | null; challenge: boolean } | null;
-        if (state?.confirmed) return { finalUrl: page.url(), confirmationText: state.text || null, externalId: null, result: null };
+        if (state?.confirmed) { finish(true); return { finalUrl: page.url(), confirmationText: state.text || null, externalId: null, result: null }; }
         // Only on the page that was pressed: after a navigation the form was posted, and a
         // challenge on the next page says nothing about whether it arrived.
-        if (state?.challenge && !left && page.url() === pressedAt) {
-          throw new NothingSentError("challenge_presented", "The site asked for a CAPTCHA puzzle before sending; nothing was sent", false);
+        const unsent = !left && page.url() === pressedAt;
+        if (state?.challenge && unsent && !asked) {
+          if (!handoff) throw new NothingSentError("challenge_presented", "The site asked for a CAPTCHA puzzle before sending; nothing was sent", false);
+          // A person solves it in this window; the site posts the form once it is solved.
+          asked = true;
+          handoff.waiting();
+          await page.bringToFront().catch(() => undefined);
+          deadline = Date.now() + handoff.waitMs;
         }
-        if (Date.now() > deadline) return { finalUrl: page.url(), confirmationText: null, externalId: null, result: null };
+        if (Date.now() > deadline) {
+          if (asked && unsent) {
+            finish(false);
+            throw new NothingSentError("challenge_presented", `The CAPTCHA puzzle was not solved within ${Math.round(handoff!.waitMs / 60000)} minutes; nothing was sent`, false);
+          }
+          finish(false);
+          return { finalUrl: page.url(), confirmationText: null, externalId: null, result: null };
+        }
         await new Promise(resolve => setTimeout(resolve, 400));
-      }
+      } } finally { finish(false); }
     }
     const read = () => page.evaluate((selectors: { confirmation: string; reference: string }) => {
       const g = globalThis as unknown as FormGlobals;

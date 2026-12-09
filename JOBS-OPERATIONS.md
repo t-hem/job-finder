@@ -53,7 +53,7 @@ separate from the host token and is never logged.
 | `port`, `token` | Loopback port and the bearer token every client must present. |
 | `allowedOrigins` | Extra exact origins (e.g. a tailnet HTTPS origin for the phone). Same-origin is always allowed. |
 | `browserExecutablePath` | Absolute path to Chrome. Without it, URL capture and all form work report unavailable instead of pretending. |
-| `browserVisible` | `true` shows the browser window instead of running headless (needs the desktop session's `DISPLAY`/`WAYLAND_DISPLAY`). Sites treat a visible browser with its own profile as the ordinary browser it is; some refuse headless Chrome outright. |
+| `browserVisible` | `true` shows the browser window instead of running headless (needs the desktop session's `DISPLAY`/`WAYLAND_DISPLAY`). Sites treat a visible browser with its own profile as the ordinary browser it is; some refuse headless Chrome outright. With it on, a CAPTCHA puzzle that appears when an application is sent is handed to you: the window comes to the front, the dashboard shows a banner (and a desktop alert, if allowed), and the send finishes by itself once you solve it. Unsolved after 8 minutes, nothing is sent. Headless, the send stops at the puzzle. |
 | `allowPrivateImport` | Permits loopback/private capture targets. Only for the local fixtures. |
 | `spawnerToken` | The **host** token, so the jobs service may ask the host to spawn agents. Private; never returned by the API. |
 
