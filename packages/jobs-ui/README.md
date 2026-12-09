@@ -3,7 +3,8 @@
 A static single-page client served by the jobs service.
 - `npm --prefix packages/jobs-ui run build` copies `src/` to `dist/`. There are no
   dependencies and no build tooling.
-- The token stays in this browser's local storage and never goes in a URL.
+- There is no login and nothing is kept in browser storage: the service only answers on this
+  machine and through `tailscale serve` (see the root README).
 - Server-supplied text is always rendered as text, never as HTML.
 
 Pages (hash routes):
@@ -25,8 +26,13 @@ Pages (hash routes):
   instructions sent, and the submitted result.
 - **Stats** (`#/stats`): per stage, how many applications entered it, how many are in it now,
   the median time, and the outcomes. All of it comes from the stage history.
-- **Sources**, **Library**, **Activity** and **Settings** (reviews, agents at once, idle
-  minutes, auto-resume).
+- **Answers** (`#/answers`): the answer bank. Each question has a scope (everywhere, per
+  company or per application); company- and posting-specific answers are listed under it.
+  Filter to the questions waiting on you, including ones the answering agent declined.
+- **Sources**, **Library**, **Activity** and **Settings** (mode, reviews, Switchboard address,
+  agents at once, idle minutes, auto-resume, and the stage prompts in use).
+- A banner appears when a send hits a CAPTCHA you need to solve in the visible browser window.
+- An application's Agent card says when Switchboard has not started its stage yet, and why.
 
-Acceptance: `dashboard.mjs`, `review.mjs`, `capture.mjs`, `library.mjs` and `scaffold.mjs` in
+Acceptance: `dashboard.mjs`, `review.mjs`, `capture.mjs`, `library.mjs`, `records.mjs` and `scaffold.mjs` in
 `packages/jobs/acceptance` drive these pages in Chromium when `JOBS_BROWSER_EXECUTABLE` is set.

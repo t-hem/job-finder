@@ -1,90 +1,68 @@
 # Jobs service
 
-See the [2026-09-17 review](../../JOBS-REVIEW-2026-09-17.md) for hardening changes and
-remaining release blockers, including incomplete non-submission stage-review gates.
+How the job-finder service works inside: its API, workflow, adapters and storage. Installing
+and running it is in [JOBS-OPERATIONS.md](../../JOBS-OPERATIONS.md); the agent stages are in
+[AGENT-BRIDGE.md](./AGENT-BRIDGE.md) and [STAGE-PROMPTS.md](./STAGE-PROMPTS.md); every table is
+in [DATABASE.md](./DATABASE.md).
 
-Linux-only, optional, and independent of Switchboard. Discovery, evidence capture,
-screening, resume rendering, application preparation and gated submission all run; the
-model-driven tailoring pass runs through the MCP run bridge (see
-[AGENT-BRIDGE.md](./AGENT-BRIDGE.md)) but has not been run against a real model yet. Operating procedures are in
-[JOBS-OPERATIONS.md](../../JOBS-OPERATIONS.md). Initial settings are disabled/paused with
-all review gates enabled. SQLite stores each settings revision; stale saves return 409.
+Linux-only. Discovery, evidence capture, screening, résumé assembly and editing by agents,
+question answering, application preparation and gated submission all run. Initial settings
+are disabled and paused, in draft mode. SQLite stores each settings revision; stale saves
+return 409.
 
 ## Install and run
 
-Use Node **22.23.2** (`.nvmrc`; runtime currently accepts 22.23.x). From repo root:
+Use Node **22.23.2** (`.nvmrc`; the runtime accepts 22.23.x). From the repository root:
 
 ```sh
 npm run jobs:setup
-npm run jobs:build
-npm run jobs:test
-npm run jobs:start
+npm run build
+npm test
+npm start            # or the systemd unit in deploy/
 ```
 
-Open `http://127.0.0.1:7780`, or its `tailscale serve` address. There is no login. The service answers only to requests addressed to this machine (`localhost`, `127.0.0.1`, `[::1]`) or to a host name listed in `allowedHosts`, such as its `tailscale serve` name. Requests through an allowed host must carry the Tailscale login that `tailscale serve` adds, and match `tailscaleLogins` when that is set. A web page can't make your browser send either, so a site you visit can't reach it (DNS rebinding included). `JOBS_DIR` overrides the jobs data
-location at startup; moving a live database through settings is not supported.
-Service bootstrap (`port`, the private `token` secret, `allowedHosts`, `tailscaleLogins`, exact `allowedOrigins`, plus the optional
-`browserExecutablePath` and `allowPrivateImport`) is machine-local and takes effect on
-restart. Keep the file private. The server binds loopback; for other devices put it
-behind `tailscale serve` (e.g. `sudo tailscale serve --bg --https=8445 http://127.0.0.1:7780`)
-and list that name in `allowedHosts`. The client stores nothing.
+Open `http://127.0.0.1:7780`, or its `tailscale serve` address. There is no login: every
+route checks the request's `Host` (loopback names, or a name in `allowedHosts` carrying a
+Tailscale login), see `checkAccess` in `src/server.ts`. `JOBS_DIR` overrides the data
+location at startup. Service bootstrap (`service.json`: `port`, the private `token`,
+`allowedHosts`, `tailscaleLogins`, `allowedOrigins`, `spawnerToken`, `browserExecutablePath`,
+`browserVisible`, `allowPrivateImport`) is machine-local and takes effect on restart; the keys
+are described in the operations runbook.
 
-`browserExecutablePath` points at an already-installed Chrome/Chromium; without it URL
-capture is reported unavailable (409) and manual text import still works. It is never
-downloaded or started at install time. `allowPrivateImport` defaults to **false** and
-refuses loopback/private/link-local targets for both fetching and browser navigation;
-only an isolated local fixture should set it true.
+`browserExecutablePath` points at an installed Chrome; without it URL capture reports
+unavailable (409) and manual text import still works. Chrome runs with its own sandbox.
+`allowPrivateImport` defaults to **false** and refuses loopback/private/link-local targets
+for fetching and browser navigation; only an isolated local fixture sets it true.
 
-`spawnerToken` is Switchboard's shared intake key (`taskIntakeKey` in its `host.json`), kept only in this private file. It is
-needed for the worker to start agent sessions through the host. `POST /api/work/:id/tailor`
-creates the first stage, and `GET /api/stages/:id` reads a stage. Without the token, stages wait
-until you hand them off. The token is never returned to a client and never enters
-settings or exports.
+`spawnerToken` is Switchboard's shared intake key. The worker needs it to start agent
+sessions; without it, stages wait until you hand them off. It is never returned to a client
+and never enters settings or exports. `POST /api/work/:id/tailor` creates the first stage
+and `GET /api/stages/:id` reads one. The Switchboard request/response contract and recovery
+are in [SWITCHBOARD-INTAKE.md](../../SWITCHBOARD-INTAKE.md).
 
-Set the spawner base URL to the Switchboard intake host. Allow the job-finder MCP URL in that application's launch route and configure its resultTools for finalize_resume and submit_edits. The worker stores a task ID with each acknowledged stage session. See [Switchboard intake and recovery](../../SWITCHBOARD-INTAKE.md) for the retry contract and draft rehearsal.
-
-## Package boundary
-
-These packages deliberately are **not root npm workspaces**: npm installs dependencies
-of every root workspace by default, which would pull jobs/browser dependencies into
-ordinary Switchboard installs and Windows setup. Jobs has its own package-lock.json,
-installation, builds and tests; jobs-ui is separately buildable. Root `jobs:*` scripts
-are conveniences only. `npm ci`, `npm run build` and `npm test` remain core-only.
-There are no imports from host/web source into jobs, or from jobs into host/web.
-
-The standalone client has dashboard lists, a durable review inbox, saved task/agent/
-job/application details, decision history, authenticated downloads and data
-diagnostics. All current workflow settings can be edited/imported/exported in the
-structured JSON editor. Worker/search/submission controls are visibly unavailable.
-Machine bootstrap secrets remain private local files, not round-tripped through UI.
-
-In Switchboard Settings, optionally save the Jobs service origin. The core client
-stores only that origin and checks `/health`; add the Switchboard UI origin to Jobs'
-`allowedOrigins` for cross-origin checks. An online service gets a Jobs link; an offline
-one keeps a connection-settings entry without blocking sessions.
+`packages/jobs` and `packages/jobs-ui` are separate packages, not npm workspaces: jobs has its
+own lockfile, build and tests; jobs-ui has no dependencies. Root `jobs:*` scripts are
+conveniences.
 
 ## Dependency decisions
 
 - Storage: built-in `node:sqlite`, verified on Node 22.23.2 / SQLite 3.51.3. This Node
   release labels it experimental; the jobs runtime is constrained to the tested minor
   line rather than assuming all Node 22 releases expose the same API. SQL uses prepared
-  statements, transactions, foreign keys and a busy timeout. Schema 6 stores versioned settings, workflow evidence, stage runs and sessions, the stage history and durable attention items; earlier pre-release layouts are refused. The storage
-  APIs are implemented; workflow execution remains disabled until its later stages.
-- HTTP: Fastify **5.12.4**. Browser/PDF engine: `puppeteer-core` **25.11.0**, chosen for
-  both page evidence and HTML-template PDF rendering. It does not install or start a
-  browser. A compatible local Chrome/Chromium is explicitly configured when those
-  adapters land. The browser revision used in acceptance was Chrome 153.0.8010.36.
+  statements, transactions, foreign keys and a busy timeout. The schema is version 13;
+  older versions from 9 on are upgraded in place at startup, earlier ones are refused.
+- HTTP: Fastify **5.12.4**. Outbound HTTP uses `node:http`/`node:https` directly
+  (`src/net.ts`) so each connection uses the DNS answer it checked. Browser: `puppeteer-core`
+  **25.11.0** drives an installed Chrome; it never downloads one.
 - Typescript **5.9.3**, tsx **4.23.13**, Node types **22.18.1**. Exact direct versions
   and a separate lockfile pin dependencies. No Python runtime is installed here.
 
-References: [Node SQLite API](https://nodejs.org/api/sqlite.html),
-[Puppeteer PDF API](https://pptr.dev/api/puppeteer.page.pdf). API behavior is verified
+References: [Node SQLite API](https://nodejs.org/api/sqlite.html). API behavior is verified
 against the pinned local runtime, not inferred from the latest Node documentation.
 
-## API and verification
+## API
 
-`GET /health` returns only service/version. All `/api/*` routes require the jobs bearer
-token. `GET /api/settings` returns `{revision,updatedAt,value}`; `PUT /api/settings`
+`GET /health` returns only service/version. `GET /api/settings` returns `{revision,updatedAt,value}`; `PUT /api/settings`
 requires `{expectedRevision,value}` and validates the entire object without coercion
 or dropping unknown fields. Errors use `{error:{code,message,fields}}`. No credentials
 are returned in settings. `GET /api/status` reports actual capabilities and dispatch
@@ -106,22 +84,7 @@ screenshot, résumé text or receipt from its database table, check it against i
 `checkedAt` (UTC ISO) and `cacheTtlMs`. Cache misses still scan synchronously; this is
 a repeated-request mitigation, not a background scanner for large stores.
 
-```sh
-npm run jobs:typecheck
-node packages/jobs/acceptance/scaffold.mjs
-# Optional real browser checks, using an already-installed matching browser:
-JOBS_BROWSER_EXECUTABLE=/absolute/path/to/chrome node packages/jobs/acceptance/scaffold.mjs
-# After building core web into a temporary directory:
-WEB_DIST=/absolute/temporary/web-build JOBS_BROWSER_EXECUTABLE=/absolute/path/to/chrome node packages/jobs/acceptance/dashboard.mjs
-```
-
-Acceptance uses disposable data/port 17900 and checks auth, independent start/stop,
-settings durability and zero calls to a configured network trap. Browser mode checks
-mobile viewport, save/reload, invalid input and competing-tab revision conflicts.
-Unknown database versions are refused without mutation. Physical phone/Windows tests
-are separate; this service intentionally does not support Windows.
-
-## Posting import and capture (step 5)
+## Posting import and capture
 
 `GET /api/sources` lists registered adapters (with version and per-action
 capabilities), configured sources and capture availability. `PUT /api/sources/:id`
@@ -155,7 +118,7 @@ text only; captured markup is never executed.
 JOBS_BROWSER_EXECUTABLE=/absolute/path/to/chrome node packages/jobs/acceptance/capture.mjs
 ```
 
-## Discovery scheduling and screening (step 8)
+## Discovery scheduling and screening
 
 `GET /api/scheduler` reports real scheduling state and recent runs; `POST /api/scheduler/run`
 performs one cycle (`{force:true}` is "run now"). A background worker in the service ticks
@@ -164,7 +127,9 @@ times and each source's `schedule.intervalMinutes` (default 360), so a restart n
 stampedes. A cycle holds the shared scheduler lease, runs due sources one at a time, is
 bounded (at most five sources, `requests.maxPostingsPerRun` per source), and records one
 source's failure without stalling the others. Paging is checkpointed in
-`search_runs.checkpoint_json`, so a cap or rate limit leaves a resumable `blocked` run; a
+`search_runs.checkpoint_json`, so a cap or rate limit leaves a resumable `blocked` run, and a
+run a crash left `running` is closed as `interrupted` (also resumable) the next time its source
+runs; a
 `Retry-After` from a source is honoured (capped at 30s) rather than inventing a delay.
 
 Screening is deterministic and explainable. A source's `filters`
@@ -175,17 +140,16 @@ not state the field — never a mismatch for missing data. Salary is normalized 
 raw text kept). Reasons are stored per decision in `screening_decisions`.
 
 `GET /api/screening` lists decisions and counts; `POST /api/jobs/:id/skip` (requires a
-reason), `/requeue` and `/screen` are audited operator actions. Notifications are
-optional and not implemented.
+reason), `/requeue` and `/screen` are audited operator actions.
 
 ```sh
 node packages/jobs/acceptance/scheduling.mjs
 ```
 
-## Application preparation (step 9a)
+## Application preparation, answers and sending
 
-`ApplicationAdapter` is a registry contract like the others (`manual` and a deterministic
-`fixture` are registered; `createApplicationAdapter(id, options)`). Capabilities are
+`ApplicationAdapter` is a registry contract like the others (`manual`, a deterministic
+`fixture`, and one per supported ATS below; `createApplicationAdapter(id, options)`). Capabilities are
 explicit and **`submit` is separate** — the fixture reports `submit:false`, so preparation
 cannot claim or perform submission. `manual` honestly declares it has no automation.
 
@@ -350,7 +314,9 @@ the click navigated to. Routes: `GET /api/application-adapters`,
 `POST /api/applications/:id/resolve`, `POST /api/applications/:id/manual-completion`,
 `POST /api/attempts/:id/approve`. Approving binds to one attempt's manifest hash;
 preparing different evidence or answers cancels the prior approval. Sending is a separate, gated action: `POST /api/attempts/:id/submit` rechecks every gate
-and the *effective* site policy revision at that moment, claims the intent atomically, and
+and the *effective* site policy revision at that moment (including that the posting capture's
+text and screenshot are the approved ones and the stored screenshot still matches its hash),
+claims the intent atomically, and
 records the site's own outcome (submitted, rejected or `unknown`). An unconfirmable send
 becomes `unknown` with an inbox item, and so does any failure after the submit control was
 pressed (a navigation, crash or timeout says nothing about what the site received); only a
@@ -368,24 +334,13 @@ service. `data-cli.js` also has `health`, `export-application` and
 The `jobs-ui` review screen (`Application preparation`) prepares, shows the package
 (posting text, screenshot, source link, selected resume and its agent run, the answer set,
 filled fields and uploads, what changed since the last review), approves one exact
-manifest, resolves a handoff and records a manual completion. Nothing here transmits a
-submission; there is deliberately no submission route yet.
+manifest, resolves a handoff and records a manual completion. Sending is the separate
+`POST /api/attempts/:id/submit` above.
 
-```sh
-npm run jobs:build
-node packages/jobs-ui/build.mjs            # the service serves packages/jobs-ui/dist
-node packages/jobs/acceptance/review.mjs   # routes, plus the screen with JOBS_BROWSER_EXECUTABLE
-JOBS_BROWSER_EXECUTABLE=<chrome> node packages/jobs/acceptance/forms.mjs
-JOBS_BROWSER_EXECUTABLE=<chrome> node packages/jobs/acceptance/submission.mjs
-node packages/jobs/acceptance/records.mjs
-JOBS_BROWSER_EXECUTABLE=<chrome> node packages/jobs/acceptance/rollout.mjs
-```
+Acceptance: `review`, `forms`, `submission`, `records`, `rollout` and one script per ATS
+([TESTING.md](../../TESTING.md)).
 
-```sh
-node --test --import tsx packages/jobs/test/preparation.test.ts
-```
-
-## Career library and resume rendering (step 6)
+## Career library and résumé rendering
 
 Resumes are assembled from the operator's own bullets placed into base templates. All
 library material is stored as immutable revisions:
@@ -412,17 +367,11 @@ library material is stored as immutable revisions:
   in `missing` and as an explicit omissions line. An identical re-render reuses the
   existing version; `GET /api/resumes/:id` reads one back.
 
-**PDF is deliberately deferred.** `/api/status` reports `pdf: false`. Rendering produces structured source plus
-exact text only, and the renderer accepts validated data — the model never writes
-arbitrary markup. Agent-driven first-pass assembly and full tailoring are step 7.
+**There is no PDF output.** `/api/status` reports `pdf: false`. Rendering produces structured
+source plus exact text only, and the renderer accepts validated data — the model never writes
+arbitrary markup. The agent stages below choose and edit bullets; this renderer builds the text.
 
-```sh
-node packages/jobs/acceptance/library.mjs
-# Optional client check with an installed browser:
-JOBS_BROWSER_EXECUTABLE=/absolute/path/to/chrome node packages/jobs/acceptance/library.mjs
-```
-
-## Stage prompts and agent invocation (step 7a)
+## Stage prompts and agent stages
 
 Each agent stage runs from its **stage prompt**: `packages/jobs/stage-prompts/<stage>/prompt.md`
 (`assemble`, `edit`, `answer`), which names the harness, model, allowed tools and skills, plus
@@ -431,11 +380,9 @@ install. `GET /api/stage-prompts` lists them with their harness, model, tools an
 any that fail to load, and the tool catalogue. A malformed prompt is reported without taking
 the list or the service down. This route never spawns an agent.
 
-**Read [STAGE-PROMPTS.md](STAGE-PROMPTS.md) for what must still be replaced or built for a
-real run**: real prompt text and a verified model id (the models are placeholders). The
-tools reach the agent through the MCP run bridge ([AGENT-BRIDGE.md](AGENT-BRIDGE.md)),
-which enforces them on the server; the spawner must still be able to configure MCP for its
-harness.
+[STAGE-PROMPTS.md](STAGE-PROMPTS.md) describes the format. The tools reach the agent through
+the MCP run bridge ([AGENT-BRIDGE.md](AGENT-BRIDGE.md)), which enforces them on the server;
+Switchboard passes the bridge's address and the session's token to the harness.
 
 `src/worker.ts` is the service's single background worker. It holds the scheduler lease,
 runs discovery on its interval, and on every tick asks the stage engine (`src/stages.ts`) to
@@ -454,10 +401,6 @@ Results are validated against the stage's exact snapshot, profile and template r
   assembled line;
 - the saved version is rebuilt from stored data, never from the model's copy.
 
-```sh
-node packages/jobs/acceptance/stage-prompts.mjs
-```
-
 ## Adapter contracts and swapping providers
 
 Every external dependency is an interface plus a registry factory. Implementations are
@@ -469,7 +412,6 @@ black box behind one contract.
 | `AgentSpawner` (`src/adapters/spawner.ts`) | `registerSpawnerProvider` / `createSpawner` | `settings.spawner.provider` |
 | `JobSourceAdapter` (`src/adapters/source.ts`) | `registerSourceAdapter` / `createSourceAdapter` | a source's `adapterId` |
 | `ApplicationAdapter` (`src/adapters/application.ts`) | `registerApplicationAdapter` / `createApplicationAdapter` | `adapterId`, else the form URL's site (`applicationAdapterForUrl`) |
-| `NotificationTransport` | — | planned |
 
 `GET /api/sources` lists source adapters.
 Unknown provider ids are rejected when settings are saved
@@ -501,10 +443,8 @@ Add an acceptance script with a local page laid out like the site's form, on
 `inspect` only, never filling it. Fields are keyed by name, else id, else the question
 container's `data-field-path`.
 
-That is the whole change. `src/stages.ts`, the API routes and the workflow need no edits,
-and the same works in reverse: Switchboard does not import jobs, and jobs imports no host
-source. If a different agent-spawning app replaced Switchboard tomorrow, the diff is one
-adapter file.
+That is the whole change. `src/stages.ts`, the API routes and the workflow need no edits.
+If a different agent-spawning app replaced Switchboard tomorrow, the diff is one adapter file.
 
 ## Local data operations
 
@@ -528,5 +468,4 @@ as active schedulers against the same agents.
 
 [DATABASE.md](DATABASE.md) documents every column, SQL constraint, JSON boundary,
 relationship, publication order, task fence and recovery rule. Storage tests include
-actual killed subprocesses and competing independent SQLite connections. No crawling,
-model invocation or application delivery is enabled by this storage stage.
+actual killed subprocesses and competing independent SQLite connections.

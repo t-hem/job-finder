@@ -7,12 +7,9 @@ The service reads this folder directly; there is no setting for it and nothing t
 Edit a file and the next stage run uses it. A run snapshots its prompt, so an edit never
 changes the record of an earlier run.
 
-The machinery and validation are real and tested. The models in the files are still
-placeholders (`openrouter/deepseek/deepseek-v4.1-flash`), and no real model has run through
-the tool bridge yet ([AGENT-BRIDGE.md](AGENT-BRIDGE.md)).
-
-(These were called personas, and lived in `~/.switchboard/personas`, a leftover from when
-job-finder was part of Switchboard. That folder is no longer read.)
+All three currently run `pi` with `openrouter/deepseek/deepseek-v4.1-flash`. On 2026-12-09
+the assemble stage ran on that model through the live Switchboard and the tool bridge
+([AGENT-BRIDGE.md](AGENT-BRIDGE.md)) and produced a valid résumé.
 
 ## File format
 
@@ -53,12 +50,9 @@ tools from `src/tools.ts` over its own MCP endpoint, scoped to the run by a toke
 can only pick among stored bullet revisions and bounded layout options. The stage engine then
 re-validates the submitted result against the stored revisions.
 
-## What must still be done for a real run
+## Changing a prompt or model
 
-1. **Author the real prompts** in `stage-prompts/`. Keep the two-pass résumé split:
-   assembly selects bullets; editing only rewrites prose.
-2. **Verify the model id** on the machine that runs the agent.
-3. **Switchboard:** accept `model`, `prompt`, `mcpServers` and `tools` on session create and
-   translate them for each harness. Alternatively, use the `manual` provider.
-4. **Real resume material** in the library: the operator's facts, bullets and templates.
-5. **Run the real two-pass smoke** and record the actual limitations.
+Edit the stage's `prompt.md` (or a skill) and the next run of that stage uses it; runs already
+created keep their snapshot. Keep the two-pass résumé split: assembly selects bullets,
+editing only rewrites prose. A model id must be one the harness can run on the machine
+Switchboard starts it on.

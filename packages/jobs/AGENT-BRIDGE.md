@@ -18,9 +18,14 @@ or a poll loop per agent.
   - Only the token's SHA-256 is stored.
 - **Dispatch:** each worker tick starts sessions for pending stages, up to
   `spawner.maxConcurrent`.
-  - Each session is one `POST /sessions` to the spawner. That is the whole request.
-  - Stages of different applications run in parallel.
-  - A refused create puts the stage back in line with a growing delay (capped at 30 minutes).
+  - Each session is one create request to the spawner (`POST /tasks` for Switchboard). That
+    is the whole request.
+  - Stages of different applications run in parallel, as far as the spawner allows.
+  - With Switchboard, the request is stored before it is sent. If it is refused or goes
+    unanswered, it stays queued and is resent unchanged (same idempotency key) after
+    Switchboard's `Retry-After`, or a minute; the application's Agent card shows the reason.
+    A spawner without receipts puts the stage back in line with a growing delay (capped at
+    30 minutes).
 - **Liveness:** every MCP call updates `last_activity_at`. There is no status polling.
   - A stage with no call for `spawner.idleMinutes` is shown as idle and stops counting against
     the limit.
@@ -81,6 +86,7 @@ The request carries everything, and nothing in it points at this machine's files
 
 ```json
 {
+  "source": "job-finder",
   "harness": "pi",
   "model": "openrouter/deepseek/deepseek-v4.1-flash",
   "label": "jobs:<application>:<stage>:<sessionId>",
@@ -93,10 +99,10 @@ The request carries everything, and nothing in it points at this machine's files
 ```
 
 There is no `cwd`: the agent reads and writes nothing on disk, everything goes through MCP, so
-no working directory is sent and none is created here. A spawner needs only `POST /sessions`
-(returning an `id`) and `DELETE /sessions/:id`. The
-spawner translates the request for its harness. **Switchboard does not yet accept this request**: it still takes `agent` instead of
-`harness`, requires `cwd`, and ignores `model`, `prompt`, `mcpServers` and `tools`. That work belongs in Switchboard.
+no working directory is sent and none is created here. The spawner translates the request for
+its harness. Switchboard's version of this contract (required fields, 202/400/409, receipts,
+stop) is in [SWITCHBOARD-INTAKE.md](../../SWITCHBOARD-INTAKE.md); a different spawner needs
+only `create` (returning an id) and `stop`.
 
 Settings (`spawner`):
 - `bridgeUrl`: the MCP address agents use. Default `http://127.0.0.1:<port>/mcp`.

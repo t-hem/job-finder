@@ -1,8 +1,8 @@
 # Switchboard task intake
 
-- [x] Submit the existing harness/model/prompt/MCP envelope to POST /tasks with the application's bearer credential. Keep the durable task ID in the corresponding stage session's external_id. DELETE /sessions/{taskId} uses the same application credential.
-- [x] Recover interrupted submissions with the original session key before starting more work.
-- [x] Rehearse one synthetic assembly stage in draft mode with a private MCP endpoint.
+How job finder asks Switchboard to start a stage's agent, and how it recovers when a request
+is lost. The client is `SwitchboardSpawner` in `packages/jobs/src/adapters/spawner.ts`; each
+accepted task's id is kept as its stage session's `external_id`.
 
 ## Current contract (Switchboard generic intake)
 
@@ -19,7 +19,16 @@ Switchboard owns worker selection, gating and PTYs. Job-finder owns stage creati
 
 The jobs worker records the immutable request without its bridge bearer before sending. It derives that individual bearer using the local service secret and session ID. On recovery it first looks up the receipt. An active, unacknowledged submission can replay the same request with the same key against the original instance. Preserve service.json across restarts. A closed/replaced session can recover and close an existing task without launching another. Automatic idle replacement checks the task receipt; a live, paused, held or unreachable task keeps its original session. Domain completion still requires the stage's finish tool.
 
-Version 9 and both version 10 layouts upgrade in place to version 11. The migration preserves saved answers and queued requests. Older requested sessions without a replay snapshot can recover an existing receipt. If no receipt exists, inspect the original instance before explicitly resuming. Restored archives discard pending sends and remain paused.
+Schema versions 9 to 12 upgrade in place to the current version 13. The migration preserves saved answers and queued requests. Older requested sessions without a replay snapshot can recover an existing receipt. If no receipt exists, inspect the original instance before explicitly resuming. Restored archives discard pending sends and remain paused.
+
+## Live run
+
+On 2026-12-09 a throwaway data directory sent one assembly stage, in draft mode, to the live
+Switchboard over the tailnet. Pi ran it on `openrouter/deepseek/deepseek-v4.1-flash`, reached the
+tools at the tailnet `:8445/mcp` address, and finished it with a valid résumé in about four
+seconds. Job finder then closed the session (shown in Switchboard as cancelled). The edit stage
+that followed was held by Switchboard's one-task-per-source limit, which led to the proposed
+refusal response above.
 
 ## Draft rehearsal
 

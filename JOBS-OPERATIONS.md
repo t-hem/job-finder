@@ -1,209 +1,185 @@
-# Jobs add-on — install, operate, recover
+# Job finder — install, operate, recover
 
-Operating procedures for the optional jobs add-on (`packages/jobs` + `packages/jobs-ui`).
-[README.md](./README.md) describes the product; [TESTING.md](./TESTING.md) lists what is
-verified and what is not. This file is the runbook.
-
-**Read the limitations section before trusting it with a real application.** The add-on
-prepares and can send applications; the one thing that does not work yet is the model-driven
-tailoring pass, because the tool bridge does not exist.
+The runbook. [README.md](./README.md) is the overview, [TESTING.md](./TESTING.md) says how
+it is verified, and [packages/jobs/README.md](./packages/jobs/README.md) explains the
+internals.
 
 ## What runs where
 
-| Process | Port | Unit | Data | Notes |
-| --- | --- | --- | --- | --- |
-| Switchboard host daemon | 7777 | `switchboard.service` | `~/.switchboard/{host,agents}.json` | Spawns agents. Restarting it is safe. |
-| tmux owner | unix socket | `switchboard-owner.service` | `~/.switchboard/owner.sock` | Owns persistent sessions. **Never restart it** during routine work. |
-| Jobs service | 7780 | *none — started by hand* | `$JOBS_DIR` (default `data/` in the repository, gitignored) | Linux only, loopback only, its own token. |
-| Jobs client | served by the jobs service | — | — | Static files from `packages/jobs-ui/dist`. |
+| Process | Address | Unit | Data |
+| --- | --- | --- | --- |
+| Job finder (service, dashboard, worker, MCP bridge) | `127.0.0.1:7780`; tailnet `https://<host>.<tailnet>.ts.net:8445` | `job-finder.service` (systemd user unit, from `deploy/`) | `$JOBS_DIR`, default `data/` in the repository (gitignored) |
+| Switchboard (starts agent sessions) | tailnet `https://<host>.<tailnet>.ts.net:8443` | `switchboard.service` | `~/.switchboard/` — not this repository's |
+| Chrome (posting capture and forms) | — | started and supervised by job finder | profile under `$JOBS_DIR` |
 
-The jobs service never imports the host's code and the host never imports jobs. They speak
-HTTP. The jobs service reaches a browser only through its own supervised Chromium.
+Job finder and Switchboard share no code and speak HTTP, over the tailnet even on the same
+machine. Switchboard reaches job finder's tools at `<tailnet>:8445/mcp`. Job finder reaches a
+browser only through the Chrome it supervises.
 
 ## Prerequisites
 
-- Node **22.23.x** (`.nvmrc`; the jobs entry points refuse anything else with an actionable
-  message). The shell default on this machine is Node 20, so prefix commands with
-  `source ~/.nvm/nvm.sh && nvm use 22.23.2`.
-- An installed Chrome/Chromium for capture and forms. On this machine:
-  `/home/thomas/.cache/puppeteer/chrome/linux-153.0.8010.36/chrome-linux64/chrome`.
-- The host daemon running if you want agent runs (`systemctl --user status switchboard.service`).
+- Linux and Node **22.23.x** (`.nvmrc`; the entry points refuse anything else with an
+  actionable message). The systemd unit pins `~/.nvm/versions/node/v22.23.2/bin/node`.
+- Google Chrome (`/usr/bin/google-chrome`) for capture and forms. It runs with its own
+  sandbox, which needs unprivileged user namespaces (standard on this machine's kernel).
+- Switchboard running, for agent stages. Without it, stages can still be handed to any
+  MCP-capable agent by hand (the `manual` provider).
 
-## Install and first run
+## Install
 
 ```sh
-source ~/.nvm/nvm.sh && nvm use 22.23.2
-npm run jobs:setup     # installs the jobs package's own dependencies (not a root workspace)
-npm run jobs:build     # builds the service and the client into packages/jobs/dist, jobs-ui/dist
-npm run jobs:test      # 117 tests
-npm run jobs:start     # http://127.0.0.1:7780
+npm run jobs:setup     # the jobs package's own dependencies
+npm run build          # the service (packages/jobs/dist) and the dashboard (packages/jobs-ui/dist)
+npm test
+
+systemctl --user link ~/job-finder/deploy/job-finder.service
+systemctl --user enable --now job-finder
+sudo tailscale serve --bg --https=8445 http://127.0.0.1:7780   # once; tailnet-only
 ```
 
-The first start creates `$JOBS_DIR/service.json` (`0600`). Open the client; there is no
-login. There is no login. The service answers only to requests addressed to this machine (`localhost`, `127.0.0.1`, `[::1]`) or to a host name listed in `allowedHosts`, such as its `tailscale serve` name. Requests through an allowed host must carry the Tailscale login that `tailscale serve` adds, and match `tailscaleLogins` when that is set. A web page can't make your browser send either, so a site you visit can't reach it (DNS rebinding included).
+The first start creates `$JOBS_DIR/service.json` (`0600`). Add the tailnet name to
+`allowedHosts`, then `systemctl --user restart job-finder`.
 
-`dist/` is not in git. Building the client is a deliberate step: the service serves
-`packages/jobs-ui/dist`, and returns `ui_not_built` until you run `npm run jobs:build`.
+There is no login. The service answers only to requests addressed to this machine
+(`localhost`, `127.0.0.1`, `[::1]`) or to a host in `allowedHosts`. Those must also carry the
+Tailscale login `tailscale serve` adds (and match `tailscaleLogins` when it is set). A web page
+cannot make a browser send either, so a site you visit cannot reach the service, DNS
+rebinding included. `/mcp` additionally needs a current agent session token.
 
-### Bootstrap configuration (`$JOBS_DIR/service.json`, machine-local, `0600`)
+`dist/` is not in git; the service returns `ui_not_built` until the dashboard is built.
+
+### `$JOBS_DIR/service.json` (machine-local, `0600`, restart to apply)
 
 | Key | Meaning |
 | --- | --- |
-| `port` | Loopback port. |
-| `token` | The service's private secret; agent session tokens are derived from it. Nothing sends it, but keep it stable. |
-| `allowedHosts` | Host names besides loopback, without a port: e.g. `["box.tailnet.ts.net"]` for `tailscale serve`. |
-| `tailscaleLogins` | Optional Tailscale logins allowed through those hosts; without it any Tailscale login is accepted (one must be present). |
-| `allowedOrigins` | Extra exact origins (e.g. a tailnet HTTPS origin for the phone). Same-origin is always allowed. |
-| `browserExecutablePath` | Absolute path to Chrome. Without it, URL capture and all form work report unavailable instead of pretending. |
-| `browserVisible` | `true` shows the browser window instead of running headless (needs the desktop session's `DISPLAY`/`WAYLAND_DISPLAY`). Sites treat a visible browser with its own profile as the ordinary browser it is; some refuse headless Chrome outright. With it on, a CAPTCHA puzzle that appears when an application is sent is handed to you: the window comes to the front, the dashboard shows a banner (and a desktop alert, if allowed), and the send finishes by itself once you solve it. Unsolved after 8 minutes, nothing is sent. Headless, the send stops at the puzzle. |
+| `port` | Loopback port (7780). |
+| `token` | The service's private secret. Agent session tokens are derived from it, so keep it stable; nothing sends it. |
+| `allowedHosts` | Host names besides loopback, without a port, e.g. `["box.tailnet.ts.net"]`. |
+| `tailscaleLogins` | Optional: the Tailscale logins allowed through those hosts. Without it any login is accepted, but one must be present. |
+| `allowedOrigins` | Extra exact origins allowed to call the API from another page. Same-origin is always allowed. Usually empty. |
+| `spawnerToken` | Switchboard's shared intake key (`taskIntakeKey` in `~/.switchboard/host.json`). Never returned by the API. |
+| `browserExecutablePath` | Absolute path to Chrome. Without it, URL capture and form work report unavailable. |
+| `browserVisible` | `true` shows the browser window instead of running headless (needs the desktop session's `DISPLAY`/`WAYLAND_DISPLAY`). Some sites refuse headless Chrome. With it on, a CAPTCHA that appears during a send is handed to you: the window comes to the front, the dashboard shows a banner, and the send finishes once you solve it. Unsolved after 8 minutes, nothing is sent. Headless, the send stops at the puzzle. |
 | `allowPrivateImport` | Permits loopback/private capture targets. Only for the local fixtures. |
-| `spawnerToken` | The **host** token, so the jobs service may ask the host to spawn agents. Private; never returned by the API. |
 
-Changing bootstrap values requires a jobs restart. `JOBS_DIR` moves the data directory at
-startup; moving a live database through settings is not supported.
+## Secrets
 
-## Secrets and credentials
-
-There is **no `.env` file and nothing reads one**. Two machine-local files hold secrets, both
-outside git and both `0600`:
-
-1. **`~/.switchboard/host.json` → `env`** — merged into the environment of every agent the
-   host spawns (`agentEnv` = `process.env` + `host.json.env` + `pathPrepend`), and used for
-   the availability probe as well, so the two cannot disagree. An API key that must arrive as
-   an environment variable belongs here:
-
-   ```json
-   "env": { "OPENROUTER_API_KEY": "sk-or-v1-…" }
-   ```
-
-   `host.json` is read **at startup only** — restart `switchboard.service` after editing it.
-   (`agents.json` does hot-reload; `host.json` does not.) Verified 2026-09-17: after a restart,
-   a newly spawned child's environment contained the key.
-
-2. **`$JOBS_DIR/service.json`** — the service secret, allowed hosts, and the `spawnerToken`/browser path above.
-   Excluded from backups on purpose: a restored archive never carries bootstrap credentials.
-
-**Never put secrets in `agents.json`.** It is synced verbatim across the fleet, so anything
-machine-specific there becomes wrong on every other machine. It names bare commands only.
-
-An agent CLI that holds its own login needs nothing here: children run as your user and read
-the same credential store.
+There is no `.env` file. Job finder's secrets are in `service.json` (`token`, `spawnerToken`)
+and nowhere else; backups leave them out on purpose. Model API keys (e.g. `OPENROUTER_API_KEY`)
+belong to Switchboard, which gives them to the agents it starts: they live in its
+`~/.switchboard/host.json` → `env`, read at Switchboard startup.
 
 ## First-run configuration
 
-Everything below is editable from the client; the API equivalents are listed for scripting.
+Everything is editable in the dashboard; the API equivalents are listed for scripting.
 
-1. **Settings** — `/api/settings`. Jobs start `enabled: false, paused: true, mode: "draft"`,
-   with every review gate on. Choose `mode` (`draft` | `review` | `automatic`) deliberately;
-   nothing sends in `draft`. Save with the revision you read (`expectedRevision`), or you get
-   a 409 rather than a lost update.
-2. **Sources** — `/api/sources/:id`. `fixture` for local rehearsal, `greenhouse` for a real
-   board (`config: {companyName, boardId}`, optional `schedule.intervalMinutes`,
-   `requests.maxPostingsPerRun`). Disabled sources are never scheduled.
-3. **Site policies** — `/api/policies`. Preparing a site creates revision 1 with
-   `submit: false`. Permitting submission, enabling automatic sending and the daily cap are
-   explicit, audited revisions; tightening one immediately blocks an already approved send.
-4. **Stage prompts** — `packages/jobs/stage-prompts/<stage>/prompt.md`, read directly by the
-   service (nothing to install); their models are placeholders. See
-   [packages/jobs/STAGE-PROMPTS.md](./packages/jobs/STAGE-PROMPTS.md).
-5. **Career library** — `/api/library` in the client: profile facts, bullets, one base
-   template. Rendering is deterministic and explainable; PDF output is not implemented.
+1. **Settings** (`/api/settings`). Jobs start `enabled: false, paused: true, mode: "draft"`.
+   Choose `mode` (`draft` | `review` | `automatic`) deliberately; nothing is sent in `draft`.
+   Set the Switchboard URL (`spawner.baseUrl`, the tailnet `:8443` address) and the MCP
+   address agents use (`spawner.bridgeUrl`, the tailnet `:8445/mcp` address). Saves need the
+   revision you read (`expectedRevision`), or you get a 409 rather than a lost update.
+2. **Sources** (`/api/sources/:id`): a company board on Greenhouse, Lever, Ashby, Workable,
+   Breezy, Teamtailor, Personio, Recruitee or Rippling, with an optional
+   `schedule.intervalMinutes` and `requests.maxPostingsPerRun`. Disabled sources are never
+   scheduled.
+3. **Library** (`/api/library`): profile facts, résumé bullets and a template. Rendering is
+   deterministic; output is structured text (no PDF).
+4. **Answers**: seed general answers (work authorization, location, salary expectations…).
+   Each question has a scope: everywhere, per company or per application.
+5. **Site policies** (`/api/policies`). Preparing a site creates revision 1 with
+   `submit: false`. Permitting submission, automatic sending and the daily cap are explicit,
+   audited revisions; tightening one immediately blocks an already approved send.
+6. **Stage prompts**: `packages/jobs/stage-prompts/<stage>/prompt.md`, read directly by the
+   service. Each names its harness and model. See
+   [STAGE-PROMPTS.md](./packages/jobs/STAGE-PROMPTS.md).
 
 ## Everyday operation
 
-- **Capture evidence**: *Import a posting* with a real URL (stores exact text plus a
-  full-page screenshot), or manual text import (records that there is no screenshot evidence).
-- **Discovery**: enable a source and run it, or let the scheduler run it on its interval.
-  Runs checkpoint after each page, so a cap or rate limit resumes instead of restarting.
-- **Screen**: every posting gets a recorded decision with reasons. Unknown salary or location
+- **Discovery** runs each enabled source on its interval (or on demand). Runs checkpoint after
+  each page, so a cap, a rate limit, a stop or a crash resumes instead of restarting.
+- **Capture**: importing a posting by URL stores its exact text and a full-page screenshot;
+  manual text import records that there is no screenshot.
+- **Screening** records a decision with reasons for every posting. Unknown salary or location
   is *unknown*, never a mismatch, and currency is never converted.
-- **Select a resume**: the package view lists every resume rendered for that posting and
-  records your choice (`POST /api/applications/:id/resume`); a resume built for another posting
-  is refused. Preparation blocks without one.
-- **Prepare**: choose an application, adapter, form URL and answers. Preparation rechecks the
-  evidence, fills the employer's own form with the supervised browser, uploads a named copy of
-  the verified resume, and stops before submitting. Preview only — never the submit control.
-- **Review and approve**: the package shows posting text, screenshot, source link, selected
-  resume with its agent run, the answer set, what changed since the last review, and the
-  approval state. Approving binds to that exact manifest hash.
-- **Send** (review mode): the Sending section sends an approved attempt. Every gate and the
-  effective policy are rechecked at that moment. A double click cannot send twice.
-- **Reconcile**: an unconfirmable send is recorded `unknown` with an inbox item. Record what
-  you actually found; that is stored as operator-reported, never as machine-observed, and
-  nothing is retried automatically.
-- **Pause/disable**: `/api/settings` or the client. Disabling stops new discovery, agent runs
-  and submissions; read/history/downloads keep working. It never kills or claims unrelated
-  Switchboard sessions.
+- **Résumé**: the assemble stage picks bullets, the edit stage tightens their wording; both
+  are agent stages started through Switchboard. The result is reviewed or auto-approved per
+  the review settings, then becomes the application's selected résumé.
+- **Questions**: answers come from the bank. Company- or posting-specific questions go to the
+  answering agent first; what it declines goes to you (Answers page).
+- **Prepare** fills the employer's form in the supervised browser, uploads a copy of the
+  verified résumé, and stops before submitting.
+- **Review and approve**: the package shows the posting text and screenshot, the résumé, the
+  answers and what changed since the last review. Approval binds to that exact manifest.
+- **Send** (review or automatic mode): every gate is rechecked at that moment, including that
+  the posting text and screenshot are the approved ones and the stored evidence verifies. A
+  double click cannot send twice.
+- **Reconcile**: a send whose outcome cannot be confirmed is recorded `unknown` with an inbox
+  item. Record what you actually found; nothing is retried automatically.
+- **Pause/disable** stops new discovery, agent stages and sends; reading and downloads keep
+  working.
 
-## Backup, restore, export, health, repair
+## Agent stages and Switchboard
+
+- The worker starts sessions for pending stages, up to `spawner.maxConcurrent`. A stage
+  finishes when its agent calls the stage's finish tool over MCP; job finder then closes the
+  session (Switchboard shows that task as cancelled/closed).
+- If Switchboard refuses to start a task (capacity, cooldown), the stage stays queued in job
+  finder and the identical request is resent after Switchboard's `Retry-After`; the
+  application's Agent card says why it has not started.
+- Every request and response is in the stage page's exchange log.
+- A stage whose agent went quiet shows as idle. "Resume in a new session" (or
+  `spawner.autoResume`) starts a fresh session that continues from the recorded tool calls.
+- Restarting job finder loses nothing: unsent requests are replayed with the same
+  idempotency key, and Switchboard returns the original task instead of a second one.
+
+## Logs, backup, restore, export, health
 
 ```sh
+journalctl --user -u job-finder -f
+
 # Health (exit 1 on a failed store): database, disk, queue, retention, backup gaps
 JOBS_DIR=$DIR node packages/jobs/dist/data-cli.js health
 
-# Consistent database backup (everything lives in the database); records an archive.backup event
+# Consistent database backup (everything lives in the database)
 JOBS_DIR=$DIR node packages/jobs/dist/data-cli.js backup /path/to/new-archive
 
 # Restore into a NEW directory, disabled and paused; --read-only also refuses every write
 node packages/jobs/dist/data-cli.js restore /path/to/archive /path/to/new-data-dir [--read-only]
 
-# A self-contained application export, and offline verification with no database and no service
+# A self-contained application export, verifiable offline with no database or service
 JOBS_DIR=$DIR node packages/jobs/dist/data-cli.js export-application <application-id> /path/to/new-export
 node packages/jobs/dist/data-cli.js reconstruct /path/to/export
 ```
 
-- A **read-only** restore writes a marker; the service then reports `readOnly`, refuses every
-  write with `read_only_archive`, and dispatches nothing. Remove the marker deliberately to
-  use it.
-- Backups exclude bootstrap credentials, so a restored directory needs its own `service.json`.
-- Retention is `retain-all` with no age-based pruning: submitted evidence and failed/rejected
-  drafts stay. Health names the gaps it cannot close (for example no recorded backup).
-- On startup, every application attempt still `submitting` belonged to a process that died,
-  however recently, and becomes `unknown` with a reconciliation inbox item. Before each send,
-  attempts stuck in `submitting` for more than ten minutes are swept the same way. Run one jobs
-  service per data directory.
-- The worker holds the single scheduler lease and starts agent sessions for pending stages,
-  up to `spawner.maxConcurrent`. Nothing is waited on: a stage finishes when its agent submits
-  over MCP, so restarting the service loses and recovers nothing. Stopping the service never
-  kills an agent session.
-- A stage whose agent died or ran out of tokens shows as idle. "Resume in a new session" (or
-  `spawner.autoResume`) starts a fresh session that continues from the recorded tool calls.
-- An interrupted submission becomes an explicit `unknown`, never a silent retry.
+- A **read-only** restore writes a marker; the service then refuses every write with
+  `read_only_archive` and dispatches nothing. Remove the marker deliberately to use it.
+- A restored directory needs its own `service.json` (backups exclude it). Keep the original
+  `token` if you want queued agent requests to replay.
+- Retention is retain-all: submitted evidence and failed or rejected drafts stay.
+- On startup, every attempt still `submitting` belonged to a process that died and becomes
+  `unknown` with a reconciliation item. Run one service per data directory.
 
 ## Upgrades
 
 ```sh
 git pull
-npm run jobs:setup && npm run jobs:build && npm run jobs:test
-systemctl --user restart switchboard.service     # only if the host code changed
-npm run jobs:start                               # restart the jobs service by hand
+npm run jobs:setup && npm run build && npm test
+systemctl --user restart job-finder
 ```
 
-**Never restart `switchboard-owner.service`** for a routine upgrade. Restarting the host daemon
-is safe: on 2026-09-17 three live tmux sessions survived a `switchboard.service` restart and
-remained attachable. The jobs service holds its own browser; on shutdown it reaps the Chromium
-it owns, and an interrupted send becomes `unknown` at the next start rather than a retry.
+On stop, the service ends its worker and the Chrome it owns; an interrupted send becomes
+`unknown` at the next start rather than a retry. Agent sessions keep running in Switchboard.
 
-## Publishing the client
+## Machine-local, never in git
 
-`packages/jobs-ui/dist` is gitignored and must be built (`npm run jobs:build`) after the
-isolated acceptances pass. The client is served only by the jobs service on loopback; exposing
-it beyond that means a separate reverse proxy with an exact `allowedOrigins` entry.
+`$JOBS_DIR` (database, `service.json`, browser profile) and `packages/*/dist`. `.gitignore`
+covers `data/`, `dist/`, `*.sqlite*`, `.env` and `node_modules/`.
 
-## Machine-local paths that must not enter git
+## Known limits
 
-`~/.switchboard/host.json`, `~/.switchboard/agents.json` (portable, but no absolute paths),
-`$JOBS_DIR/service.json`, `$JOBS_DIR` itself, `packages/*/dist`, and any browser profile under
-the jobs data directory. `.gitignore` covers `dist/`, `.env`, `node_modules/`.
-
-## Limitations to know before real use
-
-- **Switchboard does not yet pass `model`, `prompt`, `mcpServers` or `tools` to the
-  harness**, so a Switchboard-started session gets no instructions or tools. Until it does,
-  use the manual handoff (any MCP-capable agent); see AGENT-BRIDGE.md.
-- Stage prompts, their models and resume content are placeholders until authored.
-- No PDF output (structured text only), no notifications (the inbox is the notification).
-- Only the fixture form adapter exists. On a real site, use the manual handoff and record the
-  receipt — a real target needs its own adapter.
-- Real boards, `tailscale serve`, the desktop browser and the phone have not been exercised;
-  Windows has had three runs, the last two bugs fixed but not re-verified.
+- No PDF output (structured text only) and no push notifications: the dashboard's inbox and
+  CAPTCHA banner are the notifications.
+- Chrome's own network requests are checked by request interception, which is not an OS-level
+  network boundary; Chrome's sandbox is what contains a hostile page.
+- SmartRecruiters and Workday have no adapter. A posting on any other site goes through the
+  manual handoff: apply yourself and record the receipt.

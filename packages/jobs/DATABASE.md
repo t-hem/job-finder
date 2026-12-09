@@ -8,7 +8,7 @@ Update it in the same stage as every schema/column/constraint change.
 Only the jobs app opens `JOBS_DIR/jobs.sqlite` (default:
 `data/jobs.sqlite` at the repository root, gitignored). Switchboard and the future review loop
 must not open it. SQLite WAL and shared-memory sidecars are normal. The private jobs
-service token, bind port and allowed UI origins live in `service.json`, not this DB.
+service secret, bind port, allowed hosts and origins, and the Switchboard key live in `service.json`, not this DB.
 Tokens, cookies and passwords do not belong in settings JSON or historical snapshots.
 
 The driver is Node 22.23.2's built-in `node:sqlite` (`DatabaseSync`), verified with
@@ -915,7 +915,7 @@ CREATE TABLE stage_history (
 
 ### stage_runs
 
-One unit of agent work for one application (assemble, edit, ...). stage is a free string. State is pending, dispatched, done, failed or cancelled; nothing waits on it: dispatch sends one create request, and the agent MCP call that submits the result completes it. Persona, skills, instructions, harness, model and tools are snapshotted and immutable. result_json is written once. last_activity_at is the time of the last tool call, the only liveness signal.
+One unit of agent work for one application (assemble, edit, ...). stage is a free string. State is pending, dispatched, done, failed or cancelled; nothing waits on it: dispatch sends one create request, and the agent MCP call that submits the result completes it. The stage prompt, skills, instructions, harness, model and tools are snapshotted and immutable. result_json is written once. last_activity_at is the time of the last tool call, the only liveness signal.
 
 | Column | Type | Nullable | Default | Key/reference |
 |---|---|---|---|---|

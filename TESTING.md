@@ -1,22 +1,41 @@
-# Job Finder verification
+# Job finder verification
 
-Run the root setup, build, typecheck and test commands in README.md. Select an installed Chromium with JOBS_BROWSER_EXECUTABLE before running the browser fixtures from this repository root.
+With Node 22.23.2 selected, from the repository root:
 
 ~~~sh
-node packages/jobs/acceptance/dashboard.mjs
-node packages/jobs/acceptance/stage-prompts.mjs
-node packages/jobs/acceptance/scheduling.mjs
-node packages/jobs/acceptance/review.mjs
-node packages/jobs/acceptance/rollout.mjs
-node packages/jobs/acceptance/lever.mjs
-node packages/jobs/acceptance/ashby.mjs
-node packages/jobs/acceptance/greenhouse.mjs
-node packages/jobs/acceptance/breezy.mjs
-node packages/jobs/acceptance/teamtailor.mjs
-node packages/jobs/acceptance/workable.mjs
-node packages/jobs/acceptance/personio.mjs
-node packages/jobs/acceptance/recruitee.mjs
-node packages/jobs/acceptance/rippling.mjs
+npm run build        # service and dashboard; the browser tests use the built dashboard
+npm run typecheck
+npm test             # unit and integration tests (node:test), no network, no browser
 ~~~
 
-The rollout builds a disposable data directory and serves its own fixture employer. For external host integration, use a disposable Switchboard configured to expose its authenticated session API. Real-host crash recovery and real-model tailoring remain open in the [review](JOBS-REVIEW-2026-09-17.md).
+## Acceptance scripts
+
+Each script starts its own disposable data directory and loopback fixture sites; none touches
+`data/` or a real employer. Point them at an installed Chrome:
+
+~~~sh
+export JOBS_BROWSER_EXECUTABLE=/usr/bin/google-chrome
+for f in scaffold capture library dashboard review scheduling stage-prompts records forms submission rollout \
+         lever ashby greenhouse breezy teamtailor workable personio recruitee rippling; do
+  node packages/jobs/acceptance/$f.mjs || echo "FAIL $f"
+done
+~~~
+
+| Script | Covers |
+| --- | --- |
+| `scaffold`, `dashboard`, `review`, `library`, `capture`, `records` | The dashboard in Chrome: settings, applications, reviews and lazy pass, answer bank, library, posting capture, records and exports. |
+| `scheduling` | Source scheduling, run-now, pause, restart persistence. |
+| `stage-prompts` | Stage prompts are read from `packages/jobs/stage-prompts/` and listed by the API. |
+| `forms`, `submission`, `rollout` | Form filling with no submission, the send boundary, unknown outcomes and reconciliation, end to end on a fixture employer. |
+| `lever` … `rippling` | Each ATS adapter prepares and sends a local form built to match that ATS's real layout and behaviour (cookie dialogs, React-style inputs, generated ids). Nothing contacts the ATS. |
+| `switchboard-draft` | Not part of the regular run: a private Switchboard, tmux and Pi with a scripted model. Needs `SWITCHBOARD_HOST_ENTRY` and `PI_BIN`. |
+
+## Live checks
+
+These touch real services and are run deliberately, not in the loop:
+
+- **Agent stages through the live Switchboard**: a throwaway `JOBS_DIR` on port 7780 with one
+  fixture posting in `draft` mode; the assemble stage ran on the real model over the tailnet
+  (2026-12-09).
+- **ATS read-only checks**: adapters were checked against live boards by reading postings and
+  forms only; nothing was filled or submitted.
