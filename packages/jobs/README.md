@@ -236,6 +236,13 @@ radios, checkboxes and its Yes/No buttons are clicked. Unnamed controls are keye
 question's `data-field-path`, the résumé goes to the file field labelled Resume, the place box
 takes Ashby's own suggestion, and the confirmation is read in place from the page's text.
 
+**Greenhouse** (`src/adapters/greenhouse.ts`): discovery as before; applying through the hosted
+job-boards form. Its dropdowns are React-Select widgets whose options exist only once opened, so
+when preparing, the public questions API (`boards-api.greenhouse.io/.../jobs/<id>?questions=true`)
+supplies each dropdown's type and options for the answer bank (questions, location and the
+voluntary demographic questions); filling types into the widget and picks the matching option.
+The confirmation is its `/confirmation` page.
+
 `POST /api/applications/:id/prepare` needs neither `formUrl` (the posting's URL) nor
 `adapterId` (picked from that URL's site).
 
@@ -395,8 +402,9 @@ settings, exports or responses.
 
 One file under `src/adapters/`, like `lever.ts` or `ashby.ts`: a `SourceAdapter` over the ATS's
 public job list, and a `BrowserFormAdapter` with the site's `SiteProfile` (`question` containers
-and labels, `choiceButtons`, `autocomplete` fields, its `submit` control, its `confirmation`
-URL, element or text), registered with
+and labels, `choiceButtons`, a `combobox` widget, `autocomplete` fields, its `submit` control,
+its `confirmation` URL, element or text) and, if the page cannot say, a `describe` step that
+completes the questions from the site's API, registered with
 a URL rule so its postings pick it. Import it from `services.ts`. The generic reader handles
 the rest: radio and checkbox groups, ✱/`*` required markers, files before fields, and challenge
 detection (an invisible reCAPTCHA/hCaptcha/Turnstile is noted in `challenge`; only a visible

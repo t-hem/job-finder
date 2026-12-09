@@ -77,7 +77,7 @@ test("Greenhouse adapter satisfies the contract from a recorded fixture", async 
   assert.equal(posting.company, "Acme");
   assert.match(posting.descriptionText, /Build & ship/);
   assert.equal(posting.department, "Infrastructure");
-  assert.equal(adapter.capabilities.submit, false);
+  assert.equal(adapter.capabilities.submit, true, "applications go through the hosted form");
 });
 
 test("the fixture adapter satisfies the same contract and is selectable by id", async () => {
@@ -106,4 +106,16 @@ test("import URL validation refuses private targets unless the local fixture is 
   await assert.rejects(client.get("http://localhost/posting"), (error: unknown) => error instanceof SourceError && error.code === "url_not_permitted");
   await assert.rejects(client.get("file:///etc/passwd"), (error: unknown) => error instanceof SourceError && error.code === "invalid_url");
   await assert.rejects(client.get("https://user:pass@example.com/x"), (error: unknown) => error instanceof SourceError && error.code === "invalid_url");
+});
+
+test("a Greenhouse posting URL picks the Greenhouse form adapter and names its board and posting", async () => {
+  const { applicationAdapterForUrl } = await import("../src/adapters/application.js");
+  const { greenhousePosting } = await import("../src/adapters/greenhouse.js");
+  assert.equal(applicationAdapterForUrl("https://job-boards.greenhouse.io/gitlab/jobs/8955474002"), "greenhouse");
+  assert.equal(applicationAdapterForUrl("https://boards.greenhouse.io/gitlab/jobs/8955474002"), "greenhouse");
+  assert.equal(applicationAdapterForUrl("https://job-boards.eu.greenhouse.io/acme/jobs/1"), "greenhouse");
+  assert.equal(applicationAdapterForUrl("https://greenhouse.io.evil.example/x/jobs/1"), null);
+  assert.deepEqual(greenhousePosting("https://job-boards.greenhouse.io/gitlab/jobs/8955474002?gh_src=x"), { board: "gitlab", jobId: "8955474002" });
+  assert.deepEqual(greenhousePosting("https://boards.greenhouse.io/embed/job_app?for=acme&token=123"), { board: "acme", jobId: "123" });
+  assert.equal(greenhousePosting("https://job-boards.greenhouse.io/gitlab"), null);
 });

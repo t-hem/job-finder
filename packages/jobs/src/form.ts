@@ -80,7 +80,7 @@ function nameSelector(name: string): string { return `[name='${safeKey(name)}']`
  * container's `data-field-path` (React forms often leave controls unnamed). `buttons` is a
  * question answered by clicking one of the site's choice buttons (Ashby's Yes/No).
  */
-type Target = { selector: string; type: string; control: "input" | "buttons" };
+type Target = { selector: string; type: string; control: "input" | "buttons" | "combobox" };
 
 /**
  * Runs in the page with the site profile. Reads every question: its key, text, type, options and
@@ -137,13 +137,16 @@ const READ_FORM = String.raw`(profile) => {
     const type = tagName === "select" ? "select" : tagName === "textarea" ? "textarea" : declared;
     // A file input is often hidden behind the site's drop zone, and is still the field.
     if (type !== "file" && !shown(el)) return null;
+    // A search box (the phone widget's country search, say) is not a question.
+    if (type === "search") return null;
     const key = keyOf(el);
     if (!key) return null;
+    const combobox = profile.combobox && el.matches(profile.combobox.input);
     const options = tagName === "select" ? [...el.querySelectorAll("option")].map(o => o.getAttribute("value") || "").filter(Boolean) : [];
     const accept = type === "file" ? (el.getAttribute("accept") || "").split(",").map(v => v.trim()).filter(Boolean) : [];
     const label = labelOf(el), asked = question(el);
     const set = el.closest("fieldset"), legend = set && set.querySelector("legend");
-    return { name: key.key, selector: key.selector, control: "input", label: clean(label), type,
+    return { name: key.key, selector: key.selector, control: combobox ? "combobox" : "input", label: clean(label), type,
       required: el.required || el.getAttribute("aria-required") === "true" || marked(label) || !!(asked && asked.required),
       options: options.length ? options : undefined, accept: accept.length ? accept : undefined,
       // A group's question: its fieldset legend, else the site's question text.
@@ -200,7 +203,7 @@ const FILL = String.raw`({ selector, control, value, option }) => {
 }`;
 
 /** Runs in the page: what each known field shows now. A group reports once. */
-const OBSERVE = String.raw`({ targets, option }) => {
+const OBSERVE = String.raw`({ targets, option, combobox }) => {
   const filled = [], uploads = [];
   for (const [field, target] of targets) {
     const all = [...document.querySelectorAll(target.selector)];
@@ -208,6 +211,15 @@ const OBSERVE = String.raw`({ targets, option }) => {
     if (target.control === "buttons") {
       const pressed = [...all[0].parentElement.querySelectorAll(option)].find(b => b.getAttribute("aria-pressed") === "true");
       if (pressed) filled.push({ field, value: pressed.textContent.trim() });
+      continue;
+    }
+    if (target.control === "combobox") {
+      // The widget shows what was chosen; its input is empty once an option is picked.
+      const widget = all[0].closest(combobox.container);
+      const texts = selector => widget && selector ? [...widget.querySelectorAll(selector)].map(el => el.textContent.trim()).filter(Boolean) : [];
+      const several = texts(combobox.values), one = texts(combobox.value);
+      if (several.length) filled.push({ field, value: JSON.stringify(several) });
+      else if (one.length) filled.push({ field, value: one[0] });
       continue;
     }
     if (target.type === "file") {
@@ -270,6 +282,12 @@ export class PuppeteerFormSession implements FormSession {
     const target = this.#target(field);
     const suggestions = this.site.autocomplete?.[field];
     if (suggestions) return this.#pickSuggestion(page, field, target.selector, value, suggestions.option);
+    if (target.control === "combobox" && this.site.combobox) {
+      // A multiple choice is a JSON list: each option is picked in turn.
+      const chosen = value.trim().startsWith("[") ? JSON.parse(value) as string[] : [value];
+      for (const one of chosen) await this.#pickSuggestion(page, field, target.selector, one, this.site.combobox.option);
+      return;
+    }
     const ok = await page.evaluate(`(${FILL})(${JSON.stringify({ selector: target.selector, control: target.control, value, option: this.site.choiceButtons?.option ?? "button" })})`);
     if (!ok) throw new SourceError("field_missing", `The form has no ${JSON.stringify(value)} for ${field}`, true);
   }
@@ -288,14 +306,24 @@ export class PuppeteerFormSession implements FormSession {
       await input.type(value, { delay: 40 });
       await page.waitForFunction(`[...document.querySelectorAll(${JSON.stringify(option)})].some(el => el.getClientRects().length)`, { timeout: 15_000 })
         .catch(() => { throw new SourceError("autocomplete_no_match", `The site suggested nothing for ${field} = ${JSON.stringify(value)}`, false); });
-      const texts = await page.$$eval(option, els => els.map(el => (el as unknown as { textContent: string | null }).textContent?.replace(/\s+/g, " ").trim() ?? ""));
+      // Suggestion lists redraw as they filter: the match is found and clicked in one step in
+      // the page, by its text at that moment, and tried again if the list was still changing.
       const wanted = value.replace(/\s+/g, " ").trim().toLowerCase();
-      let index = texts.findIndex(text => text.toLowerCase() === wanted);
-      if (index < 0) { const starts = texts.flatMap((text, i) => text.toLowerCase().startsWith(wanted) ? [i] : []); if (starts.length === 1) index = starts[0]!; }
-      if (index < 0) throw new SourceError("autocomplete_no_match", `${JSON.stringify(value)} is not one of the site's suggestions for ${field}: ${texts.slice(0, 6).join("; ")}`, false);
-      const handles = await page.$$(option);
-      await handles[index]!.click();
-      await Promise.all(handles.map(handle => handle.dispose().catch(() => undefined)));
+      let texts: string[] = [];
+      for (let attempt = 0; attempt < 5; attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 250));
+        const result = await page.evaluate(String.raw`((option, wanted) => {
+          const items = [...document.querySelectorAll(option)].filter(el => el.getClientRects().length);
+          const texts = items.map(el => el.textContent.replace(/\s+/g, " ").trim());
+          let index = texts.findIndex(text => text.toLowerCase() === wanted);
+          if (index < 0) { const starts = texts.flatMap((text, i) => text.toLowerCase().startsWith(wanted) ? [i] : []); if (starts.length === 1) index = starts[0]; }
+          if (index >= 0) items[index].click();
+          return { texts, clicked: index >= 0 };
+        })(${JSON.stringify(option)}, ${JSON.stringify(wanted)})`) as { texts: string[]; clicked: boolean };
+        texts = result.texts;
+        if (result.clicked) return;
+      }
+      throw new SourceError("autocomplete_no_match", `${JSON.stringify(value)} is not one of the site's suggestions for ${field}: ${texts.slice(0, 6).join("; ")}`, false);
     } finally { await input.dispose().catch(() => undefined); }
   }
 
@@ -312,7 +340,7 @@ export class PuppeteerFormSession implements FormSession {
 
   async observe(): Promise<ObservedForm> {
     const page = this.requirePage();
-    const observed = await page.evaluate(`(${OBSERVE})(${JSON.stringify({ targets: [...this.targets], option: this.site.choiceButtons?.option ?? "button" })})`) as
+    const observed = await page.evaluate(`(${OBSERVE})(${JSON.stringify({ targets: [...this.targets], option: this.site.choiceButtons?.option ?? "button", combobox: this.site.combobox ?? null })})`) as
       { filled: { field: string; value: string }[]; uploads: { field: string; fileName: string; sizeBytes: number }[] };
     return { finalUrl: page.url(), filled: observed.filled, uploads: observed.uploads };
   }

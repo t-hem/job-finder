@@ -54,6 +54,8 @@ export function buildServer(config:ServiceConfig, store:SettingsStore, dir:strin
     if (error instanceof SourceError) return reply.code(error.retryable ? 503 : 400).send({error:{code:error.code,message:error.message,fields:[]}});
     if (error.validation) return reply.code(400).send({error:{code:"invalid_request",message:"Request validation failed",fields:error.validation.map(v=>({path:v.instancePath,message:v.message??"Invalid value"}))}});
     const status=error.statusCode && error.statusCode<500 ? error.statusCode : 500;
+    // The client is told nothing internal; the service's own log keeps what happened.
+    if (status===500) console.error(`Unexpected error: ${error.stack ?? error.message}`);
     return reply.code(status).send({error:{code:status===500?"internal_error":"invalid_request",message:status===500?"Operation failed; previous committed data is retained":"Invalid request",fields:[]}});
   });
   app.get("/health", async()=>({service:"switchboard-jobs",version:"0.1.0",apiVersion:1}));

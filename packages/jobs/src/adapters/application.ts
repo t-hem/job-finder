@@ -30,6 +30,13 @@ export type SiteProfile = {
   question?: QuestionLayout | QuestionLayout[];
   /** Questions answered by clicking one of the site's buttons over a hidden input (Ashby's Yes/No): the group and its buttons. */
   choiceButtons?: { group: string; option: string };
+  /**
+   * The site's dropdown widget (React-Select and the like): its text input, its options once
+   * opened, the widget around the input, and the elements showing what is chosen (`value` for a
+   * single choice, `values` for each of several). Every field whose input matches is answered
+   * by typing and picking the matching option.
+   */
+  combobox?: { input: string; option: string; container: string; value: string; values?: string };
   /** Text fields whose answer must be one of the site's own suggestions, by field name: the suggestion elements. */
   autocomplete?: Record<string, { option: string }>;
   /** The site's submit control, when it is not an ordinary form submit button (it may be `type="button"`). */
@@ -217,12 +224,19 @@ export class BrowserFormAdapter implements ApplicationAdapter {
   readonly capabilities: ApplicationCapabilities = { prepare: true, fill: true, upload: true, submit: true, reconcile: false };
   constructor(readonly id: string, readonly version: string, private readonly site: SiteProfile = {},
     /** The form's own URL, from a posting URL the site also accepts (Lever postings apply at `/apply`). */
-    private readonly formUrlOf: (url: string) => string = url => url) {}
+    private readonly formUrlOf: (url: string) => string = url => url,
+    /**
+     * What the site says about its questions beyond the page (Greenhouse's dropdown options are
+     * only in the page once opened, and in its public questions API). Used when preparing, so the
+     * answer bank asks with the right type and options; never needed to send.
+     */
+    private readonly describe?: (fields: FormField[], formUrl: string, context: ApplicationContext) => Promise<FormField[]>) {}
   async inspect(formUrl: string, context: ApplicationContext): Promise<FormInspection> {
     const session = requireSession(context);
     const url = this.formUrlOf(formUrl);
     const opened = await session.open(url, { allowPrivate: context.allowPrivate, timeoutMs: 30_000, site: this.site });
-    return { formUrl: url, finalUrl: opened.pageUrl, fields: opened.fields, captcha: opened.captcha, automationForbidden: opened.automationForbidden, challenge: opened.challenge ?? null };
+    const fields = this.describe ? await this.describe(opened.fields, opened.pageUrl, context).catch(() => opened.fields) : opened.fields;
+    return { formUrl: url, finalUrl: opened.pageUrl, fields, captcha: opened.captcha, automationForbidden: opened.automationForbidden, challenge: opened.challenge ?? null };
   }
   async prepare(input: { inspection: FormInspection; answers: Record<string, string>; resume: FileUpload }, context: ApplicationContext): Promise<PreparedForm> {
     const session = requireSession(context);

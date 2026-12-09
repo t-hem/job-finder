@@ -3,12 +3,16 @@ import { SourceError } from "../errors.js";
 import { retryAfterMs } from "../net.js";
 import type { DiscoverResult, PostingInput, SourceAdapter, SourceCapabilities, SourceConfig, SourceContext } from "./source.js";
 import { registerSourceAdapter } from "./source.js";
+import { BrowserFormAdapter, registerApplicationAdapter, type ApplicationContext, type FormField, type SiteProfile } from "./application.js";
 
 const BOARD_URL = "https://boards-api.greenhouse.io/v1/boards";
 
-/** Public, unauthenticated board API. Submission needs an employer key and is not claimed. */
+/**
+ * Public, unauthenticated board API for discovery. Greenhouse's own apply API needs the
+ * employer's key, so applications go through the hosted form like a person's would.
+ */
 export const greenhouseCapabilities: SourceCapabilities = {
-  discover: true, fetch: true, capture: true, fill: false, upload: false, submit: false, reconcile: false,
+  discover: true, fetch: true, capture: true, fill: true, upload: true, submit: true, reconcile: false,
 };
 
 const text = (value: unknown): string | null => (typeof value === "string" && value.trim() ? value.trim() : null);
@@ -73,3 +77,57 @@ export class GreenhouseAdapter implements SourceAdapter {
 }
 
 registerSourceAdapter("greenhouse", () => new GreenhouseAdapter());
+
+/** The form's markup, read from live Greenhouse (job-boards.greenhouse.io) forms. */
+export const GREENHOUSE_FORM: SiteProfile = {
+  // Dropdowns are React-Select widgets: options exist only once opened.
+  combobox: { input: "input.select__input[role='combobox']", option: ".select__menu .select__option", container: ".select__control",
+    value: ".select__single-value", values: ".select__multi-value__label" },
+  submit: "#application-form button[type='submit']",
+  confirmation: { url: "/confirmation(?:[?#].*)?$", text: "thank you for applying|application (?:has been |was )?(?:successfully )?(?:submitted|received)" },
+};
+const GREENHOUSE_HOST = /^(job-boards|boards)(\.eu)?\.greenhouse\.io$/;
+
+/** The board and posting a form URL belongs to: `/<board>/jobs/<id>`, or an embed's `for` and `token`. */
+export function greenhousePosting(url: string): { board: string; jobId: string } | null {
+  const parsed = new URL(url);
+  const path = parsed.pathname.match(/^\/([^/]+)\/jobs\/(\d+)/);
+  if (path) return { board: path[1]!, jobId: path[2]! };
+  const board = parsed.searchParams.get("for"), jobId = parsed.searchParams.get("token") ?? parsed.searchParams.get("gh_jid");
+  return board && jobId && /^\d+$/.test(jobId) ? { board, jobId } : null;
+}
+
+type ApiField = { name?: unknown; type?: unknown; values?: unknown };
+/**
+ * Greenhouse's public questions API names every field's type and, for dropdowns, its options;
+ * the page shows them only once a dropdown is opened. The answer bank asks with these.
+ */
+async function describeGreenhouse(fields: FormField[], formUrl: string, context: ApplicationContext, api = "https://boards-api.greenhouse.io"): Promise<FormField[]> {
+  const posting = greenhousePosting(formUrl);
+  if (!posting) return fields;
+  const response = await context.http.get(`${api}/v1/boards/${encodeURIComponent(posting.board)}/jobs/${posting.jobId}?questions=true`, { accept: "application/json" });
+  if (response.status !== 200) return fields;
+  const job = record(JSON.parse(response.body));
+  // Questions, location questions and the voluntary demographic (compliance) questions.
+  const groups = [job["questions"], job["location_questions"], ...(Array.isArray(job["compliance"]) ? job["compliance"].map(c => record(c)["questions"]) : []),
+    record(job["demographic_questions"])["questions"]];
+  const byName = new Map<string, ApiField>();
+  for (const group of groups) for (const question of Array.isArray(group) ? group : []) {
+    for (const field of Array.isArray(record(question)["fields"]) ? record(question)["fields"] as ApiField[] : []) {
+      if (typeof field.name === "string") byName.set(field.name, field);
+    }
+  }
+  return fields.map(field => {
+    const api = byName.get(field.name);
+    const options = Array.isArray(api?.values) ? api.values.map(value => text(record(value)["label"])).filter((label): label is string => Boolean(label)) : [];
+    if (api?.type === "multi_value_single_select" && options.length) return { ...field, type: "select", options };
+    if (api?.type === "multi_value_multi_select" && options.length) return { ...field, type: "checkboxes", options };
+    return field;
+  });
+}
+
+registerApplicationAdapter("greenhouse", options => new BrowserFormAdapter("greenhouse", "1", GREENHOUSE_FORM, url => url,
+  // Only the local fixtures may point the questions API elsewhere.
+  (fields, formUrl, context) => describeGreenhouse(fields, formUrl, context,
+    context.allowPrivate && typeof options?.["questionsApi"] === "string" ? options["questionsApi"] : undefined)),
+  url => GREENHOUSE_HOST.test(url.hostname));
