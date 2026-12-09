@@ -88,8 +88,9 @@ type Target = { selector: string; type: string; control: "input" | "buttons" | "
  */
 const READ_FORM = String.raw`(profile) => {
   const questions = profile.question ? [].concat(profile.question) : [];
-  const marked = text => /[✱*]\s*$/.test((text || "").trim());
-  const clean = text => (text || "").replace(/\s+/g, " ").replace(/\s*[✱*]\s*$/, "").trim();
+  // "Question *", "Question*Required" (a screen-reader word after the star), "Required. Question".
+  const marked = text => /[✱*]\s*(?:\(?required\)?\.?)?\s*$/i.test((text || "").trim()) || /^\s*required\.?\s/i.test(text || "");
+  const clean = text => (text || "").replace(/\s+/g, " ").replace(/\s*[✱*]\s*(?:\(?required\)?\.?)?\s*$/i, "").replace(/^\s*required\.?\s*/i, "").trim();
   // The nearest of the site's question containers, with its text and required marker.
   const question = el => {
     for (const q of questions) {
@@ -174,8 +175,10 @@ const READ_FORM = String.raw`(profile) => {
     const type = tagName === "select" ? "select" : tagName === "textarea" ? "textarea" : declared;
     // A file input is often hidden behind the site's drop zone, and is still the field.
     if (type !== "file" && !shown(el)) return null;
-    // A search box (the phone widget's country search, say) is not a question.
-    if (type === "search") return null;
+    // A search box (the phone widget's country search, say) is not a question, nor is a button.
+    if (["search", "submit", "button", "reset", "image"].includes(type)) return null;
+    // Only the application form, when the site names it: not a cookie banner's switches.
+    if (profile.form && !el.closest(profile.form)) return null;
     if (!["radio", "checkbox", "file", "select", "hidden"].includes(type) && concealed(el)) return null;
     const key = keyOf(el);
     if (!key) return null;
@@ -201,9 +204,10 @@ const READ_FORM = String.raw`(profile) => {
     const group = { ...field, type: field.type === "radio" ? "radio" : "checkboxes", label: field.groupLabel || humanize(field.name), options: [field.value], labels: [field.optionLabel] };
     seen.set(field.name, group); fields.push(group);
   }
-  // Options are offered as a person reads them, when every one has its own distinct label.
+  // Options are offered as a person reads them, when every one has a label; a label listed twice
+  // is offered once, and choosing it chooses each option it names.
   for (const group of seen.values()) {
-    if (group.labels.every(Boolean) && new Set(group.labels).size === group.labels.length) { group.options = group.labels; group.byLabel = true; }
+    if (group.labels.every(Boolean)) { group.options = [...new Set(group.labels)]; group.byLabel = true; }
   }
   return fields.map(({ groupLabel, value, optionLabel, labels, ...field }) => field);
 }`;
@@ -215,7 +219,8 @@ const FILL = String.raw`({ selector, control, value, option, byLabel }) => {
     return ((explicit && explicit.textContent) || (el.closest("label") && el.closest("label").textContent) || "").replace(/\s+/g, " ").replace(/\s*[✱*]\s*$/, "").trim();
   };
   const answerOf = el => byLabel ? optionLabel(el) : (el.getAttribute("value") || "on");
-  const all = [...document.querySelectorAll(selector)];
+  // A hidden input sharing the name (Rails sends "0" for an unticked box) is not the field.
+  const all = [...document.querySelectorAll(selector)].filter(el => el.type !== "hidden");
   const el = all[0];
   if (!el) return false;
   if (control === "buttons") {
@@ -258,7 +263,7 @@ const OBSERVE = String.raw`({ targets, option, combobox }) => {
     return ((explicit && explicit.textContent) || (el.closest("label") && el.closest("label").textContent) || "").replace(/\s+/g, " ").replace(/\s*[✱*]\s*$/, "").trim();
   };
   for (const [field, target] of targets) {
-    const all = [...document.querySelectorAll(target.selector)];
+    const all = [...document.querySelectorAll(target.selector)].filter(el => el.type !== "hidden");
     if (!all.length) continue;
     if (target.control === "buttons") {
       const pressed = [...all[0].parentElement.querySelectorAll(option)].find(b => b.getAttribute("aria-pressed") === "true");

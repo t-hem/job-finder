@@ -23,6 +23,8 @@ export type FormInspection = { formUrl: string; finalUrl: string; fields: FormFi
  * the site's own markup; nothing here is a workaround for a site's protections.
  */
 export type SiteProfile = {
+  /** The application form, when the page holds other controls (a cookie banner's switches). */
+  form?: string;
   /**
    * One question's container and the element holding its text; `requiredMarker` inside it marks
    * a required question. Several are tried in order, the most specific first.
@@ -195,7 +197,7 @@ async function fillLiveForm(session: FormSession, fields: FormField[], answers: 
   const ordered = [...fields.filter(field => field.type === "file"), ...fields.filter(field => field.type !== "file")];
   // The résumé goes in the field of that name, else the file field the form labels as the résumé.
   const files = fields.filter(field => field.type === "file");
-  const resumeField = files.find(field => field.name === resume.field) ?? files.find(field => /r[ée]sum[ée]|cv/i.test(field.label));
+  const resumeField = files.find(field => field.name === resume.field) ?? files.find(field => /r[ée]sum[ée]|\bcv\b/i.test(field.label));
   for (const field of ordered) {
     if (field.type === "hidden") continue;
     if (field.type === "file") {

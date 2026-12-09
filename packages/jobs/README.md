@@ -248,10 +248,19 @@ The confirmation is its `/confirmation` page.
 (an AngularJS page), with questions in `li.question` titled by their `h3`, and Breezy's
 button-type submit.
 
+**Teamtailor** (`src/adapters/teamtailor.ts`): discovery from each career site's JSON Feed
+(`<site>.teamtailor.com/jobs.json?page=N`, schema.org posting data, read until a page is empty); the
+source's board id is the site name, or its own domain for a custom-domain career site. Applying
+through the hosted form at `/jobs/<id>-<slug>/applications/new`, read only inside
+`#job-application-form` (not the cookie banner); its CV drop zone uploads the file itself when it
+is chosen.
+
 Every form, whatever the site: a text field no person can see (off-screen, zero-size,
 transparent or `aria-hidden`) is a bot trap and is never read or filled; radio and checkbox
 options are offered by the label a person reads, while the site still receives its own value;
-question text is what is visible (a hidden "*" does not make a question required); and a field
+question text is what is visible (a hidden "*" does not make a question required, and a
+screen-reader "Required" is not part of the question); a hidden input sharing a field's name (Rails'
+unticked-box "0") is never mistaken for the field; and a field
 with no label is titled by the heading just before it, its placeholder, or its name as words.
 
 `POST /api/applications/:id/prepare` needs neither `formUrl` (the posting's URL) nor
@@ -414,7 +423,7 @@ settings, exports or responses.
 One file under `src/adapters/`, like `lever.ts` or `ashby.ts`: a `SourceAdapter` over the ATS's
 public job list, and a `BrowserFormAdapter` with the site's `SiteProfile` (`question` containers
 and labels, `choiceButtons`, a `combobox` widget, `autocomplete` fields, its `submit` control,
-its `confirmation` URL, element or text) and, if the page cannot say, a `describe` step that
+its `confirmation` URL, element or text, and the `form` to read when the page holds other controls) and, if the page cannot say, a `describe` step that
 completes the questions from the site's API, registered with
 a URL rule so its postings pick it. Import it from `services.ts`. The generic reader handles
 the rest: radio and checkbox groups, ✱/`*` required markers, files before fields, and challenge
