@@ -118,15 +118,19 @@ const READ_FORM = String.raw`(profile) => {
     }
     return null;
   };
+  // Words a widget uses for itself, not the question it asks.
+  const generic = text => /^\s*(?:search|select\.*|select an option…?|choose\.*|textbox|type here|please select)\s*$/i.test(text || "");
   const labelOf = el => {
-    const aria = el.getAttribute("aria-label"); if (aria) return aria;
+    const aria = el.getAttribute("aria-label"); if (aria && !generic(aria)) return aria;
     const named = labelledBy(el); if (named) return named;
     if (el.id) { const explicit = document.querySelector('label[for="' + CSS.escape(el.id) + '"]'); if (explicit && textOf(explicit).trim()) return textOf(explicit); }
     // The site's own question text, when it names one: a wrapping label can also hold status
     // text ("Analyzing resume.") or a whole question with its controls.
     const asked = question(el); if (asked && asked.text.trim()) return asked.text;
     const wrapped = el.closest("label"); if (wrapped && textOf(wrapped).trim()) return textOf(wrapped);
-    return precedingHeading(el) || el.getAttribute("placeholder") || humanize(el.getAttribute("name") || el.id || "");
+    const placeholder = el.getAttribute("placeholder");
+    const key = keyOf(el);
+    return precedingHeading(el) || (placeholder && !generic(placeholder) ? placeholder : "") || humanize((key && key.key) || el.getAttribute("name") || el.id || "");
   };
   // Last resort, a field's name as words: "eeoc.veteran_status" is asked as "Veteran status".
   function humanize(name) {
@@ -163,7 +167,20 @@ const READ_FORM = String.raw`(profile) => {
     const box = el.getBoundingClientRect();
     return box.right + scrollX <= 0 || box.bottom + scrollY <= 0 || box.width < 2 || box.height < 2;
   };
-  const keyOf = el => {
+  // A site whose names are generated afresh on each load names its own stable attributes to key by
+  // (Rippling's data-testid): on the control or a wrapper holding only it, and unique on the page.
+  const controlsIn = node => [...node.querySelectorAll("input, select, textarea")].filter(c => (c.getAttribute("type") || "").toLowerCase() !== "hidden");
+  function keyOf(el) {
+    for (const attr of profile.keys || []) {
+      for (let node = el, depth = 0; node && node !== document.body && depth < 8; node = node.parentElement, depth++) {
+        const value = node.getAttribute(attr);
+        if (!value || /undefined|null/.test(value) || !/^[\w.:-]+$/.test(value)) continue;
+        if (document.querySelectorAll("[" + attr + "='" + value + "']").length !== 1) continue;
+        if (node !== el && controlsIn(node).length !== 1) continue;
+        const scoped = "[" + attr + "='" + value + "']";
+        return { key: value.replace(/^input-/, ""), selector: node === el ? scoped : scoped + " input:not([type='hidden']), " + scoped + " select, " + scoped + " textarea" };
+      }
+    }
     if (el.getAttribute("name")) return { key: el.getAttribute("name"), selector: "[name='" + el.getAttribute("name") + "']" };
     // A site's own stable hook before an id, which React forms often generate afresh each load.
     const ui = el.getAttribute("data-ui");
@@ -172,7 +189,7 @@ const READ_FORM = String.raw`(profile) => {
     const path = el.closest("[data-field-path]");
     if (path) { const p = path.getAttribute("data-field-path"); return { key: p, selector: "[data-field-path='" + p + "'] input, [data-field-path='" + p + "'] select, [data-field-path='" + p + "'] textarea" }; }
     return null;
-  };
+  }
   const shown = el => { const style = getComputedStyle(el); return style.display !== "none" && style.visibility !== "hidden"; };
   const choiceInputs = new Set();
   const fields = [];
@@ -218,7 +235,9 @@ const READ_FORM = String.raw`(profile) => {
     const set = el.closest("fieldset"), legend = set && set.querySelector("legend");
     const group = el.closest("[role='radiogroup'], [role='group']");
     return { name: key.key, selector: key.selector, control: combobox ? "combobox" : listbox ? "listbox" : "input", label: clean(label), type: listbox ? "select" : type, listbox: listbox || undefined,
-      required: el.required || el.getAttribute("aria-required") === "true" || marked(label) || !!(asked && asked.required),
+      // A dropdown widget the page has already set (Rippling's phone country, "+1 US") is not a
+      // question to answer; a text box holding only a dialling code still is.
+      required: !(el.getAttribute("role") === "combobox" && el.value) && (el.required || el.getAttribute("aria-required") === "true" || marked(label) || !!(asked && asked.required)),
       options: options.length ? options : undefined, accept: accept.length ? accept : undefined,
       // A group's question: its fieldset legend, else the site's question text.
       groupLabel: clean(legend && textOf(legend)) || clean(labelledBy(group)) || clean(asked && asked.text), value: el.getAttribute("value") || "on",

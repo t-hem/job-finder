@@ -50,7 +50,7 @@ try{
 
  // The adapter registry is a contract, and it never claims submission here.
  const adapters=(await api(base,'/api/application-adapters')).body;
- assert.deepEqual(adapters.adapters.map(a=>a.id).sort(),['ashby','breezy','fixture','fixture-form','greenhouse','lever','manual','personio','recruitee','teamtailor','workable']);
+ assert.deepEqual(adapters.adapters.map(a=>a.id).sort(),['ashby','breezy','fixture','fixture-form','greenhouse','lever','manual','personio','recruitee','rippling','teamtailor','workable']);
  // The browser adapter can send, but only through the submission gates in step 10;
  // the in-process fixture and the manual handoff never send at all.
  assert.equal(adapters.adapters.find(a=>a.id==='fixture-form').capabilities.submit,true);

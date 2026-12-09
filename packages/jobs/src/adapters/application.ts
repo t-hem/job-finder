@@ -25,6 +25,8 @@ export type FormInspection = { formUrl: string; finalUrl: string; fields: FormFi
 export type SiteProfile = {
   /** The application form, when the page holds other controls (a cookie banner's switches). */
   form?: string;
+  /** Attributes to key fields by, before `name`, when a site generates names afresh on each load. */
+  keys?: string[];
   /**
    * One question's container and the element holding its text; `requiredMarker` inside it marks
    * a required question. Several are tried in order, the most specific first.

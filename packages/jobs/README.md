@@ -271,6 +271,14 @@ through the hosted form at `/o/<slug>/c/new`, often on the company's own careers
 load hCaptcha. Some companies (bunq) send that address to a careers site of their own, which is
 not Recruitee's form.
 
+**Rippling** (`src/adapters/rippling.ts`): discovery from each company's public board
+(`api.rippling.com/platform/api/ats/v1/board/<board>/jobs`, one entry per job and location, grouped
+into one job), with each job's description from its own endpoint, 25 jobs per discovery page;
+applying through the hosted form at `ats.rippling.com/<board>/jobs/<id>/apply`. Its field names are
+generated afresh on each load, so fields are keyed by its `data-testid` hooks (the profile's `keys`);
+its location box picks the site's suggestion and its searchable dropdowns pick an option. Its forms
+load Cloudflare Turnstile. Its voluntary EEO dropdowns are not form controls and are left unanswered.
+
 `POST /api/applications/:id/prepare` with no `adapterId` takes the one the form's address names,
 else the adapter of a source the job came from when that source also applies, so a career site on
 an employer's own domain still gets its ATS's form adapter.
@@ -280,7 +288,8 @@ transparent or `aria-hidden`) is a bot trap and is never read or filled; radio a
 options, and a dropdown's options, are offered by the text a person reads, while the site still
 receives its own value (so an answer given by field name is that text too); a field inside a
 labelled group ("Name *" over "First" and "Last") is asked as "Name: First" and takes the group's
-required mark;
+required mark; a widget's own word ("Search", "Select…", "textbox") is never taken as the question;
+a dropdown widget the page has already set (a phone country) is not a required question;
 question text is what is visible (a hidden "*" does not make a question required, and a
 screen-reader "Required" is not part of the question); a hidden input sharing a field's name (Rails'
 unticked-box "0") is never mistaken for the field; labels named by `aria-labelledby` are used, without
@@ -454,7 +463,8 @@ settings, exports or responses.
 One file under `src/adapters/`, like `lever.ts` or `ashby.ts`: a `SourceAdapter` over the ATS's
 public job list, and a `BrowserFormAdapter` with the site's `SiteProfile` (`question` containers
 and labels, `choiceButtons`, a `combobox` widget, `autocomplete` fields, its `submit` control,
-its `confirmation` URL, element or text, and the `form` to read when the page holds other controls) and, if the page cannot say, a `describe` step that
+its `confirmation` URL, element or text, the `form` to read when the page holds other controls, and
+`keys`, attributes to key fields by when the site's names change on each load) and, if the page cannot say, a `describe` step that
 completes the questions from the site's API, registered with
 a URL rule so its postings pick it. Import it from `services.ts`. The generic reader handles
 the rest: radio and checkbox groups, ✱/`*` required markers, files before fields, and challenge
