@@ -240,7 +240,12 @@ Personio, Recruitee and Rippling, each read-only checked against live boards and
 tested against a local copy of its form layout ([TESTING.md](./TESTING.md)). Discovery is
 scheduled, checkpointed and screened; postings are deduplicated by canonical URL.
 
-Not built: SmartRecruiters (last, needs a visible browser), Workday (not pursued), the JobSpy
+SmartRecruiters has discovery (public Posting API, no key) but no form adapter: its form is
+web components in shadow DOM, spans two pages whose screening questions only appear after the
+first is filled (they are not public without the employer's key), and DataDome refuses
+headless Chrome (a visible browser loads it). Its postings use the manual handoff.
+
+Not built: a SmartRecruiters form adapter, Workday (not pursued), the JobSpy
 worker (optional), and matching the same job across different sites when the URLs differ.
 No real application has been sent yet.
 

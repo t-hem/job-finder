@@ -79,7 +79,8 @@ Everything is editable in the dashboard; the API equivalents are listed for scri
    address agents use (`spawner.bridgeUrl`, the tailnet `:8445/mcp` address). Saves need the
    revision you read (`expectedRevision`), or you get a 409 rather than a lost update.
 2. **Sources** (`/api/sources/:id`): a company board on Greenhouse, Lever, Ashby, Workable,
-   Breezy, Teamtailor, Personio, Recruitee or Rippling, with an optional
+   Breezy, Teamtailor, Personio, Recruitee, Rippling or SmartRecruiters (discovery only; its
+   postings are applied to through the manual handoff), with an optional
    `schedule.intervalMinutes` and `requests.maxPostingsPerRun`. Disabled sources are never
    scheduled.
 3. **Library** (`/api/library`): profile facts, résumé bullets and a template. Rendering is
@@ -181,5 +182,5 @@ covers `data/`, `dist/`, `*.sqlite*`, `.env` and `node_modules/`.
   CAPTCHA banner are the notifications.
 - Chrome's own network requests are checked by request interception, which is not an OS-level
   network boundary; Chrome's sandbox is what contains a hostile page.
-- SmartRecruiters and Workday have no adapter. A posting on any other site goes through the
-  manual handoff: apply yourself and record the receipt.
+- SmartRecruiters is discovery only, and Workday has no adapter. Postings there, and on any
+  other site, go through the manual handoff: apply yourself and record the receipt.

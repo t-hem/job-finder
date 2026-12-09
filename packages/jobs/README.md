@@ -270,6 +270,13 @@ generated afresh on each load, so fields are keyed by its `data-testid` hooks (t
 its location box picks the site's suggestion and its searchable dropdowns pick an option. Its forms
 load Cloudflare Turnstile. Its voluntary EEO dropdowns are not form controls and are left unanswered.
 
+**SmartRecruiters** (`src/adapters/smartrecruiters.ts`): discovery only, from each company's public
+postings (`api.smartrecruiters.com/v1/companies/<company>/postings`, 25 per page), with each
+posting's job ad from its own endpoint. An unknown company and one with no openings both list
+nothing; the company's career page tells them apart. There is no form adapter (shadow-DOM web
+components, a second page of screening questions, DataDome), so its postings use the manual
+handoff.
+
 `POST /api/applications/:id/prepare` with no `adapterId` takes the one the form's address names,
 else the adapter of a source the job came from when that source also applies, so a career site on
 an employer's own domain still gets its ATS's form adapter.
