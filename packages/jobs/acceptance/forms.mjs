@@ -119,13 +119,13 @@ try {
   assert.match(waiting.detail, /Will you require sponsorship/);
   const bank = new QuestionBank(store.db);
   const sponsorship = bank.list().find(question => question.question === 'Will you require sponsorship?');
-  assert.deepEqual([sponsorship.answerType, sponsorship.options, sponsorship.seenIn.field], ['radio', ['yes', 'no'], 'sponsorship']);
+  assert.deepEqual([sponsorship.answerType, sponsorship.options, sponsorship.seenIn.field], ['radio', ['Yes', 'No'], 'sponsorship']); // offered as a person reads them
   const langs = bank.list().find(question => question.question === 'Languages');
-  assert.deepEqual([langs.answerType, langs.options], ['checkboxes', ['en', 'fr', 'es']]);
+  assert.deepEqual([langs.answerType, langs.options], ['checkboxes', ['English', 'French', 'Spanish']]);
   assert.equal(bank.list().length, 2, 'the fields answered for this application are not asked');
   assert.equal((await (await fetch(`${origin}/__record`)).json()).prepareCalls, 0, 'nothing is filled while it waits');
-  bank.answer(sponsorship.id, 'no');
-  bank.answer(langs.id, ['en', 'es']);
+  bank.answer(sponsorship.id, 'No');
+  bank.answer(langs.id, ['English', 'Spanish']);
 
   // A real browser fills the real form; the server sees the exact fields and file hash.
   const first = await preparation.prepare(run());
@@ -137,11 +137,11 @@ try {
   assert.equal(seen.fields.name, 'Ada Lovelace');
   assert.equal(seen.fields.workAuth, 'yes');
   assert.equal(seen.fields.coverLetter, 'Hello');
-  assert.equal(seen.fields.sponsorship, 'no', 'the radio answer came from the bank');
+  assert.equal(seen.fields.sponsorship, 'no', 'the radio answer came from the bank; the site gets its own value');
   assert.deepEqual(seen.fields.langs, ['en', 'es'], 'the checkbox group answer came from the bank');
   const observed = Object.fromEntries(first.manifest.filled.map(entry => [entry.field, entry.value]));
-  assert.equal(observed.sponsorship, 'no');
-  assert.equal(observed.langs, JSON.stringify(['en', 'es']), 'the page reports the group as one value');
+  assert.equal(observed.sponsorship, 'No');
+  assert.equal(observed.langs, JSON.stringify(['English', 'Spanish']), 'the page reports the group as one value');
   assert.equal(seen.file.name, `resume-${applicationId.slice(0, 8)}.txt`, 'the site sees a meaningful filename, not a digest');
   assert.equal(seen.file.sha256, resumeHash, 'the server saw the exact resume bytes');
   assert.equal(seen.file.size, Buffer.byteLength(resumeText));

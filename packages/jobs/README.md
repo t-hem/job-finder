@@ -243,6 +243,17 @@ supplies each dropdown's type and options for the answer bank (questions, locati
 voluntary demographic questions); filling types into the widget and picks the matching option.
 The confirmation is its `/confirmation` page.
 
+**Breezy** (`src/adapters/breezy.ts`): discovery from each company's positions list
+(`<company>.breezy.hr/json?verbose=true`); applying through the hosted form at `/p/<position>/apply`
+(an AngularJS page), with questions in `li.question` titled by their `h3`, and Breezy's
+button-type submit.
+
+Every form, whatever the site: a text field no person can see (off-screen, zero-size,
+transparent or `aria-hidden`) is a bot trap and is never read or filled; radio and checkbox
+options are offered by the label a person reads, while the site still receives its own value;
+question text is what is visible (a hidden "*" does not make a question required); and a field
+with no label is titled by the heading just before it, its placeholder, or its name as words.
+
 `POST /api/applications/:id/prepare` needs neither `formUrl` (the posting's URL) nor
 `adapterId` (picked from that URL's site).
 

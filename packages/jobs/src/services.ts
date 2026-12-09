@@ -25,6 +25,7 @@ import type { DatabaseSync } from "node:sqlite";
 import "./adapters/greenhouse.js";
 import "./adapters/lever.js";
 import "./adapters/ashby.js";
+import "./adapters/breezy.js";
 import "./adapters/fixture.js";
 
 /** Test and wiring seams; anything absent is built from the service configuration. */

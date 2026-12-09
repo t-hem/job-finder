@@ -80,7 +80,7 @@ function nameSelector(name: string): string { return `[name='${safeKey(name)}']`
  * container's `data-field-path` (React forms often leave controls unnamed). `buttons` is a
  * question answered by clicking one of the site's choice buttons (Ashby's Yes/No).
  */
-type Target = { selector: string; type: string; control: "input" | "buttons" | "combobox" };
+type Target = { selector: string; type: string; control: "input" | "buttons" | "combobox"; /** Options are offered by their visible labels. */ byLabel?: boolean };
 
 /**
  * Runs in the page with the site profile. Reads every question: its key, text, type, options and
@@ -97,8 +97,10 @@ const READ_FORM = String.raw`(profile) => {
       if (!container) continue;
       const label = container.querySelector(q.label);
       if (!label) continue;
+      // innerText: what a person sees, so a hidden "*" on an optional question does not count.
+      const seen = label.innerText || label.textContent || "";
       const flagged = q.requiredMarker ? container.querySelector(q.requiredMarker) !== null : false;
-      return { text: label.textContent || "", required: flagged || marked(label.textContent) };
+      return { text: seen, required: flagged || marked(seen) };
     }
     return null;
   };
@@ -109,7 +111,42 @@ const READ_FORM = String.raw`(profile) => {
     // text ("Analyzing resume.") or a whole question with its controls.
     const asked = question(el); if (asked && asked.text.trim()) return asked.text;
     const wrapped = el.closest("label"); if (wrapped && wrapped.textContent.trim()) return wrapped.textContent;
-    return el.getAttribute("name") || el.id || "";
+    return precedingHeading(el) || el.getAttribute("placeholder") || humanize(el.getAttribute("name") || el.id || "");
+  };
+  // Last resort, a field's name as words: "eeoc.veteran_status" is asked as "Veteran status".
+  function humanize(name) {
+    const words = name.split(/[.[\]]/).filter(Boolean).pop() || name;
+    const spaced = words.replace(/[_-]+/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").trim().toLowerCase();
+    return spaced ? spaced[0].toUpperCase() + spaced.slice(1) : name;
+  }
+  // A heading or label just before the field (or just before its wrapper): "<h3>Cover Letter</h3><textarea>".
+  function precedingHeading(el) {
+    for (let node = el, depth = 0; node && depth < 3; node = node.parentElement, depth++) {
+      for (let before = node.previousElementSibling, steps = 0; before && steps < 3; before = before.previousElementSibling, steps++) {
+        if (before.matches("input, select, textarea") || before.querySelector("input, select, textarea")) break;
+        const heading = before.matches("h1, h2, h3, h4, h5, h6, label, legend, [class*='label'], [class*='title'], [class*='header']");
+        if (heading && before.innerText.trim() && before.innerText.trim().length <= 150) return before.innerText;
+      }
+    }
+    return "";
+  }
+  // What a person reads next to one radio or checkbox: its own label.
+  const optionLabel = el => {
+    const explicit = el.id && document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+    const text = (explicit && explicit.textContent) || (el.closest("label") && el.closest("label").textContent) || "";
+    return clean(text);
+  };
+  // A field no person can see is a trap for bots (a honeypot): it is never read, so never filled.
+  // Only text-like fields: sites often hide a styled radio or checkbox's native input on purpose.
+  const concealed = el => {
+    for (let e = el; e && e !== document.body; e = e.parentElement) {
+      if (e.getAttribute("aria-hidden") === "true") return true;
+      const style = getComputedStyle(e);
+      if (Number(style.opacity) === 0) return true;
+      if (e !== el && style.overflow === "hidden" && (e.offsetHeight < 2 || e.offsetWidth < 2)) return true;
+    }
+    const box = el.getBoundingClientRect();
+    return box.right + scrollX <= 0 || box.bottom + scrollY <= 0 || box.width < 2 || box.height < 2;
   };
   const keyOf = el => {
     if (el.getAttribute("name")) return { key: el.getAttribute("name"), selector: "[name='" + el.getAttribute("name") + "']" };
@@ -139,6 +176,7 @@ const READ_FORM = String.raw`(profile) => {
     if (type !== "file" && !shown(el)) return null;
     // A search box (the phone widget's country search, say) is not a question.
     if (type === "search") return null;
+    if (!["radio", "checkbox", "file", "select", "hidden"].includes(type) && concealed(el)) return null;
     const key = keyOf(el);
     if (!key) return null;
     const combobox = profile.combobox && el.matches(profile.combobox.input);
@@ -150,7 +188,8 @@ const READ_FORM = String.raw`(profile) => {
       required: el.required || el.getAttribute("aria-required") === "true" || marked(label) || !!(asked && asked.required),
       options: options.length ? options : undefined, accept: accept.length ? accept : undefined,
       // A group's question: its fieldset legend, else the site's question text.
-      groupLabel: clean(legend && legend.textContent) || clean(asked && asked.text), value: el.getAttribute("value") || "on" };
+      groupLabel: clean(legend && legend.textContent) || clean(asked && asked.text), value: el.getAttribute("value") || "on",
+      optionLabel: type === "radio" || type === "checkbox" ? optionLabel(el) : "" };
   }).filter(Boolean);
   // Radio buttons, and checkboxes sharing a name, are one question with options.
   const seen = new Map();
@@ -158,15 +197,24 @@ const READ_FORM = String.raw`(profile) => {
     const several = (field.type === "radio" || field.type === "checkbox") && read.filter(o => o.name === field.name && o.type === field.type).length > 1;
     if (!(field.type === "radio" || several)) { fields.push(field); continue; }
     const existing = seen.get(field.name);
-    if (existing) { existing.options.push(field.value); existing.required = existing.required || field.required; continue; }
-    const group = { ...field, type: field.type === "radio" ? "radio" : "checkboxes", label: field.groupLabel || field.name, options: [field.value] };
+    if (existing) { existing.options.push(field.value); existing.labels.push(field.optionLabel); existing.required = existing.required || field.required; continue; }
+    const group = { ...field, type: field.type === "radio" ? "radio" : "checkboxes", label: field.groupLabel || humanize(field.name), options: [field.value], labels: [field.optionLabel] };
     seen.set(field.name, group); fields.push(group);
   }
-  return fields.map(({ groupLabel, value, ...field }) => field);
+  // Options are offered as a person reads them, when every one has its own distinct label.
+  for (const group of seen.values()) {
+    if (group.labels.every(Boolean) && new Set(group.labels).size === group.labels.length) { group.options = group.labels; group.byLabel = true; }
+  }
+  return fields.map(({ groupLabel, value, optionLabel, labels, ...field }) => field);
 }`;
 
 /** Runs in the page: sets one field the way a person's input would, so frameworks see it. */
-const FILL = String.raw`({ selector, control, value, option }) => {
+const FILL = String.raw`({ selector, control, value, option, byLabel }) => {
+  const optionLabel = el => {
+    const explicit = el.id && document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+    return ((explicit && explicit.textContent) || (el.closest("label") && el.closest("label").textContent) || "").replace(/\s+/g, " ").replace(/\s*[✱*]\s*$/, "").trim();
+  };
+  const answerOf = el => byLabel ? optionLabel(el) : (el.getAttribute("value") || "on");
   const all = [...document.querySelectorAll(selector)];
   const el = all[0];
   if (!el) return false;
@@ -180,7 +228,7 @@ const FILL = String.raw`({ selector, control, value, option }) => {
   const tagName = el.tagName.toLowerCase(), type = (el.getAttribute("type") || "").toLowerCase();
   // A click is what a person does, and what frameworks (React) listen for.
   if (tagName === "input" && type === "radio") {
-    const choice = all.find(o => (o.getAttribute("value") || "on") === value);
+    const choice = all.find(o => answerOf(o) === value);
     if (!choice) return false;
     if (!choice.checked) choice.click();
     return choice.checked;
@@ -189,7 +237,7 @@ const FILL = String.raw`({ selector, control, value, option }) => {
     // A group's answer is a JSON list of values; a single box's is "true" or "false".
     const wanted = all.length > 1 ? JSON.parse(value) : null;
     for (const box of all) {
-      const on = wanted ? wanted.includes(box.getAttribute("value") || "on") : value === "true";
+      const on = wanted ? wanted.includes(answerOf(box)) : value === "true";
       if (box.checked !== on) box.click();
     }
     return true;
@@ -205,6 +253,10 @@ const FILL = String.raw`({ selector, control, value, option }) => {
 /** Runs in the page: what each known field shows now. A group reports once. */
 const OBSERVE = String.raw`({ targets, option, combobox }) => {
   const filled = [], uploads = [];
+  const optionLabel = el => {
+    const explicit = el.id && document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+    return ((explicit && explicit.textContent) || (el.closest("label") && el.closest("label").textContent) || "").replace(/\s+/g, " ").replace(/\s*[✱*]\s*$/, "").trim();
+  };
   for (const [field, target] of targets) {
     const all = [...document.querySelectorAll(target.selector)];
     if (!all.length) continue;
@@ -227,8 +279,9 @@ const OBSERVE = String.raw`({ targets, option, combobox }) => {
       if (file) uploads.push({ field, fileName: file.name, sizeBytes: file.size });
       continue;
     }
-    if (target.type === "radio") { const on = all.find(el => el.checked); if (on) filled.push({ field, value: on.getAttribute("value") || "on" }); continue; }
-    if (target.type === "checkboxes") { filled.push({ field, value: JSON.stringify(all.filter(el => el.checked).map(el => el.getAttribute("value") || "on")) }); continue; }
+    const answerOf = el => target.byLabel ? optionLabel(el) : (el.getAttribute("value") || "on");
+    if (target.type === "radio") { const on = all.find(el => el.checked); if (on) filled.push({ field, value: answerOf(on) }); continue; }
+    if (target.type === "checkboxes") { filled.push({ field, value: JSON.stringify(all.filter(el => el.checked).map(answerOf)) }); continue; }
     if (target.type === "checkbox") { filled.push({ field, value: all[0].checked ? "true" : "false" }); continue; }
     if (all[0].value !== "") filled.push({ field, value: all[0].value });
   }
@@ -256,12 +309,12 @@ export class PuppeteerFormSession implements FormSession {
     await assertImportableUrl(page.url(), { allowPrivate: options.allowPrivate });
     // Client-rendered forms draw their fields after load.
     await page.waitForNetworkIdle({ idleTime: 500, timeout: 8000 }).catch(() => undefined);
-    const read = await page.evaluate(`(${READ_FORM})(${JSON.stringify(this.site)})`) as (FormField & { selector: string; control: Target["control"] })[];
+    const read = await page.evaluate(`(${READ_FORM})(${JSON.stringify(this.site)})`) as (FormField & { selector: string; control: Target["control"]; byLabel?: boolean })[];
     this.targets = new Map();
     const fields: FormField[] = [];
-    for (const { selector, control, ...field } of read) {
+    for (const { selector, control, byLabel, ...field } of read) {
       if (this.targets.has(field.name)) continue; // one question per key
-      this.targets.set(field.name, { selector, type: field.type, control });
+      this.targets.set(field.name, { selector, type: field.type, control, byLabel });
       fields.push(field);
     }
     const flags = await page.evaluate(`({ captcha: document.querySelector(${JSON.stringify(CAPTCHA_SELECTOR)}) !== null, forbidden: document.querySelector(${JSON.stringify(FORBIDDEN_SELECTOR)}) !== null })`) as { captcha: boolean; forbidden: boolean };
@@ -288,7 +341,7 @@ export class PuppeteerFormSession implements FormSession {
       for (const one of chosen) await this.#pickSuggestion(page, field, target.selector, one, this.site.combobox.option);
       return;
     }
-    const ok = await page.evaluate(`(${FILL})(${JSON.stringify({ selector: target.selector, control: target.control, value, option: this.site.choiceButtons?.option ?? "button" })})`);
+    const ok = await page.evaluate(`(${FILL})(${JSON.stringify({ selector: target.selector, control: target.control, value, option: this.site.choiceButtons?.option ?? "button", byLabel: target.byLabel === true })})`);
     if (!ok) throw new SourceError("field_missing", `The form has no ${JSON.stringify(value)} for ${field}`, true);
   }
 
