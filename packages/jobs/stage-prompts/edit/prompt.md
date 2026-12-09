@@ -1,8 +1,8 @@
 ---
 schemaVersion: 1
-id: resume-editor
-name: Resume editor (placeholder)
-description: Dummy second-pass persona that tailors assembled prose. Replace before real use.
+id: edit
+name: Edit résumé
+description: Tailors the assembled bullets' prose to the posting. The model is a placeholder.
 harness: pi
 model: openrouter/deepseek/deepseek-v4.1-flash
 tools: [get_assembled_resume, submit_edits]

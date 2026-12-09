@@ -32,7 +32,7 @@ try{
  await new Promise(resolve=>host.listen(0,'127.0.0.1',resolve));
  const hostUrl=`http://127.0.0.1:${host.address().port}`;
 
- // Seed an application with two resume passes, a persona run, tool results, a decision and a receipt.
+ // Seed an application with two resume passes, a stage run, tool results, a decision and a receipt.
  const {SettingsStore}=await import('../dist/store.js');
  const {ResumeTexts,hashKey}=await import('../dist/texts.js');
  const {Postings}=await import('../dist/postings.js');
@@ -48,16 +48,16 @@ try{
  const applicationId=String(store.db.prepare('SELECT id FROM applications WHERE job_id=?').get(jobId).id);
  // A finished stage run, its session and one tool call, as the stage engine records them.
  const runId=randomUUID(),sessionId=randomUUID();
- store.db.prepare(`INSERT INTO stage_runs(id,application_id,stage,state,input_json,persona_id,persona_text,skills_json,instructions,harness,model,tools_json,permissions_json,revision_hashes_json,
+ store.db.prepare(`INSERT INTO stage_runs(id,application_id,stage,state,input_json,prompt_id,prompt_text,skills_json,instructions,harness,model,tools_json,permissions_json,revision_hashes_json,
   settings_revision,available_at,created_at,updated_at,finished_at,outcome_json)
-  VALUES(?,?,'assemble','done','{}','resume-assembler','You are the resume assembler.','["bullet-selection"]','Tailor the resume.','claude','deepseek-v4.1-flash','["select_bullet"]','{"mode":"restricted"}','{"persona":"abc"}',?,?,?,?,?,'{"pass":"build"}')`)
+  VALUES(?,?,'assemble','done','{}','assemble','You are the resume assembler.','["bullet-selection"]','Tailor the resume.','claude','deepseek-v4.1-flash','["select_bullet"]','{"mode":"restricted"}','{"prompt":"abc"}',?,?,?,?,?,'{"pass":"build"}')`)
   .run(runId,applicationId,store.current().revision,Date.now(),new Date().toISOString(),new Date().toISOString(),new Date().toISOString());
  store.db.prepare(`INSERT INTO agent_sessions(id,stage_run_id,sequence,provider,instance,external_id,token_hash,state,reason,created_at) VALUES(?,?,1,'switchboard','inst-1','sess-1',?,'closed','dispatch',?)`)
   .run(sessionId,runId,'h'.repeat(64),new Date().toISOString());
  store.db.prepare("INSERT INTO tool_events(stage_run_id,session_id,sequence,tool_id,tool_version,request_json,result_json,state,occurred_at) VALUES(?,?,1,'select_bullet','1','{}','{\"ok\":true}','succeeded',?)").run(runId,sessionId,new Date().toISOString());
  // A second stage still pending: a restart leaves it exactly where it was.
  const pendingId=randomUUID();
- store.db.prepare(`INSERT INTO stage_runs(id,application_id,stage,parent_stage_run_id,state,input_json,persona_id,persona_text,skills_json,instructions,harness,model,tools_json,permissions_json,revision_hashes_json,
+ store.db.prepare(`INSERT INTO stage_runs(id,application_id,stage,parent_stage_run_id,state,input_json,prompt_id,prompt_text,skills_json,instructions,harness,model,tools_json,permissions_json,revision_hashes_json,
   settings_revision,available_at,created_at,updated_at)
   VALUES(?,?,'edit',?,'pending','{}','resume-editor','p','[]','i','claude','m','[]','{}','{}',?,?,?,?)`).run(pendingId,applicationId,runId,store.current().revision,Date.now()+3600000,new Date().toISOString(),new Date().toISOString());
  const buildHash=new ResumeTexts(store.db).put('BUILD RESUME');
@@ -87,12 +87,12 @@ try{
  const settings=(await api(base,'/api/settings')).body;
  await api(base,'/api/settings',{expectedRevision:settings.revision,value:{...settings.value,enabled:true,paused:false,mode:'review',spawner:{...settings.value.spawner,baseUrl:hostUrl}}},'PUT');
 
- // The record has both resume passes, the persona, tool results, the decision and the receipt.
+ // The record has both resume passes, the stage prompt, tool results, the decision and the receipt.
  const record=(await api(base,`/api/applications/${applicationId}/record`)).body;
  assert.deepEqual(record.resumes.map(r=>r.phase),['build','edit']);
  assert.equal(record.resumes[1].parent.phase,'build');
  assert.equal(record.resumes[1].text,'EDITED RESUME');
- assert.equal(record.stageRuns[0].persona_text,'You are the resume assembler.');
+ assert.equal(record.stageRuns[0].prompt_text,'You are the resume assembler.');
  assert.equal(record.stageRuns[0].model,'deepseek-v4.1-flash');
  assert.equal(record.sessions[0].external_id,'sess-1');
  assert.equal(record.toolEvents.length,1);

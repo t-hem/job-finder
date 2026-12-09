@@ -129,7 +129,7 @@ CREATE TABLE stage_runs (
  stage TEXT NOT NULL, parent_stage_run_id TEXT REFERENCES stage_runs(id),
  state TEXT NOT NULL CHECK(state IN('pending','dispatched','done','failed','cancelled')),
  input_json TEXT NOT NULL CHECK(json_valid(input_json)),
- persona_id TEXT NOT NULL, persona_text TEXT NOT NULL, skills_json TEXT NOT NULL CHECK(json_valid(skills_json)),
+ prompt_id TEXT NOT NULL, prompt_text TEXT NOT NULL, skills_json TEXT NOT NULL CHECK(json_valid(skills_json)),
  instructions TEXT NOT NULL, harness TEXT NOT NULL, model TEXT NOT NULL,
  tools_json TEXT NOT NULL CHECK(json_valid(tools_json)), permissions_json TEXT NOT NULL CHECK(json_valid(permissions_json)),
  revision_hashes_json TEXT NOT NULL CHECK(json_valid(revision_hashes_json)),
@@ -231,7 +231,7 @@ CREATE TABLE spawner_exchanges (
  started_at TEXT NOT NULL, duration_ms INTEGER NOT NULL CHECK(duration_ms>=0)
 );
 CREATE INDEX spawner_exchanges_run ON spawner_exchanges(stage_run_id,id);
-CREATE TRIGGER stage_input_immutable BEFORE UPDATE OF id,application_id,stage,parent_stage_run_id,input_json,persona_id,persona_text,skills_json,instructions,harness,model,tools_json,permissions_json,revision_hashes_json,settings_revision,created_at ON stage_runs
+CREATE TRIGGER stage_input_immutable BEFORE UPDATE OF id,application_id,stage,parent_stage_run_id,input_json,prompt_id,prompt_text,skills_json,instructions,harness,model,tools_json,permissions_json,revision_hashes_json,settings_revision,created_at ON stage_runs
  BEGIN SELECT RAISE(ABORT,'immutable stage input'); END;
 CREATE TRIGGER stage_result_once BEFORE UPDATE OF result_json ON stage_runs
  WHEN OLD.result_json IS NOT NULL AND NEW.result_json IS NOT OLD.result_json

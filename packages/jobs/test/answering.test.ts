@@ -13,7 +13,6 @@ import { continueAnswered } from "../src/questions-api.js";
 import type { AgentSpawner, SpawnerCreateRequest } from "../src/adapters/spawner.js";
 import type { FormField } from "../src/adapters/application.js";
 
-const personasDir = new URL("../personas/", import.meta.url).pathname;
 const TOKEN = "answering-fixture-token-0123456789";
 const TRAP = "Did you start your first written answer below with the exact phrase we asked for?";
 
@@ -42,12 +41,13 @@ const FIELDS: FormField[] = [
   { name: "notice", label: "Notice period", type: "text", required: true },
 ];
 
-function fixture(t: TestContext, options: { persona?: boolean } = {}) {
+function fixture(t: TestContext, options: { prompts?: boolean; spawner?: boolean } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jobs-answering-"));
   const store = new SettingsStore(path.join(dir, "jobs.sqlite"));
   const config = { port: 7797, token: TOKEN, allowedOrigins: [] };
   const spawner = new RecordingSpawner();
-  const services = createServices(config, store, dir, { now: () => 1_800_000_000_000, spawner: ({ provider }) => ({ provider, instance: "test", spawner }) });
+  const services = createServices(config, store, dir, { now: () => 1_800_000_000_000, spawner: ({ provider }) => options.spawner === false ? null : ({ provider, instance: "test", spawner }),
+    ...(options.prompts === false ? { stagePromptsDir: path.join(dir, "no-stage-prompts") } : {}) });
   const app = buildServer(config, store, dir, { services });
   t.after(async () => { await app.close(); fs.rmSync(dir, { recursive: true, force: true }); });
   const { library, postings } = services;
@@ -66,7 +66,7 @@ function fixture(t: TestContext, options: { persona?: boolean } = {}) {
   };
   const current = store.current();
   store.update(current.revision, { ...current.value, enabled: true, paused: false,
-    personaDirectory: options.persona === false ? path.join(dir, "no-personas") : personasDir, spawner: { ...current.value.spawner, provider: "fake" } });
+    spawner: { ...current.value.spawner, provider: "fake" } });
   const request = async (url: string, method: string, payload?: unknown) => {
     const response = await app.inject({ url, method, headers: { authorization: `Bearer ${TOKEN}` }, ...(payload === undefined ? {} : { payload }) });
     return { status: response.statusCode, body: response.json() };
@@ -174,7 +174,7 @@ test("what the agent declines waits for you, per application, and you answer it 
 });
 
 test("without an answering agent the scoped questions come to you, and a rescope applies on the next form", async t => {
-  const f = fixture(t, { persona: false });
+  const f = fixture(t, { prompts: false });
   const applicationId = f.apply("Acme", "Engineer");
   const outcome = await f.prepare(applicationId);
   assert.equal(outcome.code, "unanswered_questions");
@@ -189,4 +189,13 @@ test("without an answering agent the scoped questions come to you, and a rescope
   assert.equal(rescoped.body.question.scope, "everywhere");
   assert.equal((await f.request(`/api/questions/${f.id(TRAP)}/scope`, "PUT", { scope: "planet" })).status, 400);
   assert.equal(f.bank.unansweredCount(), 2, "the trap now holds everywhere and is unanswered there; its old per-application wait no longer counts");
+});
+
+test("with no spawner to start the agent, the scoped questions come straight to you", async t => {
+  const f = fixture(t, { spawner: false });
+  const applicationId = f.apply("Acme", "Engineer");
+  const outcome = await f.prepare(applicationId);
+  assert.equal(outcome.code, "unanswered_questions");
+  assert.match(f.bank.scopedAnswer(f.id("Why do you want to work here?"), "company", "acme")!.declined!, /no agent spawner/);
+  assert.equal(f.store.db.prepare("SELECT count(*) AS n FROM stage_runs").get()!.n, 0, "no stage is left waiting for a start that never comes");
 });

@@ -21,6 +21,8 @@ import { DiscoveryScheduler } from "./scheduler.js";
 import { StageEngine, type SpawnerHandle } from "./stages.js";
 import { createSpawner, TOKENLESS_PROVIDERS, type SpawnerExchange } from "./adapters/spawner.js";
 import { RunBridge, bridgeTools } from "./bridge.js";
+import { STAGE_PROMPTS_DIRECTORY } from "./stage-prompts.js";
+import { AppError } from "./errors.js";
 import type { DatabaseSync } from "node:sqlite";
 import "./adapters/greenhouse.js";
 import "./adapters/lever.js";
@@ -38,7 +40,9 @@ export type ServiceDeps = { http?: HttpClient; capture?: CaptureService | null; 
   /** How long a send waits for a person to solve a puzzle; by default 8 minutes with a visible browser, else 0. */
   challengeWaitMs?: number;
   /** Replaces the configured spawner (tests). */
-  spawner?: (settings: { provider: string; baseUrl: string }) => SpawnerHandle | null };
+  spawner?: (settings: { provider: string; baseUrl: string }) => SpawnerHandle | null;
+  /** Replaces this app's stage-prompts folder (tests). */
+  stagePromptsDir?: string };
 
 /**
  * One instance of each service per jobs process, shared by the HTTP routes and the
@@ -74,15 +78,21 @@ export function createServices(config: ServiceConfig, store: SettingsStore, dir:
     spawnerCache = { revision, handle };
     return handle;
   };
+  const stagePromptsDir = deps.stagePromptsDir ?? STAGE_PROMPTS_DIRECTORY;
   const engine = new StageEngine({ db, store, library, renderer, reviews, applications, now, spawner, submissionSecret:config.token,
     bridgeUrl: () => store.current().value.spawner.bridgeUrl ?? `http://127.0.0.1:${config.port}/mcp`,
-    toolNames: (stage, personaTools) => bridgeTools(stage, personaTools).map(tool => tool.name) });
+    toolNames: (stage, promptTools) => bridgeTools(stage, promptTools).map(tool => tool.name), stagePromptsDir });
   const bridge = new RunBridge({ db, library, renderer, engine: () => engine, now });
   return {
-    engine, bridge, spawner, lock,
+    engine, bridge, spawner, lock, stagePromptsDir,
     config, store, db, dir, now, browser, http, createSession, capture, postings, sources, discovery, library,
     reviews, renderer, applications,
-    preparation: new PreparationService({ store, db, dir, http, now, createSession, answerer: input => engine.answer(input) }),
+    // Only a spawner that starts sessions can answer by itself; otherwise the questions come
+    // straight to you rather than waiting on a stage nobody starts.
+    preparation: new PreparationService({ store, db, dir, http, now, createSession, answerer: input => {
+      if (!spawner()?.spawner.create) throw new AppError("spawner_unavailable", "no agent spawner is set up to start it");
+      return engine.answer(input);
+    } }),
     submission: new SubmissionService({ store, db, dir, http, now, createSession, allowPrivate: config.allowPrivateImport === true,
       // Only a window someone can see can be handed to them.
       challengeWaitMs: deps.challengeWaitMs ?? (config.browserVisible === true ? CHALLENGE_WAIT_MS : 0) }),

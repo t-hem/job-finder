@@ -27,7 +27,7 @@ function preRelease(file:string,version:number) {
 }
 test('a new database gets the whole schema; pre-release layouts are refused untouched', t => {
   const {root,store}=fixture(t);
-  assert.equal(store.db.prepare("PRAGMA user_version").get()!.user_version,12);
+  assert.equal(store.db.prepare("PRAGMA user_version").get()!.user_version,13);
   assert.equal(store.current().revision,1);
   assert.throws(()=>store.db.exec("UPDATE settings_revisions SET actor='changed'"),/immutable/);
   for(const version of [1,8]){
@@ -59,12 +59,34 @@ test("both version 10 layouts upgrade without rebuilding the existing table", t=
     old.close();
     const upgraded=new SettingsStore(file);
     try {
-      assert.equal(upgraded.db.prepare("PRAGMA user_version").get()!.user_version,12);
+      assert.equal(upgraded.db.prepare("PRAGMA user_version").get()!.user_version,13);
       for(const name of [existing,missing,"migration_marker"]){
         assert.ok(upgraded.db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(name));
       }
     } finally {upgraded.close();}
   }
+});
+test("version 12 upgrades to stage prompts: the persona columns are renamed and an old persona directory setting is dropped", t=>{
+  const {root}=fixture(t),file=path.join(root,"v12.sqlite");
+  let store=new SettingsStore(file);
+  const current=store.current();
+  // A version 12 database: questions without a scope, stage runs with persona columns, and a
+  // settings revision that still names a persona directory.
+  store.db.exec(`DROP TABLE scoped_answers; ALTER TABLE questions DROP COLUMN scope;
+    ALTER TABLE stage_runs RENAME COLUMN prompt_id TO persona_id; ALTER TABLE stage_runs RENAME COLUMN prompt_text TO persona_text; PRAGMA user_version=12`);
+  store.db.prepare("INSERT INTO settings_revisions(created_at,actor,value_json) VALUES(?,?,?)").run(new Date().toISOString(),"operator",
+    JSON.stringify({...current.value,personaDirectory:"/home/someone/.switchboard/personas"}));
+  store.close();store=new SettingsStore(file);
+  try{
+    assert.equal(store.db.prepare("PRAGMA user_version").get()!.user_version,13);
+    const columns=(store.db.prepare("SELECT name FROM pragma_table_info('stage_runs')").all() as {name:string}[]).map(row=>row.name);
+    assert.ok(columns.includes("prompt_id")&&columns.includes("prompt_text")&&!columns.includes("persona_id"));
+    assert.ok(store.db.prepare("SELECT 1 FROM pragma_table_info('questions') WHERE name='scope'").get());
+    assert.ok(store.db.prepare("SELECT 1 FROM sqlite_master WHERE name='scoped_answers'").get());
+    assert.equal("personaDirectory" in store.current().value,false);
+    // The immutability trigger follows the renamed column.
+    assert.match(String(store.db.prepare("SELECT sql FROM sqlite_master WHERE name='stage_input_immutable'").get()!.sql),/prompt_id,prompt_text/);
+  }finally{store.close();}
 });
 test('foreign keys, deduplication, immutable evidence, and complete preflight constraints', t => {
   const {store}=fixture(t); const db=store.db;

@@ -3,7 +3,7 @@ import { dashboardRoutes } from "./dashboard.js";
 import { postingsRoutes } from "./postings-api.js";
 import { createServices, type ServiceDeps, type Services } from "./services.js";
 import { libraryRoutes } from "./library-api.js";
-import { personasRoutes } from "./personas-api.js";
+import { stagePromptsRoutes } from "./stage-prompts-api.js";
 import { mcpRoutes } from "./mcp.js";
 import { workRoutes } from "./work-api.js";
 import { spawnerProviderRegistered } from "./adapters/spawner.js";
@@ -77,7 +77,7 @@ export function buildServer(config:ServiceConfig, store:SettingsStore, dir:strin
     if (isReadOnly(dir)) throw new AppError("read_only_archive", "This data directory is a read-only restore", 409);
     return services.bridge;
   });
-  for (const routes of [dashboardRoutes,postingsRoutes,applicationsRoutes,submissionRoutes,recordsRoutes,libraryRoutes,personasRoutes,schedulerRoutes,screeningRoutes,workRoutes,questionsRoutes])
+  for (const routes of [dashboardRoutes,postingsRoutes,applicationsRoutes,submissionRoutes,recordsRoutes,libraryRoutes,stagePromptsRoutes,schedulerRoutes,screeningRoutes,workRoutes,questionsRoutes])
     routes(app,services);
   for (const [route,name,type] of [["/","index.html","text/html"],["/app.js","app.js","text/javascript"],["/style.css","style.css","text/css"]] as const) {
     app.get(route,async(_req,reply)=>{

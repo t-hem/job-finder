@@ -16,9 +16,9 @@ const HASH = /^[a-f0-9]{64}$/;
 
 /**
  * Complete records for review and diagnosis, and a portable export that can be verified and
- * read offline without this service or its database. Both resume passes, the persona and
+ * read offline without this service or its database. Both resume passes, the stage prompt and
  * prompt that produced them, tool results and the approval/denial history and receipt are
- * included, and immutable revisions mean later profile or persona edits cannot rewrite them.
+ * included, and immutable revisions mean later profile or stage prompt edits cannot rewrite them.
  */
 export class Records {
   private readonly now: () => number;
@@ -58,7 +58,7 @@ export class Records {
       })),
       // One row per stage the application entered: what produced it, its result and artifacts.
       stageHistory: tryRows("SELECT * FROM stage_history WHERE application_id=? ORDER BY id", applicationId),
-      // Each stage: the persona, instructions, model and harness that produced its output, every
+      // Each stage: the stage prompt, instructions, model and harness that produced its output, every
       // session that worked on it, every tool call, and every request sent to the spawner.
       stageRuns: stageRuns.map(run => ({
         ...run, input: JSON.parse(String(run["input_json"])), skills: JSON.parse(String(run["skills_json"])), tools: JSON.parse(String(run["tools_json"])),

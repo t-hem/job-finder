@@ -1,8 +1,8 @@
 ---
 schemaVersion: 1
-id: resume-assembler
-name: Resume assembler (placeholder)
-description: Dummy first-pass persona that selects approved bullets into a base template. Replace before real use.
+id: assemble
+name: Assemble résumé
+description: Selects approved bullets into a base template for a posting. The model is a placeholder.
 harness: pi
 model: openrouter/deepseek/deepseek-v4.1-flash
 tools: [list_templates, find_bullets, select_bullet, order_sections, render_preview, finalize_resume]

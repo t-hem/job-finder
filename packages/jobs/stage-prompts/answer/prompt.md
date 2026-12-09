@@ -1,8 +1,8 @@
 ---
 schemaVersion: 1
-id: question-answerer
-name: Question answerer (placeholder)
-description: Answers an application form's company- and posting-specific questions from the résumé. Replace before real use.
+id: answer
+name: Answer questions
+description: Answers a form's company- and posting-specific questions from the résumé. The model is a placeholder.
 harness: pi
 model: openrouter/deepseek/deepseek-v4.1-flash
 tools: [submit_answers]

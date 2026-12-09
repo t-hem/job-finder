@@ -82,7 +82,7 @@ export function workRoutes(app: FastifyInstance, services: Services): void {
       sessions: db.prepare("SELECT id,sequence,provider,instance,external_id,state,reason,error,created_at,closed_at,last_activity_at FROM agent_sessions WHERE stage_run_id=? ORDER BY sequence").all(req.params.id),
       tools: db.prepare("SELECT * FROM tool_events WHERE stage_run_id=? ORDER BY sequence").all(req.params.id),
       exchanges: db.prepare("SELECT * FROM spawner_exchanges WHERE stage_run_id=? ORDER BY id").all(req.params.id),
-      instructions: run["instructions"], persona: { id: run["persona_id"], harness: run["harness"], model: run["model"], tools: JSON.parse(String(run["tools_json"])) },
+      instructions: run["instructions"], prompt: { id: run["prompt_id"], harness: run["harness"], model: run["model"], tools: JSON.parse(String(run["tools_json"])) },
       result: run["result_json"] === null ? null : JSON.parse(String(run["result_json"])) };
   });
   app.post<{ Params: { id: string } }>("/api/stages/:id/resume", async req => engine.spawn(req.params.id, "resume"));

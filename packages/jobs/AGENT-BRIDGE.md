@@ -8,7 +8,7 @@ or a poll loop per agent.
 
 - **Stage run** (`stage_runs`): one unit of work for one application:
   `pending → dispatched → done | failed | cancelled`.
-  - Its persona, skills, instructions, harness, model and tools are snapshotted when it is
+  - Its stage prompt, skills, instructions, harness, model and tools are snapshotted when it is
     created.
   - Its result is stored once.
 - **Session** (`agent_sessions`): one agent working on a stage run, with its own token.
@@ -84,7 +84,7 @@ The request carries everything, and nothing in it points at this machine's files
   "harness": "pi",
   "model": "openrouter/deepseek/deepseek-v4.1-flash",
   "label": "jobs:<application>:<stage>:<sessionId>",
-  "prompt": "<persona + skills + instructions + 'call get_task first…'>",
+  "prompt": "<stage prompt + skills + instructions + 'call get_task first…'>",
   "mcpServers": [{ "name": "job-finder", "transport": "http", "url": "<bridge URL>",
                    "headers": { "Authorization": "Bearer jrt_…" } }],
   "tools": ["get_task", "…", "finalize_resume"],

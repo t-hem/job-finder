@@ -27,10 +27,10 @@ const obj = (properties: Record<string, unknown> = {}, required: string[] = []):
 const strings = { type: "array", items: { type: "string" } };
 
 const GET_TASK: BridgeTool = { name: "get_task", required: true,
-  description: "Read your full instructions for this stage: persona, rules, the job posting, how to finish, and any progress an earlier session already made. Call this first.",
+  description: "Read your full instructions for this stage: its prompt, rules, the job posting, how to finish, and any progress an earlier session already made. Call this first.",
   inputSchema: obj() };
 
-/** Tools for each stage. `required` tools are always offered; the rest follow the persona's list. */
+/** Tools for each stage. `required` tools are always offered; the rest follow the stage prompt's list. */
 export const STAGE_TOOLS: Record<BridgeStage, BridgeTool[]> = {
   assemble: [
     GET_TASK,
@@ -67,9 +67,9 @@ export const STAGE_TOOLS: Record<BridgeStage, BridgeTool[]> = {
   ],
 };
 
-/** Tools offered to one run: the stage's required tools plus the persona's allowed ones. */
-export function bridgeTools(stage: BridgeStage, personaTools: string[]): BridgeTool[] {
-  return STAGE_TOOLS[stage].filter(tool => tool.required || personaTools.includes(tool.name));
+/** Tools offered to one run: the stage's required tools plus the ones its prompt allows. */
+export function bridgeTools(stage: BridgeStage, promptTools: string[]): BridgeTool[] {
+  return STAGE_TOOLS[stage].filter(tool => tool.required || promptTools.includes(tool.name));
 }
 
 export type BridgeDeps = { db: DatabaseSync; library: Library; renderer: ResumeRenderer; engine: () => StageEngine; now?: () => number };

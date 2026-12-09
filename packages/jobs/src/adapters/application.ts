@@ -5,7 +5,7 @@ import type { HttpClient } from "../net.js";
  * Application-form adapter contract, on the same registry pattern as spawners and sources.
  * Preparing local materials never authorizes transmitting them: `submit` is a separate
  * capability, and step 9 never performs it. A real adapter drives a dedicated supervised
- * browser (see PERSONAS/README); the fixture adapter is deterministic and network-free
+ * browser (see README); the fixture adapter is deterministic and network-free
  * unless a context HTTP client is supplied.
  */
 export type ApplicationCapabilities = { prepare: boolean; fill: boolean; upload: boolean; submit: boolean; reconcile: boolean };

@@ -386,7 +386,7 @@ async function stagePage(id) {
     h('h1', {}, `${stage.label} stage ${short(id)}`),
     application ? h('p', {}, h('a', { href: `#/app/${application.id}` }, `← ${application.company} — ${application.title}`)) : null,
     h('div', { class: 'row' }, pill(stage.state, stage.state === 'done' ? 'good' : ['failed', 'cancelled'].includes(stage.state) ? 'bad' : 'warn'),
-      `${data.persona.id} · ${data.persona.harness} · ${data.persona.model}`, h('span', { class: 'muted' }, `created ${when(stage.createdAt)}, last activity ${when(stage.lastActivityAt)}`)),
+      `prompt ${data.prompt.id} · ${data.prompt.harness} · ${data.prompt.model}`, h('span', { class: 'muted' }, `created ${when(stage.createdAt)}, last activity ${when(stage.lastActivityAt)}`)),
     stageControls(stage),
     h('h2', {}, `Sessions (${data.sessions.length})`),
     table(['#', 'State', 'Why', 'Via', 'External id', 'Started', 'Closed', 'Error'], data.sessions.map(s => h('tr', {},
@@ -617,7 +617,7 @@ async function activityPage() {
 // ---------- settings ----------
 
 async function settingsPage() {
-  const [saved, status, personas] = await Promise.all([api('/api/settings'), api('/api/status'), api('/api/personas')]);
+  const [saved, status, prompts] = await Promise.all([api('/api/settings'), api('/api/status'), api('/api/stage-prompts')]);
   const value = structuredClone(saved.value);
   const check = (obj, key, label) => h('label', { class: 'inline' }, h('input', { type: 'checkbox', checked: Boolean(obj[key]), onchange: e => { obj[key] = e.target.checked; } }), label);
   const text = (obj, key, label, attrs = {}) => h('label', {}, label, ' ', h('input', { size: 50, value: obj[key] ?? '', ...attrs, onchange: e => {
@@ -644,8 +644,7 @@ async function settingsPage() {
     text(value.spawner, 'maxConcurrent', 'Agents at once', { type: 'number', min: 1, max: 64 }),
     text(value.spawner, 'idleMinutes', 'Idle after (minutes without a tool call)', { type: 'number', min: 1 }),
     h('div', { class: 'row' }, check(value.spawner, 'autoResume', 'Resume idle stages in a new session automatically (at most 3 times)')),
-    text(value, 'personaDirectory', 'Persona directory'),
-    h('p', { class: 'muted' }, `Personas: ${personas.personas.map(p => `${p.id} (${p.harness} · ${p.model})`).join(', ') || 'none'}${personas.errors?.length ? ` · ${personas.errors.length} with errors` : ''}`),
+    h('p', { class: 'muted' }, `Stage prompts (edit them in ${prompts.directory}): ${prompts.prompts.map(p => `${p.id} (${p.harness} · ${p.model})`).join(', ') || 'none'}${prompts.errors?.length ? ` · ${prompts.errors.length} with errors: ${prompts.errors.map(e => e.message).join('; ')}` : ''}`),
     h('div', { class: 'row' }, h('button', { class: 'primary', onclick: () => void save(value) }, 'Save settings')),
     h('details', {}, h('summary', {}, 'Edit raw JSON'), raw,
       h('button', { onclick: () => { let body; try { body = JSON.parse(raw.value); } catch { return toast('That is not valid JSON', true); } void save(body); } }, 'Save JSON')),

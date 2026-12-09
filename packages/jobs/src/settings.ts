@@ -1,5 +1,3 @@
-import os from "node:os";
-import path from "node:path";
 
 export type ReviewPolicy = "required" | "auto";
 export type Settings = {
@@ -23,13 +21,11 @@ export type Settings = {
     idleMinutes: number;
     /** Start a new session for idle stage runs automatically (at most 3 times per run). */
     autoResume: boolean };
-  personaDirectory: string;
 };
 export const defaultSettings = (): Settings => ({
   schemaVersion: 1, enabled: false, paused: true, mode: "draft",
   reviews: { resume: "auto", application: "required" },
   spawner: { provider: "switchboard", baseUrl: "http://127.0.0.1:7777", maxConcurrent: 4, idleMinutes: 30, autoResume: false },
-  personaDirectory: path.join(os.homedir(), ".switchboard", "personas"),
 });
 const object = (properties: Record<string, unknown>, optional: string[] = []) => ({
   type:"object", additionalProperties:false, required:Object.keys(properties).filter(key => !optional.includes(key)), properties,
@@ -48,7 +44,6 @@ export const settingsSchema = object({
     idleMinutes:{type:"integer",minimum:1,maximum:10080},
     autoResume:{type:"boolean"},
   }, ["bridgeUrl"]),
-  personaDirectory:{type:"string",pattern:"^/",minLength:1,maxLength:4096},
 });
 export const settingsUpdateSchema = object({
   expectedRevision:{type:"integer",minimum:1}, value:settingsSchema,

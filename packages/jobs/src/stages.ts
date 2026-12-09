@@ -11,7 +11,7 @@ import { resumeArtifact, enterStage, finishStage, passStage } from "./history.js
 import { reviewPolicy, type Applications } from "./applications.js";
 import type { SettingsStore } from "./store.js";
 import type { ReviewPolicy, Settings } from "./settings.js";
-import { snapshotPersona } from "./personas.js";
+import { snapshotStagePrompt } from "./stage-prompts.js";
 import type { AgentSpawner, SpawnerCreateRequest } from "./adapters/spawner.js";
 import { answerInstructions, storeAnswers, type AnswerResult, type AnswerTask } from "./answering.js";
 
@@ -35,16 +35,17 @@ export type StageName = "assemble" | "edit" | "answer";
 /** A résumé stage names its profile and template; an answering stage carries its questions. */
 export type StageInput = { applicationId: string; jobSnapshotId: string; profileRevisionId?: string; templateRevisionId?: string; parentResumeId?: string;
   answering?: AnswerTask };
-export type StageDefinition = { name: StageName; label: string; persona: string; finishTool: string; next: StageName | null;
+/** A stage's prompt is the folder named after it in `stage-prompts/`. */
+export type StageDefinition = { name: StageName; label: string; finishTool: string; next: StageName | null;
   /** Which review policy applies to this stage's output, if it is reviewed at all. */
   review: "resume" | null };
 
 export const STAGES: Record<StageName, StageDefinition> = {
   // Assembly only feeds the edit stage, so its output is never reviewed on its own.
-  assemble: { name: "assemble", label: "Assemble résumé", persona: "resume-assembler", finishTool: "finalize_resume", next: "edit", review: null },
-  edit: { name: "edit", label: "Edit résumé", persona: "resume-editor", finishTool: "submit_edits", next: null, review: "resume" },
+  assemble: { name: "assemble", label: "Assemble résumé", finishTool: "finalize_resume", next: "edit", review: null },
+  edit: { name: "edit", label: "Edit résumé", finishTool: "submit_edits", next: null, review: "resume" },
   // Its answers are part of the prepared form, which is reviewed (or not) as the application.
-  answer: { name: "answer", label: "Answer questions", persona: "question-answerer", finishTool: "submit_answers", next: null, review: null },
+  answer: { name: "answer", label: "Answer questions", finishTool: "submit_answers", next: null, review: null },
 };
 export const isStage = (value: unknown): value is StageName => typeof value === "string" && Object.hasOwn(STAGES, value);
 export const ACTIVE_STATES = ["pending", "dispatched"];
@@ -63,7 +64,9 @@ export type StageDeps = {
   /** The MCP address agents use to reach this service. */
   bridgeUrl: () => string;
   /** The tools a stage offers; supplied by the bridge so the two cannot disagree. */
-  toolNames: (stage: StageName, personaTools: string[]) => string[];
+  toolNames: (stage: StageName, promptTools: string[]) => string[];
+  /** Where the stage prompts are read from: this app's `stage-prompts/` folder. */
+  stagePromptsDir: string;
   now?: () => number;
 };
 export type Handoff = { stageRunId: string; sessionId: string; stage: StageName; prompt: string;
@@ -116,13 +119,13 @@ export class StageEngine {
     const { revision, value: settings } = this.settings();
     const definition = STAGES[stage];
     const instructions = this.#instructions(stage, input);
-    const snapshot = snapshotPersona(settings.personaDirectory, definition.persona, instructions);
+    const snapshot = snapshotStagePrompt(this.deps.stagePromptsDir, stage, instructions);
     const id = randomUUID(), time = this.iso();
-    db.prepare(`INSERT INTO stage_runs(id,application_id,stage,parent_stage_run_id,state,input_json,persona_id,persona_text,skills_json,instructions,harness,model,
+    db.prepare(`INSERT INTO stage_runs(id,application_id,stage,parent_stage_run_id,state,input_json,prompt_id,prompt_text,skills_json,instructions,harness,model,
       tools_json,permissions_json,revision_hashes_json,settings_revision,available_at,created_at,updated_at)
-      VALUES(?,?,?,?,'pending',?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, input.applicationId, stage, parentId, JSON.stringify(input), definition.persona,
-      snapshot.persona.body, JSON.stringify(snapshot.skills.map(skill => ({ id: skill.id, text: skill.body }))), snapshot.taskFileText,
-      snapshot.persona.harness, snapshot.persona.model, JSON.stringify(snapshot.persona.tools), JSON.stringify(snapshot.persona.permissions),
+      VALUES(?,?,?,?,'pending',?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, input.applicationId, stage, parentId, JSON.stringify(input), stage,
+      snapshot.prompt.body, JSON.stringify(snapshot.skills.map(skill => ({ id: skill.id, text: skill.body }))), snapshot.taskFileText,
+      snapshot.prompt.harness, snapshot.prompt.model, JSON.stringify(snapshot.prompt.tools), JSON.stringify(snapshot.prompt.permissions),
       JSON.stringify(snapshot.revisionHashes), revision, this.now(), time, time);
     enterStage(db, { applicationId: input.applicationId, stage, by: by ?? (parentId ? "previous stage" : "you"), stageRunId: id, at: this.now() });
     event(db, "stage.created", "application", input.applicationId, { stageRunId: id, stage, parentStageRunId: parentId }, this.now());

@@ -101,8 +101,9 @@ Everything below is editable from the client; the API equivalents are listed for
 3. **Site policies** — `/api/policies`. Preparing a site creates revision 1 with
    `submit: false`. Permitting submission, enabling automatic sending and the daily cap are
    explicit, audited revisions; tightening one immediately blocks an already approved send.
-4. **Personas** — `settings.personaDirectory` (default `~/.switchboard/personas`). The
-   committed placeholders install there; see [packages/jobs/PERSONAS.md](./packages/jobs/PERSONAS.md).
+4. **Stage prompts** — `packages/jobs/stage-prompts/<stage>/prompt.md`, read directly by the
+   service (nothing to install); their models are placeholders. See
+   [packages/jobs/STAGE-PROMPTS.md](./packages/jobs/STAGE-PROMPTS.md).
 5. **Career library** — `/api/library` in the client: profile facts, bullets, one base
    template. Rendering is deterministic and explainable; PDF output is not implemented.
 
@@ -198,7 +199,7 @@ the jobs data directory. `.gitignore` covers `dist/`, `.env`, `node_modules/`.
 - **Switchboard does not yet pass `model`, `prompt`, `mcpServers` or `tools` to the
   harness**, so a Switchboard-started session gets no instructions or tools. Until it does,
   use the manual handoff (any MCP-capable agent); see AGENT-BRIDGE.md.
-- Personas, prompts and resume content are placeholders until authored.
+- Stage prompts, their models and resume content are placeholders until authored.
 - No PDF output (structured text only), no notifications (the inbox is the notification).
 - Only the fixture form adapter exists. On a real site, use the manual handoff and record the
   receipt — a real target needs its own adapter.

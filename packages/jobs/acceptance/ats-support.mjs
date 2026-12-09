@@ -46,7 +46,10 @@ export async function atsService({ chrome, adapterId, names, siteUrl, serviceDep
   }
   const browser = new SupervisedBrowser({ executablePath: chrome, ...browserPaths(dir) });
   const config = { port: 0, token: `${adapterId}-acceptance-token`, allowedOrigins: [], allowPrivateImport: true };
-  const app = buildServer(config, store, dir, { browser, deps: { http: new FetchHttpClient({ allowPrivate: true }), ...serviceDeps } });
+  // These scripts check form filling, so no answering agent runs: per-company and
+  // per-application questions come to "you" (answerAs), as they do without a spawner.
+  const app = buildServer(config, store, dir, { browser, deps: { http: new FetchHttpClient({ allowPrivate: true }),
+    stagePromptsDir: path.join(dir, 'no-stage-prompts'), ...serviceDeps } });
   const api = async (url, payload, method = payload ? 'POST' : 'GET') => {
     const response = await app.inject({ url, method, headers: { authorization: `Bearer ${config.token}` }, payload });
     let body = null; try { body = response.body ? response.json() : null; } catch { /* a text response */ }

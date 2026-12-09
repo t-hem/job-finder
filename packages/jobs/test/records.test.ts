@@ -29,9 +29,9 @@ function fixture(t: TestContext) {
 
   // A stage run, its session and a tool call, exactly as the stage engine records them.
   const runId = randomUUID(), sessionId = randomUUID();
-  db.prepare(`INSERT INTO stage_runs(id,application_id,stage,state,input_json,persona_id,persona_text,skills_json,instructions,harness,model,tools_json,permissions_json,revision_hashes_json,
+  db.prepare(`INSERT INTO stage_runs(id,application_id,stage,state,input_json,prompt_id,prompt_text,skills_json,instructions,harness,model,tools_json,permissions_json,revision_hashes_json,
     settings_revision,available_at,created_at,updated_at,finished_at,outcome_json)
-    VALUES(?,?,'assemble','done','{}','resume-assembler','You are the resume assembler.','["bullet-selection"]','Tailor the resume.','claude','deepseek-v4.1-flash','["select_bullet"]','{"mode":"restricted"}','{"persona":"abc"}',?,?,?,?,?,'{"pass":"build"}')`)
+    VALUES(?,?,'assemble','done','{}','assemble','You are the resume assembler.','["bullet-selection"]','Tailor the resume.','claude','deepseek-v4.1-flash','["select_bullet"]','{"mode":"restricted"}','{"prompt":"abc"}',?,?,?,?,?,'{"pass":"build"}')`)
     .run(runId, applicationId, store.current().revision, NOW, new Date(NOW).toISOString(), new Date(NOW).toISOString(), new Date(NOW + 1000).toISOString());
   db.prepare(`INSERT INTO agent_sessions(id,stage_run_id,sequence,provider,instance,external_id,token_hash,state,reason,created_at) VALUES(?,?,1,'switchboard','inst-1','sess-1',?,'closed','dispatch',?)`)
     .run(sessionId, runId, "h".repeat(64), new Date(NOW).toISOString());
@@ -62,7 +62,7 @@ function fixture(t: TestContext) {
   return { dir, store, db, library, records, applicationId, snapshotId, runId, attemptId, receipt, resumeText: editText, profile };
 }
 
-test("a record carries both resume passes, the persona, tool results, decisions and the receipt", (t) => {
+test("a record carries both resume passes, the stage prompt, tool results, decisions and the receipt", (t) => {
   const f = fixture(t);
   const record = f.records.recordOf(f.applicationId);
   const resumes = record["resumes"] as Record<string, unknown>[];
@@ -70,7 +70,7 @@ test("a record carries both resume passes, the persona, tool results, decisions 
   assert.equal(resumes.find(resume => resume["phase"] === "edit")!["text"], "EDITED RESUME");
   assert.equal((resumes.find(resume => resume["phase"] === "edit")!["parent"] as Record<string, unknown>)["phase"], "build", "the edit pass links to the build pass");
   const runs = record["stageRuns"] as Record<string, unknown>[];
-  assert.equal(runs[0]!["persona_text"], "You are the resume assembler.");
+  assert.equal(runs[0]!["prompt_text"], "You are the resume assembler.");
   assert.deepEqual(runs[0]!["skills"], ["bullet-selection"]);
   assert.equal(runs[0]!["model"], "deepseek-v4.1-flash");
   assert.equal((record["toolEvents"] as unknown[]).length, 1);
@@ -128,7 +128,7 @@ test("an export refuses to produce an incomplete bundle", (t) => {
 
 test("records retain failed runs, resume decisions and policies", t => {
   const f = fixture(t);
-  f.db.prepare(`INSERT INTO stage_runs SELECT 'failed-run',application_id,stage,parent_stage_run_id,'failed',input_json,persona_id,persona_text,skills_json,instructions,harness,model,
+  f.db.prepare(`INSERT INTO stage_runs SELECT 'failed-run',application_id,stage,parent_stage_run_id,'failed',input_json,prompt_id,prompt_text,skills_json,instructions,harness,model,
     tools_json,permissions_json,revision_hashes_json,settings_revision,NULL,NULL,NULL,?,available_at,dispatch_failures,auto_resumes,last_activity_at,created_at,updated_at,finished_at FROM stage_runs WHERE id=?`)
     .run(JSON.stringify({ error: "tool-only evidence" }), f.runId);
   f.db.prepare("INSERT INTO review_decisions SELECT 'resume-decision','resume-edit','resume-edit',subject_version,'deny',reason,before_json,after_json,settings_revision,created_at FROM review_decisions LIMIT 1").run();

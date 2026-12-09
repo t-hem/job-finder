@@ -12,7 +12,6 @@ import { AUTO_REASON } from "../src/reviews.js";
 import type { StructuredResume } from "../src/resume.js";
 import type { Settings } from "../src/settings.js";
 
-const personasDir = new URL("../personas/", import.meta.url).pathname;
 const TOKEN = "stages-fixture-token-0123456789";
 
 /**
@@ -58,7 +57,7 @@ function fixture(t: TestContext, options: { applications?: number; provider?: "f
     applications.push({ applicationId, snapshotId });
   }
   const current = store.current();
-  store.update(current.revision, { ...current.value, enabled: true, paused: false, personaDirectory: personasDir,
+  store.update(current.revision, { ...current.value, enabled: true, paused: false,
     reviews: { ...current.value.reviews, ...options.reviews },
     spawner: { ...current.value.spawner, provider: options.provider ?? "fake", ...options.spawner } });
   const api = async (url: string, payload?: unknown) => {

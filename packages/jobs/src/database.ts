@@ -7,7 +7,7 @@ import { schema, immutableTables, pendingSubmissions, questionsTable, scopedAnsw
  * from the old task/agent-run model) are refused rather than migrated: start a fresh data
  * directory and re-import the library.
  */
-export const SCHEMA_VERSION = 12;
+export const SCHEMA_VERSION = 13;
 /**
  * Runs `action` atomically. Nested calls join the enclosing transaction, so composite
  * workflow steps (accept a result, open its review, queue the next stage) commit together.
@@ -30,7 +30,7 @@ export function openDatabase(file:string): DatabaseSync {
       // Re-read under the write lock: another process may have just created it.
       const lockedVersion=Number(db.prepare("PRAGMA user_version").get()!["user_version"]);
       if(lockedVersion===SCHEMA_VERSION)return;
-      if(lockedVersion>=9 && lockedVersion<=11){
+      if(lockedVersion>=9 && lockedVersion<=12){
         // Two releases used version 10, one with questions and one with pending submissions.
         const tableExists=db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?");
         if(!tableExists.get("questions"))db.exec(questionsTable);
@@ -38,6 +38,9 @@ export function openDatabase(file:string): DatabaseSync {
         else if(!db.prepare("SELECT 1 FROM pragma_table_info('questions') WHERE name='scope'").get())
           db.exec("ALTER TABLE questions ADD COLUMN scope TEXT NOT NULL DEFAULT 'everywhere' CHECK(scope IN('everywhere','company','application'))");
         if(!tableExists.get("scoped_answers"))db.exec(scopedAnswersTable);
+        // Version 13: personas became stage prompts. Renaming also rewrites the triggers.
+        if(db.prepare("SELECT 1 FROM pragma_table_info('stage_runs') WHERE name='persona_id'").get())
+          db.exec("ALTER TABLE stage_runs RENAME COLUMN persona_id TO prompt_id; ALTER TABLE stage_runs RENAME COLUMN persona_text TO prompt_text;");
         if(!tableExists.get("stage_submissions")){
           db.exec(pendingSubmissions);
           db.exec("INSERT INTO stage_submissions SELECT id,NULL,0 FROM agent_sessions WHERE provider='switchboard' AND state='requested' AND external_id IS NULL");

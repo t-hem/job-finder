@@ -226,7 +226,7 @@ Answers page.
   letter): answered for one application only.
 
 A required per-company or per-application question without an answer starts an **answer
-questions** stage (`question-answerer` persona, `submit_answers` tool). The application waits
+questions** stage (`stage-prompts/answer`, `submit_answers` tool). The application waits
 with `answering_questions` while it runs.
 - **What the agent gets:** the posting, the application's résumé, its questions, and the whole
   form in order with the answers already given. Short text fields show only "(filled in)", so
@@ -235,7 +235,7 @@ with `answering_questions` while it runs.
   posting's request about what the answers say (start with a phrase), but it must never invent
   a fact.
 - **What it returns:** its answers are kept for that company or application and marked as the
-  agent's. Its declines, and every scoped question when no agent can start (no persona, another
+  agent's. Its declines, and every scoped question when no agent can start (no spawner, another
   stage in flight, the stage cancelled), wait for you on the Answers page under that company or
   application, and count in the badge.
 - **After it finishes:** the worker prepares the application again by itself. Questions that
@@ -418,7 +418,7 @@ library material is stored as immutable revisions:
 
 **PDF is deliberately deferred.** `/api/status` reports `pdf: false`. Rendering produces structured source plus
 exact text only, and the renderer accepts validated data — the model never writes
-arbitrary markup. Persona-driven first-pass assembly and full tailoring are step 7.
+arbitrary markup. Agent-driven first-pass assembly and full tailoring are step 7.
 
 ```sh
 node packages/jobs/acceptance/library.mjs
@@ -426,30 +426,27 @@ node packages/jobs/acceptance/library.mjs
 JOBS_BROWSER_EXECUTABLE=/absolute/path/to/chrome node packages/jobs/acceptance/library.mjs
 ```
 
-## Personas and agent invocation (step 7a)
+## Stage prompts and agent invocation (step 7a)
 
-The shared, machine-local persona convention and the jobs-owned invocation/tool contract
-are implemented, but **the personas and tools are placeholders**. `GET /api/personas`
-reports the configured directory (`personaDirectory` in settings, default
-`~/.switchboard/personas`), each persona's agent/model/tools/skills, per-persona errors,
-and the scoped tool catalogue. A malformed persona is reported
-without taking the list or the service down. This route never spawns an agent.
+Each agent stage runs from its **stage prompt**: `packages/jobs/stage-prompts/<stage>/prompt.md`
+(`assemble`, `edit`, `answer`), which names the harness, model, allowed tools and skills, plus
+the prompt. The service reads that folder directly; there is no setting and nothing to
+install. `GET /api/stage-prompts` lists them with their harness, model, tools and skills,
+any that fail to load, and the tool catalogue. A malformed prompt is reported without taking
+the list or the service down. This route never spawns an agent.
 
-**Read [PERSONAS.md](PERSONAS.md) for exactly what must be replaced or built for a real
-run**: real persona prose and a verified model id per machine. The tools reach the agent
-through the MCP run bridge ([AGENT-BRIDGE.md](AGENT-BRIDGE.md)), which enforces them on
-the server; the spawner must still be able to configure MCP for its harness.
-Placeholders ship in `packages/jobs/personas/` (`resume-assembler`, `resume-editor`,
-`question-answerer`); the live copies are machine-local under `~/.switchboard/personas/`
-and are never fleet-synced. Without a `question-answerer` there, per-company and
-per-application questions come straight to you.
+**Read [STAGE-PROMPTS.md](STAGE-PROMPTS.md) for what must still be replaced or built for a
+real run**: real prompt text and a verified model id (the models are placeholders). The
+tools reach the agent through the MCP run bridge ([AGENT-BRIDGE.md](AGENT-BRIDGE.md)),
+which enforces them on the server; the spawner must still be able to configure MCP for its
+harness.
 
 `src/worker.ts` is the service's single background worker. It holds the scheduler lease,
 runs discovery on its interval, and on every tick asks the stage engine (`src/stages.ts`) to
 start sessions for pending stages, up to `spawner.maxConcurrent`. Nothing is waited on or
 polled. A stage finishes when its agent's submit tool succeeds, so a service restart loses
 nothing and recovers nothing. Each stage is one row in `stage_runs` with a snapshot of its
-persona and inputs. Each attempt at it is a disposable session with its own token. The
+prompt and inputs. Each attempt at it is a disposable session with its own token. The
 lifecycle, resume after a crash or an exhausted agent, review policies and the stage
 history are described in [AGENT-BRIDGE.md](AGENT-BRIDGE.md).
 
@@ -462,7 +459,7 @@ Results are validated against the stage's exact snapshot, profile and template r
 - the saved version is rebuilt from stored data, never from the model's copy.
 
 ```sh
-node packages/jobs/acceptance/personas.mjs
+node packages/jobs/acceptance/stage-prompts.mjs
 ```
 
 ## Adapter contracts and swapping providers

@@ -231,23 +231,22 @@ const timer=setInterval(()=>{if(require("node:fs").existsSync(${JSON.stringify(g
   await wait(() => health(sbUrl), "intake startup");
   const config = { port: jobsPort, token: jobSecret, spawnerToken: app, allowedOrigins: [] };
   write(jobs, "service.json", config);
-  const personas = path.join(root, "personas");
-  fs.cpSync(fileURLToPath(new URL("../personas", import.meta.url)), personas, { recursive: true });
-  const manifest = path.join(personas, "resume-assembler", "manifest.md");
+  const prompts = path.join(root, "stage-prompts");
+  fs.cpSync(fileURLToPath(new URL("../stage-prompts", import.meta.url)), prompts, { recursive: true });
+  const assemblePrompt = path.join(prompts, "assemble", "prompt.md");
   fs.writeFileSync(
-    manifest,
-    fs.readFileSync(manifest, "utf8").replace(/^model: .+$/m, "model: fixture/draft"),
+    assemblePrompt,
+    fs.readFileSync(assemblePrompt, "utf8").replace(/^model: .+$/m, "model: fixture/draft"),
   );
   const file = path.join(jobs, "jobs.sqlite"),
     store = new SettingsStore(file),
-    services = createServices(config, store, jobs);
+    services = createServices(config, store, jobs, { stagePromptsDir: prompts });
   const settings = store.current();
   store.update(settings.revision, {
     ...settings.value,
     enabled: true,
     paused: false,
     mode: "draft",
-    personaDirectory: personas,
     spawner: { ...settings.value.spawner, baseUrl: "http://127.0.0.1:" + proxyPort, bridgeUrl: mcpUrl },
   });
   const profile = services.library.addProfile({

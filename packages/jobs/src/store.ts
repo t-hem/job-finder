@@ -14,7 +14,10 @@ export class SettingsStore {
   current(): SettingsRevision {
     const row = this.db.prepare("SELECT revision,created_at,value_json FROM settings_revisions ORDER BY revision DESC LIMIT 1").get();
     if (!row) throw new Error("Missing settings revision");
-    return {revision:Number(row["revision"]),updatedAt:String(row["created_at"]),value:JSON.parse(String(row["value_json"])) as Settings};
+    // Saved before stage prompts moved into the app, a revision may still name a persona
+    // directory; it is no longer a setting, so it is dropped as it is read.
+    const {personaDirectory:_retired,...value}=JSON.parse(String(row["value_json"])) as Settings & {personaDirectory?:string};
+    return {revision:Number(row["revision"]),updatedAt:String(row["created_at"]),value};
   }
   update(expectedRevision: number, value: Settings, actor = "operator"): SettingsRevision {
     this.db.exec("BEGIN IMMEDIATE");

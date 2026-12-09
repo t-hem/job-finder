@@ -4,6 +4,7 @@ Run the root setup, build, typecheck and test commands in README.md. Select an i
 
 ~~~sh
 node packages/jobs/acceptance/dashboard.mjs
+node packages/jobs/acceptance/stage-prompts.mjs
 node packages/jobs/acceptance/scheduling.mjs
 node packages/jobs/acceptance/review.mjs
 node packages/jobs/acceptance/rollout.mjs
