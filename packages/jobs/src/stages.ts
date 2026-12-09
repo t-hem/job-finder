@@ -197,7 +197,7 @@ export class StageEngine {
       return {sessionId,externalId:created.id};
     } catch(error){
       if(handle.spawner.receipt){
-        db.prepare("UPDATE agent_sessions SET error=? WHERE id=? AND state='requested'").run(error instanceof Error?error.message:"Submission uncertain",sessionId);
+        this.#deferSubmission(sessionId,error,"Submission uncertain");
         throw error;
       }
       const message = error instanceof Error ? error.message : String(error);
@@ -248,8 +248,20 @@ export class StageEngine {
         const request=JSON.parse(String(session.request_json)) as SpawnerCreateRequest;
         request.mcpServers=request.mcpServers!.map(server=>({...server,headers:{Authorization:"Bearer "+token}}));
         this.#acknowledge(session,(await spawner.create(request)).id);
-      }catch(error){db.prepare("UPDATE agent_sessions SET error=? WHERE id=? AND state='requested'").run(error instanceof Error?error.message:"Recovery pending",id);}
+      }catch(error){this.#deferSubmission(id,error,"Recovery pending");}
     }
+  }
+
+  /**
+   * A create that was refused or went unanswered stays in line here: recovery checks for a
+   * receipt and resends it. Switchboard's own retry delay, when it gives one, sets the next try
+   * (between 5 seconds and 30 minutes); otherwise the next check is a minute away.
+   */
+  #deferSubmission(sessionId:string,error:unknown,fallback:string){
+    const {db}=this.deps;
+    db.prepare("UPDATE agent_sessions SET error=? WHERE id=? AND state='requested'").run(error instanceof Error?error.message:fallback,sessionId);
+    const after=error instanceof AppError?error.retryAfterMs:undefined;
+    if(after!==undefined)db.prepare("UPDATE stage_submissions SET retry_at=? WHERE session_id=?").run(this.now()+Math.min(30*60_000,Math.max(5000,after)),sessionId);
   }
 
   /**

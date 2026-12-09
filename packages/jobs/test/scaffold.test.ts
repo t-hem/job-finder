@@ -132,6 +132,13 @@ test("Switchboard intake: a duplicate is the same task, a refusal says why, and 
  next=Response.json({error:"Missing required fields: model",missing:["model"]},{status:400});
  await assert.rejects(adapter.create(request),/\(400\): Missing required fields: model \(missing model\)/);
  await assert.rejects(adapter.create({...request,model:" "}),/needs a model/);
+ // At capacity: a refusal with a reason and Switchboard's own retry delay, not a queued 202.
+ next=Response.json({error:"Not started",reason:"Application concurrency limit reached"},{status:429,headers:{"Retry-After":"45"}});
+ const refused=await adapter.create(request).catch(e=>e);
+ assert.match(refused.message,/\(429\): Not started: Application concurrency limit reached/);
+ assert.equal(refused.retryAfterMs,45000);
+ next=Response.json({error:"Cooling down",retryAfterMs:12000},{status:503});
+ assert.equal((await adapter.create(request).catch(e=>e)).retryAfterMs,12000);
  next=Response.json({id:"t-1",status:"running"},{status:200});
  assert.deepEqual(await adapter.receipt("session-1"),{id:"t-1",status:"running"});
  next=new Response(null,{status:204});

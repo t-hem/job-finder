@@ -127,6 +127,8 @@ function stageView(db: DatabaseSync, engine: StageEngine, settings: Settings, ru
   const id = String(run["id"]);
   const session = db.prepare("SELECT id,sequence,provider,state,external_id,created_at FROM agent_sessions WHERE stage_run_id=? ORDER BY sequence DESC LIMIT 1").get(id) as Row | undefined;
   const failure = db.prepare("SELECT error FROM agent_sessions WHERE stage_run_id=? AND state='failed' ORDER BY sequence DESC LIMIT 1").get(id) as Row | undefined;
+  // A create Switchboard refused (or never answered) waits here and is resent by itself.
+  const queued = db.prepare("SELECT s.error,p.retry_at FROM agent_sessions s JOIN stage_submissions p ON p.session_id=s.id WHERE s.stage_run_id=? AND s.state='requested' AND s.error IS NOT NULL ORDER BY s.sequence DESC LIMIT 1").get(id) as Row | undefined;
   const calls = Number((db.prepare("SELECT count(*) AS n FROM tool_events WHERE stage_run_id=?").get(id) as Row)["n"]);
   const last = run["last_activity_at"] === null ? null : Number(run["last_activity_at"]);
   const idle = run["state"] === "dispatched" && (last ?? 0) < engine.now() - settings.spawner.idleMinutes * 60_000;
@@ -135,7 +137,8 @@ function stageView(db: DatabaseSync, engine: StageEngine, settings: Settings, ru
     sessions: session ? Number(session["sequence"]) : 0, session: session ?? null, toolCalls: calls,
     dispatchFailures: Number(run["dispatch_failures"]), lastError: failure?.["error"] ?? null,
     nextAttemptAt: run["state"] === "pending" ? new Date(Number(run["available_at"])).toISOString() : null,
-    resumeVersionId: run["resume_version_id"] ?? null };
+    resumeVersionId: run["resume_version_id"] ?? null,
+    notStarted: queued ? { reason: String(queued["error"]), retryAt: new Date(Number(queued["retry_at"])).toISOString() } : null };
 }
 
 /** One stage history row, as the client shows it. */

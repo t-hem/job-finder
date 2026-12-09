@@ -276,6 +276,7 @@ async function applicationPage(id) {
       h('p', {}, pill(agent.state, agent.idle ? 'bad' : 'warn'), ` session ${agent.sessions || '—'} · ${agent.toolCalls} tool calls · last activity ${when(agent.lastActivityAt)}`,
         agent.nextAttemptAt && agent.dispatchFailures ? ` · next try ${when(agent.nextAttemptAt)}` : ''),
       agent.lastError ? h('p', { class: 'muted' }, agent.lastError) : null,
+      agent.notStarted ? h('p', { class: 'muted' }, `Not started yet: ${agent.notStarted.reason}. Trying again ${when(agent.notStarted.retryAt)}.`) : null,
       stageControls(agent)) : null,
 
     h('h2', {}, 'Stage history'), history,

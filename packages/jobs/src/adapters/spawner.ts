@@ -99,15 +99,25 @@ export class SwitchboardSpawner implements AgentSpawner {
       throw new AppError("spawner_protocol","Switchboard reported a duplicate without the original task",502);
     }
     if (!response.ok) {
-      const body = await response.json().catch(()=>null) as {error?:unknown;missing?:unknown}|null;
-      const why = typeof body?.error==="string" ? `: ${body.error.slice(0,300)}` : "";
+      const body = await response.json().catch(()=>null) as {error?:unknown;reason?:unknown;missing?:unknown;retryAfterMs?:unknown}|null;
+      const why = [body?.error,body?.reason].filter((x):x is string=>typeof x==="string"&&!!x).map(x=>x.slice(0,300)).join(": ");
       const missingFields = Array.isArray(body?.missing) ? ` (missing ${body!.missing.join(", ")})` : "";
-      throw new AppError(response.status===401?"spawner_auth":response.status>=500?"spawner_unavailable":"spawner_rejected",
-        `Spawner rejected the request (${response.status})${why}${missingFields}`,503);
+      throw new AppError(response.status===401?"spawner_auth":response.status>=500||response.status===429?"spawner_unavailable":"spawner_rejected",
+        `Switchboard refused the request (${response.status})${why?": "+why:""}${missingFields}`,503,[],retryAfter(response,body?.retryAfterMs));
     }
     if (response.status === 204) return null;
     try { return await response.json(); } catch { throw new AppError("spawner_protocol","Invalid spawner response",502); }
   }
+}
+/** Switchboard's own retry delay: `Retry-After` (seconds or a date), else `retryAfterMs` in the body. */
+export function retryAfter(response:Response, bodyMs:unknown):number|undefined {
+  const header=response.headers.get("retry-after");
+  if(header){
+    const seconds=Number(header);
+    const ms=Number.isFinite(seconds)?seconds*1000:Date.parse(header)-Date.now();
+    if(Number.isFinite(ms)&&ms>=0)return ms;
+  }
+  return typeof bodyMs==="number"&&Number.isFinite(bodyMs)&&bodyMs>=0?bodyMs:undefined;
 }
 /** Wraps fetch so every request and its response (or failure) reaches the exchange log. */
 function logged(request: typeof fetch, onExchange: (exchange: SpawnerExchange) => void): typeof fetch {

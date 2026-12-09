@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { AppError } from "../src/errors.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -373,6 +374,25 @@ test("the spawner gets one generic request per session, and every exchange is lo
   const stage = (await f.api(`/api/stages/${id}`)).body;
   assert.equal(stage.sessions.length, 1);
   assert.equal(stage.stage.state, "dispatched");
+});
+
+test("a refused create waits for Switchboard's retry delay and shows why on the application",async t=>{
+  const f=fixture(t);
+  const handle=f.engine.deps.spawner()!;
+  let refuse=true;
+  Object.assign(handle.spawner,{receipt:async()=>null});
+  f.spawner.onCreate=()=>{if(refuse)throw new AppError("spawner_unavailable","Switchboard refused the request (429): Application concurrency limit reached",503,[],120000);};
+  const id=await f.tailor();
+  await f.engine.dispatch();
+  const work=(await f.api(`/api/work/${f.stage(id).application_id}`)).body;
+  assert.match(work.agent.notStarted.reason,/concurrency limit/);
+  assert.equal(work.needsYou,false,"Switchboard's queue is not the operator's job");
+  f.advance(61000);await f.engine.dispatch();
+  assert.equal(f.spawner.created.length,1,"not before Switchboard's two minutes");
+  refuse=false;f.advance(60000);await f.engine.dispatch();
+  assert.equal(f.spawner.created.length,2);
+  assert.deepEqual(f.spawner.created[1],f.spawner.created[0],"the identical request, same key");
+  assert.equal((await f.api(`/api/work/${f.stage(id).application_id}`)).body.agent.notStarted,null);
 });
 
 test("line diff marks added and removed prose", () => {

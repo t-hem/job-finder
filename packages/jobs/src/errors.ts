@@ -1,6 +1,8 @@
 export class AppError extends Error {
   constructor(readonly code: string, message: string, readonly status = 400,
-    readonly fields: {path: string; message: string}[] = []) {
+    readonly fields: {path: string; message: string}[] = [],
+    /** A remote service's own "try again in" (Retry-After or retryAfterMs), when it gave one. */
+    readonly retryAfterMs?: number) {
     super(message);
   }
 }
