@@ -27,7 +27,7 @@ function preRelease(file:string,version:number) {
 }
 test('a new database gets the whole schema; pre-release layouts are refused untouched', t => {
   const {root,store}=fixture(t);
-  assert.equal(store.db.prepare("PRAGMA user_version").get()!.user_version,11);
+  assert.equal(store.db.prepare("PRAGMA user_version").get()!.user_version,12);
   assert.equal(store.current().revision,1);
   assert.throws(()=>store.db.exec("UPDATE settings_revisions SET actor='changed'"),/immutable/);
   for(const version of [1,8]){
@@ -59,7 +59,7 @@ test("both version 10 layouts upgrade without rebuilding the existing table", t=
     old.close();
     const upgraded=new SettingsStore(file);
     try {
-      assert.equal(upgraded.db.prepare("PRAGMA user_version").get()!.user_version,11);
+      assert.equal(upgraded.db.prepare("PRAGMA user_version").get()!.user_version,12);
       for(const name of [existing,missing,"migration_marker"]){
         assert.ok(upgraded.db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(name));
       }

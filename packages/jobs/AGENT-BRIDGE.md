@@ -1,6 +1,6 @@
 # Stages, sessions and the MCP bridge
 
-Agent work is split into **stages** (`assemble`, `edit`, …). This app holds all state; the
+Agent work is split into **stages** (`assemble`, `edit`, `answer`, …). This app holds all state; the
 work happens in whatever harness the spawner starts. Nothing here holds a process, a thread
 or a poll loop per agent.
 
@@ -29,7 +29,7 @@ or a poll loop per agent.
   - Every tool call is in `tool_events`, and the draft is rebuilt by replaying them.
   - `get_task` reports progress: the session number, earlier calls, and a draft preview.
   - This covers an agent that ran out of tokens and picks up tomorrow, and a crashed PTY.
-- **Completion:** the stage's submit tool (`finalize_resume`, `submit_edits`) does all of
+- **Completion:** the stage's submit tool (`finalize_resume`, `submit_edits`, `submit_answers`) does all of
   the following in one transaction:
   - validates the result against the stage's stored inputs;
   - stores the result;
@@ -52,6 +52,7 @@ or a poll loop per agent.
 |---|---|
 | assemble | `get_task`, `list_templates`, `find_bullets`, `select_bullet`, `order_sections`, `render_preview`, **`finalize_resume`** |
 | edit | `get_task`, **`get_assembled_resume`**, **`submit_edits`** |
+| answer | `get_task`, **`submit_answers`** (every question answered or declined; it stores the answers per company or application, and the worker then prepares the application again) |
 
 ## Reviews
 

@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
 
 const chrome = process.env.JOBS_BROWSER_EXECUTABLE;
 if (!chrome) { console.log('SKIP: set JOBS_BROWSER_EXECUTABLE to run the Ashby acceptance'); process.exit(0); }
-const { atsService, resumeText } = await import('./ats-support.mjs');
+const { atsService, resumeText, answerAs } = await import('./ats-support.mjs');
 
 const PHONE = '4b71793a-c95c-4cc9-9d06-02e6ef7c5777', YEARS = '3080cfba-13cc-4441-94b9-159da1278e66', WHY = '0086e069-bc0c-467b-8d38-c3f023146e79';
 const entry = (path, label, input, required = true) =>
@@ -104,7 +104,7 @@ try {
   assert.deepEqual([asked['Do you have a minimum of 7 years of experience building software?'].answerType, asked['Do you have a minimum of 7 years of experience building software?'].options], ['radio', ['Yes', 'No']]);
   assert.doesNotMatch(waiting.body.detail, /SMS/, 'the consent is optional');
   bank.answer(asked['Do you have a minimum of 7 years of experience building software?'].id, 'Yes');
-  bank.answer(asked['Why do you want to work here?'].id, 'Because the fixtures are excellent.');
+  answerAs(bank, asked['Why do you want to work here?'], 'Because the fixtures are excellent.');
 
   const draft = await api(`/api/applications/${apps.sent}/prepare`, { adapterId: 'ashby', formUrl, answers });
   assert.equal(draft.body.state, 'draft', JSON.stringify(draft.body));

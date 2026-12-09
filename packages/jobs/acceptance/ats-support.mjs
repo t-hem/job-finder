@@ -14,6 +14,17 @@ const { FetchHttpClient } = await import('../dist/net.js');
 const { QuestionBank } = await import('../dist/questions.js');
 const { buildServer } = await import('../dist/server.js');
 
+/**
+ * Answers a question as you would on the Answers page: once when it holds everywhere, else for
+ * each company or application that is waiting on it (no answering agent runs here).
+ */
+export function answerAs(bank, question, answer) {
+  const current = bank.get(question.id);
+  if (current.scope === 'everywhere') return bank.answer(question.id, answer);
+  const waiting = bank.scopedAnswers(question.id).filter(entry => entry.answer === null);
+  if (!waiting.length) throw new Error(`Nothing is waiting on "${current.question}" (${current.scope})`);
+  for (const entry of waiting) bank.answerScoped(question.id, { scopeKey: entry.scopeKey, answer, by: 'you' });
+}
 export const resumeText = 'Ada Lovelace\nEngineer\n- Shipped fixtures\n';
 
 /** A jobs service with one application per name, each with a capture and a selected résumé. */

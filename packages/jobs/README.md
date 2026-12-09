@@ -214,6 +214,37 @@ in the Answers badge. If a required one is unanswered, preparation stops with an
 needs is answered, the application is prepared again by itself, one at a time, while jobs are
 enabled and not paused (otherwise continue it from its page). Any change to an answer changes
 the preparation key, so a draft filled from an older answer is never reused.
+
+**Scopes and the answering agent** (`answering.ts`, the `scoped_answers` table). Each question has
+a scope, and a new one gets it from its wording (`defaultScope`); you can change it on the
+Answers page.
+- **Everywhere** (the default): one answer for every form, such as a notice period. These are
+  always yours to answer.
+- **Per company** ("Why do you want to work here?", "Why GitLab?"): one answer per employer,
+  kept under the company's name and reused for its other roles.
+- **Per application** (a phrase or keyword the posting asks for, "Why this role?", a cover
+  letter): answered for one application only.
+
+A required per-company or per-application question without an answer starts an **answer
+questions** stage (`question-answerer` persona, `submit_answers` tool). The application waits
+with `answering_questions` while it runs.
+- **What the agent gets:** the posting, the application's résumé, its questions, and the whole
+  form in order with the answers already given. Short text fields show only "(filled in)", so
+  contact details are not sent.
+- **What it must do:** answer each question or decline it with a reason. It may follow a
+  posting's request about what the answers say (start with a phrase), but it must never invent
+  a fact.
+- **What it returns:** its answers are kept for that company or application and marked as the
+  agent's. Its declines, and every scoped question when no agent can start (no persona, another
+  stage in flight, the stage cancelled), wait for you on the Answers page under that company or
+  application, and count in the badge.
+- **After it finishes:** the worker prepares the application again by itself. Questions that
+  hold everywhere were never the agent's, and still wait for you as before.
+
+Optional scoped questions go to the agent only along with required ones, and declining one
+does not block anything. The agent's answers are in the prepared form, which is reviewed as
+the application is.
+
 **Lever** (`src/adapters/lever.ts`): discovery from the public postings API
 (`api.lever.co/v0/postings/<site>`, `region: "eu"` for `api.eu.lever.co`), paged 100 at a time
 with a resumable cap; applying through the hosted form at `/apply` (a posting URL is turned
@@ -408,8 +439,10 @@ without taking the list or the service down. This route never spawns an agent.
 run**: real persona prose and a verified model id per machine. The tools reach the agent
 through the MCP run bridge ([AGENT-BRIDGE.md](AGENT-BRIDGE.md)), which enforces them on
 the server; the spawner must still be able to configure MCP for its harness.
-Placeholders ship in `packages/jobs/personas/`; the live copies are machine-local under
-`~/.switchboard/personas/` and are never fleet-synced.
+Placeholders ship in `packages/jobs/personas/` (`resume-assembler`, `resume-editor`,
+`question-answerer`); the live copies are machine-local under `~/.switchboard/personas/`
+and are never fleet-synced. Without a `question-answerer` there, per-company and
+per-application questions come straight to you.
 
 `src/worker.ts` is the service's single background worker. It holds the scheduler lease,
 runs discovery on its interval, and on every tick asks the stage engine (`src/stages.ts`) to

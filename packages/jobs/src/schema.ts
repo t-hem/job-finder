@@ -18,7 +18,22 @@ export const questionsTable = `CREATE TABLE questions (
  match_key TEXT NOT NULL UNIQUE,
  answer_json TEXT CHECK(answer_json IS NULL OR json_valid(answer_json)),
  seen_in_json TEXT CHECK(seen_in_json IS NULL OR json_valid(seen_in_json)),
- created_at TEXT NOT NULL, updated_at TEXT NOT NULL, answered_at TEXT
+ created_at TEXT NOT NULL, updated_at TEXT NOT NULL, answered_at TEXT,
+ scope TEXT NOT NULL DEFAULT 'everywhere' CHECK(scope IN('everywhere','company','application'))
+);`;
+/**
+ * Answers that hold for one company or one application only (a question whose scope is not
+ * `everywhere`). A row with no answer and a `declined` reason is one the answering agent
+ * would not answer; it waits for you.
+ */
+export const scopedAnswersTable = `CREATE TABLE scoped_answers (
+ question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+ scope TEXT NOT NULL CHECK(scope IN('company','application')), scope_key TEXT NOT NULL CHECK(length(scope_key)>0),
+ label TEXT NOT NULL,
+ answer_json TEXT CHECK(answer_json IS NULL OR json_valid(answer_json)),
+ answered_by TEXT NOT NULL, declined TEXT, stage_run_id TEXT REFERENCES stage_runs(id),
+ created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+ PRIMARY KEY(question_id,scope,scope_key)
 );`;
 export const schema = `
 CREATE TABLE settings_revisions (
@@ -165,6 +180,7 @@ CREATE TABLE application_attempts (
  receipt_hash BLOB REFERENCES receipts(hash), receipt_screenshot_hash BLOB REFERENCES screenshots(hash), created_at TEXT NOT NULL
 );
 ${questionsTable}
+${scopedAnswersTable}
 CREATE TABLE review_decisions (
  id TEXT PRIMARY KEY NOT NULL, subject_type TEXT NOT NULL, subject_id TEXT NOT NULL, subject_version TEXT NOT NULL,
  decision TEXT NOT NULL CHECK(decision IN('approve','deny','request_changes')), reason TEXT,

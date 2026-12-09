@@ -13,6 +13,7 @@ import type { SettingsStore } from "./store.js";
 import type { ReviewPolicy, Settings } from "./settings.js";
 import { snapshotPersona } from "./personas.js";
 import type { AgentSpawner, SpawnerCreateRequest } from "./adapters/spawner.js";
+import { answerInstructions, storeAnswers, type AnswerResult, type AnswerTask } from "./answering.js";
 
 /**
  * The stage lifecycle. A stage run is one unit of agent work for one application, with its
@@ -30,8 +31,10 @@ import type { AgentSpawner, SpawnerCreateRequest } from "./adapters/spawner.js";
  * tool calls. Receipt lookup reconciles an uncertain create or checks an idle task before replacement.
  */
 
-export type StageName = "assemble" | "edit";
-export type StageInput = { applicationId: string; jobSnapshotId: string; profileRevisionId: string; templateRevisionId: string; parentResumeId?: string };
+export type StageName = "assemble" | "edit" | "answer";
+/** A résumé stage names its profile and template; an answering stage carries its questions. */
+export type StageInput = { applicationId: string; jobSnapshotId: string; profileRevisionId?: string; templateRevisionId?: string; parentResumeId?: string;
+  answering?: AnswerTask };
 export type StageDefinition = { name: StageName; label: string; persona: string; finishTool: string; next: StageName | null;
   /** Which review policy applies to this stage's output, if it is reviewed at all. */
   review: "resume" | null };
@@ -40,6 +43,8 @@ export const STAGES: Record<StageName, StageDefinition> = {
   // Assembly only feeds the edit stage, so its output is never reviewed on its own.
   assemble: { name: "assemble", label: "Assemble résumé", persona: "resume-assembler", finishTool: "finalize_resume", next: "edit", review: null },
   edit: { name: "edit", label: "Edit résumé", persona: "resume-editor", finishTool: "submit_edits", next: null, review: "resume" },
+  // Its answers are part of the prepared form, which is reviewed (or not) as the application.
+  answer: { name: "answer", label: "Answer questions", persona: "question-answerer", finishTool: "submit_answers", next: null, review: null },
 };
 export const isStage = (value: unknown): value is StageName => typeof value === "string" && Object.hasOwn(STAGES, value);
 export const ACTIVE_STATES = ["pending", "dispatched"];
@@ -79,7 +84,7 @@ export class StageEngine {
    * Starts tailoring for an application. Idempotent while work is in flight: an application
    * already being tailored returns its active stage instead of starting a second chain.
    */
-  tailor(input: Omit<StageInput, "parentResumeId">): { stageRunId: string; created: boolean } {
+  tailor(input: Omit<StageInput, "parentResumeId" | "answering"> & { profileRevisionId: string; templateRevisionId: string }): { stageRunId: string; created: boolean } {
     const { db } = this.deps;
     return transaction(db, () => {
       if (!db.prepare("SELECT 1 FROM applications WHERE id=?").get(input.applicationId)) throw new AppError("application_missing", "Application not found", 404);
@@ -91,7 +96,22 @@ export class StageEngine {
     });
   }
 
-  #create(stage: StageName, input: StageInput, parentId: string | null): string {
+  /**
+   * Starts an answering stage for an application's form questions. An answering stage already
+   * in flight is returned instead; any other stage in flight is refused (the questions then
+   * wait for you).
+   */
+  answer(input: { applicationId: string; jobSnapshotId: string; task: AnswerTask }): { stageRunId: string; created: boolean } {
+    const { db } = this.deps;
+    return transaction(db, () => {
+      const active = db.prepare(`SELECT id,stage FROM stage_runs WHERE application_id=? AND state IN('pending','dispatched') ORDER BY created_at DESC LIMIT 1`).get(input.applicationId);
+      if (active?.["stage"] === "answer") return { stageRunId: String(active["id"]), created: false };
+      if (active) throw new AppError("stage_active", `This application already has a ${String(active["stage"])} stage in flight`, 409);
+      return { stageRunId: this.#create("answer", { applicationId: input.applicationId, jobSnapshotId: input.jobSnapshotId, answering: input.task }, null, "preparation"), created: true };
+    });
+  }
+
+  #create(stage: StageName, input: StageInput, parentId: string | null, by?: string): string {
     const { db } = this.deps;
     const { revision, value: settings } = this.settings();
     const definition = STAGES[stage];
@@ -104,7 +124,7 @@ export class StageEngine {
       snapshot.persona.body, JSON.stringify(snapshot.skills.map(skill => ({ id: skill.id, text: skill.body }))), snapshot.taskFileText,
       snapshot.persona.harness, snapshot.persona.model, JSON.stringify(snapshot.persona.tools), JSON.stringify(snapshot.persona.permissions),
       JSON.stringify(snapshot.revisionHashes), revision, this.now(), time, time);
-    enterStage(db, { applicationId: input.applicationId, stage, by: parentId ? "previous stage" : "you", stageRunId: id, at: this.now() });
+    enterStage(db, { applicationId: input.applicationId, stage, by: by ?? (parentId ? "previous stage" : "you"), stageRunId: id, at: this.now() });
     event(db, "stage.created", "application", input.applicationId, { stageRunId: id, stage, parentStageRunId: parentId }, this.now());
     return id;
   }
@@ -343,7 +363,7 @@ export class StageEngine {
     const edits = result.edits ?? [];
     const text = renderText(result.structured);
     const persisted = renderer.persist({
-      jobSnapshotId: input.jobSnapshotId, profileId: input.profileRevisionId, templateId: input.templateRevisionId,
+      jobSnapshotId: input.jobSnapshotId, profileId: input.profileRevisionId!, templateId: input.templateRevisionId!,
       structured: result.structured, selectedBullets: result.selectedBullets, text,
       phase: stage === "assemble" ? "build" : "edit", stageRunId, parentResumeId: input.parentResumeId ?? null,
       edits: stage === "edit" ? { edits, diff: lineDiff(input.parentResumeId ? renderer.get(input.parentResumeId)?.text ?? "" : "", text) } : {},
@@ -362,6 +382,32 @@ export class StageEngine {
     if (definition.review) this.#review(current, definition.review, persisted, edits);
     if (definition.next) this.#create(definition.next, { ...input, parentResumeId: persisted.resumeVersionId }, stageRunId);
     return { resumeVersionId: persisted.resumeVersionId, closed };
+  }
+
+  /**
+   * Completes an answering stage: its answers are kept under their company or application,
+   * its declines wait for you, and the stage is done, in the caller's transaction. Preparation
+   * continues afterwards (continueAfterAnswering). Returns the sessions to close.
+   */
+  completeAnswers(run: Row, result: AnswerResult): { closed: Row[]; answered: number; declined: number } {
+    const { db } = this.deps;
+    const stageRunId = String(run["id"]), input = this.input(run);
+    const current = this.get(stageRunId)!;
+    if (!ACTIVE_STATES.includes(String(current["state"]))) throw new AppError("bridge_closed", "This stage no longer accepts a result", 410);
+    if (current["result_json"] !== null) throw new AppError("result_submitted", "This stage's result was already submitted; you are done");
+    if (!input.answering) throw new AppError("invalid_agent_output", "This stage has no questions to answer");
+    const time = this.iso();
+    db.prepare("UPDATE stage_runs SET result_json=?,result_at=? WHERE id=?").run(JSON.stringify(result), time, stageRunId);
+    const stored = storeAnswers(db, input.answering, result, stageRunId, this.now);
+    const closed = db.prepare("SELECT * FROM agent_sessions WHERE stage_run_id=? AND state IN('requested','open')").all(stageRunId) as Row[];
+    db.prepare("UPDATE agent_sessions SET state='closed',closed_at=? WHERE stage_run_id=? AND state IN('requested','open')").run(time, stageRunId);
+    db.prepare("UPDATE stage_runs SET state='done',outcome_json=?,finished_at=?,updated_at=? WHERE id=?").run(JSON.stringify(stored), time, time, stageRunId);
+    const session = db.prepare("SELECT sequence,provider FROM agent_sessions WHERE stage_run_id=? AND state='closed' ORDER BY sequence DESC LIMIT 1").get(stageRunId) as Row | undefined;
+    finishStage(db, { applicationId: input.applicationId, stageRunId, outcome: "done",
+      producedBy: `agent ${String(run["harness"])}/${String(run["model"])}${session ? ` (session ${String(session["sequence"])}${session["provider"] === "manual" ? ", pasted" : ""})` : ""}`,
+      result: `${result.answers.length} answered, ${result.declined.length} declined`, resultData: result, at: this.now() });
+    event(db, "stage.done", "application", input.applicationId, { stageRunId, stage: "answer", ...stored }, this.now());
+    return { closed, ...stored };
   }
 
   #review(run: Row, kind: "resume", persisted: { resumeVersionId: string; textHash: string; text: string }, edits: unknown[]): void {
@@ -426,6 +472,10 @@ export class StageEngine {
   // ---------- instructions ----------
 
   #instructions(stage: StageName, input: StageInput): string {
+    if (stage === "answer") {
+      if (!input.answering) throw new AppError("answer_task_missing", "An answering stage needs its questions", 400);
+      return answerInstructions(this.deps.db, input.jobSnapshotId, input.answering);
+    }
     const snapshot = this.deps.db.prepare("SELECT s.description_text,j.title,j.company FROM job_snapshots s JOIN jobs j ON j.id=s.job_id WHERE s.id=?")
       .get(input.jobSnapshotId) as Row | undefined;
     if (!snapshot) throw new AppError("snapshot_missing", "The job capture no longer exists", 409);
@@ -449,7 +499,8 @@ export function openingPrompt(stage: StageName, stageRunId: string, resumed: boo
 export function checkResult(deps: { db: DatabaseSync; library: Library; renderer: ResumeRenderer }, stage: StageName, input: StageInput, result: unknown): AgentResult {
   const { db, library, renderer } = deps;
   const job = db.prepare("SELECT s.description_text,j.title FROM job_snapshots s JOIN jobs j ON j.id=s.job_id WHERE s.id=?").get(input.jobSnapshotId) as Row | undefined;
-  const profile = library.profile(input.profileRevisionId), template = library.template(input.templateRevisionId);
+  if (stage === "answer") throw new AppError("invalid_agent_output", "An answering stage submits answers, not a résumé");
+  const profile = input.profileRevisionId ? library.profile(input.profileRevisionId) : null, template = input.templateRevisionId ? library.template(input.templateRevisionId) : null;
   if (!job || !profile || !template) throw new AppError("invalid_agent_output", "The stage's capture, profile or template revision no longer exists");
   const parent = input.parentResumeId ? renderer.get(input.parentResumeId) : null;
   if (stage === "edit" && !parent) throw new AppError("invalid_agent_output", "The edit stage has no assembled resume to compare against");

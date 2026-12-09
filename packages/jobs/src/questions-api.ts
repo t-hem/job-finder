@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import type { Services } from "./services.js";
-import { QuestionBank } from "./questions.js";
+import { QuestionBank, SCOPES, companyKey, type Scope } from "./questions.js";
+import { AppError } from "./errors.js";
 import { continueHandoff } from "./applications-api.js";
 import { event } from "./events.js";
 
@@ -19,9 +20,10 @@ export async function continueAnswered(services: Services): Promise<string[]> {
   const waiting = db.prepare("SELECT subject_id,context_json FROM attention_items WHERE subject_type='application-handoff' AND state='open' ORDER BY created_at").all() as Record<string, unknown>[];
   const continued: string[] = [];
   for (const item of waiting) {
-    const context = JSON.parse(String(item["context_json"])) as { code?: string; questionIds?: number[] };
+    const context = JSON.parse(String(item["context_json"])) as { code?: string; questionIds?: number[]; needs?: { questionId: number; scope?: Scope; scopeKey?: string | null }[] };
     if (context.code !== "unanswered_questions") continue;
-    if (!(context.questionIds ?? []).every(id => { const question = bank.get(id); return question === null || question.answer !== null; })) continue;
+    const needs = context.needs ?? (context.questionIds ?? []).map(questionId => ({ questionId }));
+    if (!needs.every(need => bank.isAnswered(need))) continue;
     const applicationId = String(item["subject_id"]);
     try {
       await continueHandoff(services, applicationId, { code: "unanswered_questions", note: "Its questions are answered now" });
@@ -41,9 +43,18 @@ export function questionsRoutes(app: FastifyInstance, services: Services): void 
   // Answering can unblock applications; that work runs after the response, one pass at a time.
   const kick = () => { continuing = continuing.then(() => continueAnswered(services)).catch(() => undefined); };
 
+  // Each question with its per-company or per-application answers (and those waiting).
   app.get("/api/questions", async () => {
     const questions = bank();
-    return { questions: questions.list(), unanswered: questions.unansweredCount() };
+    return { questions: questions.list().map(question => ({ ...question, scoped: questions.scopedAnswers(question.id).filter(entry => entry.scope === question.scope) })),
+      unanswered: questions.unansweredCount() };
+  });
+  app.put<{ Params: { id: string }; Body: { scope: Scope } }>("/api/questions/:id/scope", {
+    schema: { body: { type: "object", additionalProperties: false, required: ["scope"], properties: { scope: { enum: [...SCOPES] } } } },
+  }, async req => {
+    const question = bank().setScope(Number(req.params.id), req.body.scope);
+    kick();
+    return { question };
   });
   app.post<{ Body: { question: string; answerType: string; options?: string[]; answer?: string | string[] | null } }>("/api/questions", {
     schema: { body: { type: "object", additionalProperties: false, required: ["question", "answerType"], properties: {
@@ -56,15 +67,33 @@ export function questionsRoutes(app: FastifyInstance, services: Services): void 
     if (saved.answer !== null) kick();
     return { question: saved, created };
   });
-  app.put<{ Params: { id: string }; Body: { answer: string | string[] | null } }>("/api/questions/:id/answer", {
-    schema: { body: { type: "object", additionalProperties: false, required: ["answer"], properties: { answer: answerSchema } } },
+  // Without a scope key, the answer that holds everywhere; with one, the answer for that
+  // company (its name) or application (its id), as the question is scoped.
+  app.put<{ Params: { id: string }; Body: { answer: string | string[] | null; scopeKey?: string } }>("/api/questions/:id/answer", {
+    schema: { body: { type: "object", additionalProperties: false, required: ["answer"], properties: { answer: answerSchema, scopeKey: { type: "string", minLength: 1, maxLength: 500 } } } },
   }, async req => {
-    const question = bank().answer(Number(req.params.id), req.body.answer);
-    if (question.answer !== null) kick();
-    return { question };
+    const questions = bank(), id = Number(req.params.id);
+    if (req.body.scopeKey === undefined) {
+      const question = questions.answer(id, req.body.answer);
+      if (question.answer !== null) kick();
+      return { question };
+    }
+    const question = questions.get(id);
+    if (!question) throw new AppError("question_missing", "No such question", 404);
+    const scopeKey = question.scope === "company" ? companyKey(req.body.scopeKey) : req.body.scopeKey;
+    const label = question.scope === "application" ? applicationLabel(services, scopeKey) : (question.scope === "company" ? req.body.scopeKey.trim() : undefined);
+    const answer = questions.answerScoped(id, { scopeKey, label, answer: req.body.answer, by: "you" });
+    if (answer) kick();
+    return { question: questions.get(id), answer };
   });
   app.delete<{ Params: { id: string } }>("/api/questions/:id", async (req, reply) => {
     bank().remove(Number(req.params.id));
     return reply.code(204).send();
   });
+}
+
+function applicationLabel(services: Services, applicationId: string): string {
+  const row = services.db.prepare("SELECT j.company,j.title FROM applications a JOIN jobs j ON j.id=a.job_id WHERE a.id=?").get(applicationId) as Record<string, unknown> | undefined;
+  if (!row) throw new AppError("application_missing", "No such application", 404);
+  return `${String(row["company"])} — ${String(row["title"])}`;
 }

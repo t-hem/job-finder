@@ -71,11 +71,11 @@ test("resolving a form adds unseen questions, fills answered ones, and lets an e
   bank.answer(first.id, "Ada");
   const langs = bank.add({ question: "Languages", answerType: "checkboxes", options: ["fr", "en"] }).question;
   bank.answer(langs.id, ["en"]);
-  const resolved = bank.resolve(fields, { cover: "Thanks" }, { adapterId: "fixture-form", host: "jobs.example", applicationId: null });
+  const resolved = bank.resolve(fields, { cover: "Thanks" }, { adapterId: "fixture-form", host: "jobs.example", applicationId: null }, { applicationId: "app-0", company: "Acme" });
   assert.deepEqual(resolved.answers, { first_name: "Ada", langs: JSON.stringify(["en"]), cover: "Thanks" });
   assert.deepEqual(resolved.unanswered, [], "the textarea was answered for this application, so it is not asked");
   assert.deepEqual(resolved.added, []);
-  const again = bank.resolve([{ name: "why", label: "Why us?", type: "textarea", required: true }], {}, { adapterId: "fixture-form", host: "jobs.example", applicationId: "app-1" });
+  const again = bank.resolve([{ name: "why", label: "Why us?", type: "textarea", required: true }], {}, { adapterId: "fixture-form", host: "jobs.example", applicationId: "app-1" }, { applicationId: "app-1", company: "Acme" });
   assert.equal(again.added.length, 1);
   assert.deepEqual(again.unanswered.map(entry => [entry.field, entry.required]), [["why", true]]);
   assert.deepEqual(bank.get(again.added[0]!)!.seenIn, { adapterId: "fixture-form", host: "jobs.example", applicationId: "app-1", field: "why" });

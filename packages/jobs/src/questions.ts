@@ -17,15 +17,55 @@ import { event } from "./events.js";
  * something waiting on you. An application whose required questions are unanswered waits, and
  * carries on by itself once they are answered.
  *
+ * A question also has a scope: whether one answer holds everywhere (your notice period), for
+ * one company ("Why do you want to work here?") or for one application only (a question about
+ * this posting, such as whether an answer starts with a phrase the posting asked for). New
+ * questions get a scope from their wording, and you can change it. A question scoped to a
+ * company or an application is answered for that company or application; the answering agent
+ * tries those first, and what it declines waits for you.
+ *
  * Answer types are strings, so a new kind can appear without a schema change. The ones the
  * page knows how to edit: text, textarea, email, tel, url (a string), select and radio (one of
  * the options), checkbox (yes/no, stored "true"/"false") and checkboxes (a list of options).
  */
 export type AnswerType = string;
 export type Answer = string | string[];
-export type Question = { id: number; question: string; answerType: AnswerType; options: string[]; answer: Answer | null;
+export type Scope = "everywhere" | "company" | "application";
+export const SCOPES: readonly Scope[] = ["everywhere", "company", "application"];
+export type ScopedAnswer = { scope: Exclude<Scope, "everywhere">; scopeKey: string; label: string; answer: Answer | null;
+  answeredBy: string; declined: string | null; stageRunId: string | null; createdAt: string; updatedAt: string };
+export type Question = { id: number; question: string; answerType: AnswerType; options: string[]; scope: Scope;
+  /** The answer that holds everywhere; used only while the scope is `everywhere`. */
+  answer: Answer | null;
   seenIn: { adapterId: string; host: string; applicationId: string | null; field: string } | null; createdAt: string; updatedAt: string; answeredAt: string | null };
-export type Resolution = { answers: Record<string, string>; unanswered: { questionId: number; field: string; question: string; required: boolean }[]; added: number[] };
+/** What a form is being filled for: the company and application a scoped answer belongs to. */
+export type Target = { applicationId: string; company: string; title?: string };
+export type Need = { questionId: number; field: string; question: string; required: boolean; scope: Scope; scopeKey: string | null;
+  /** Why the answering agent would not answer it, when it tried. */
+  declined: string | null };
+export type Resolution = { answers: Record<string, string>; unanswered: Need[]; added: number[] };
+
+/** The key a company's answers are kept under: its name, case and spacing ignored. */
+export const companyKey = (company: string): string => company.trim().toLowerCase().replace(/\s+/g, " ") || "(unknown company)";
+/** Where an answer to a question of this scope is kept for this target; null when everywhere. */
+export function scopeKeyFor(scope: Scope, target: Target): string | null {
+  return scope === "company" ? companyKey(target.company) : scope === "application" ? target.applicationId : null;
+}
+const scopeLabel = (scope: Scope, target: Target): string =>
+  scope === "company" ? target.company.trim() || "(unknown company)" : `${target.company.trim()}${target.title ? ` — ${target.title.trim()}` : ""}`;
+
+/**
+ * The scope a new question starts with, from its wording. Questions about a phrase or keyword
+ * the posting asked for hold for one application; "why us" questions hold for one company,
+ * or for one application when they are about the role. Everything else holds everywhere.
+ */
+export function defaultScope(question: string): Scope {
+  const text = question.toLowerCase();
+  if (/\b(phrase|keyword|key word|code ?word|secret word|passphrase)s?\b|\bcover letter\b/.test(text)) return "application";
+  const motivation = /^\s*why\b|\bwhy (do|would|are|did) you\b|\bwhat (excites|interests|attracts|draws|motivates|appeals to) you\b|\bmotivat|\bwhat makes you (a )?(great|good|strong|ideal) (fit|candidate)\b/;
+  if (!motivation.test(text)) return "everywhere";
+  return /\b(role|position|job|opportunity|vacancy|team|posting)\b/.test(text) ? "application" : "company";
+}
 
 const CHOICE_TYPES = new Set(["select", "radio"]);
 /** Field types that are not questions you answer: the résumé upload and hidden plumbing. */
@@ -47,10 +87,17 @@ export function fillText(answerType: string, answer: Answer): string {
 
 function row(raw: Record<string, unknown>): Question {
   return { id: Number(raw["id"]), question: String(raw["question"]), answerType: String(raw["answer_type"]),
-    options: JSON.parse(String(raw["options_json"])) as string[],
+    options: JSON.parse(String(raw["options_json"])) as string[], scope: (raw["scope"] ?? "everywhere") as Scope,
     answer: raw["answer_json"] === null ? null : JSON.parse(String(raw["answer_json"])) as Answer,
     seenIn: raw["seen_in_json"] === null ? null : JSON.parse(String(raw["seen_in_json"])) as Question["seenIn"],
     createdAt: String(raw["created_at"]), updatedAt: String(raw["updated_at"]), answeredAt: raw["answered_at"] === null ? null : String(raw["answered_at"]) };
+}
+
+function scopedRow(raw: Record<string, unknown>): ScopedAnswer {
+  return { scope: String(raw["scope"]) as ScopedAnswer["scope"], scopeKey: String(raw["scope_key"]), label: String(raw["label"]),
+    answer: raw["answer_json"] === null ? null : JSON.parse(String(raw["answer_json"])) as Answer,
+    answeredBy: String(raw["answered_by"]), declined: raw["declined"] === null ? null : String(raw["declined"]),
+    stageRunId: raw["stage_run_id"] === null ? null : String(raw["stage_run_id"]), createdAt: String(raw["created_at"]), updatedAt: String(raw["updated_at"]) };
 }
 
 export class QuestionBank {
@@ -64,20 +111,98 @@ export class QuestionBank {
     const raw = this.db.prepare("SELECT * FROM questions WHERE id=?").get(id) as Record<string, unknown> | undefined;
     return raw ? row(raw) : null;
   }
+  /**
+   * What is waiting on you: questions that hold everywhere and have no answer, plus each
+   * company's or application's answer the answering agent declined (or could not be asked for).
+   */
   unansweredCount(): number {
-    return Number((this.db.prepare("SELECT count(*) AS n FROM questions WHERE answer_json IS NULL").get() as Record<string, unknown>)["n"]);
+    const everywhere = Number((this.db.prepare("SELECT count(*) AS n FROM questions WHERE answer_json IS NULL AND scope='everywhere'").get() as Record<string, unknown>)["n"]);
+    const scoped = Number((this.db.prepare(`SELECT count(*) AS n FROM scoped_answers s JOIN questions q ON q.id=s.question_id AND q.scope=s.scope
+      WHERE s.answer_json IS NULL AND s.declined IS NOT NULL`).get() as Record<string, unknown>)["n"]);
+    return everywhere + scoped;
+  }
+  /** Every per-company or per-application answer a question has, newest first. */
+  scopedAnswers(id: number): ScopedAnswer[] {
+    return (this.db.prepare("SELECT * FROM scoped_answers WHERE question_id=? ORDER BY updated_at DESC, scope_key").all(id) as Record<string, unknown>[]).map(scopedRow);
+  }
+  scopedAnswer(id: number, scope: Scope, scopeKey: string): ScopedAnswer | null {
+    const raw = this.db.prepare("SELECT * FROM scoped_answers WHERE question_id=? AND scope=? AND scope_key=?").get(id, scope, scopeKey) as Record<string, unknown> | undefined;
+    return raw ? scopedRow(raw) : null;
+  }
+  /** This question's answer for one target, by its scope; null when there is none yet. */
+  answerFor(question: Question, target: Target): { answer: Answer | null; declined: string | null; scopeKey: string | null } {
+    const scopeKey = scopeKeyFor(question.scope, target);
+    if (scopeKey === null) return { answer: question.answer, declined: null, scopeKey };
+    const scoped = this.scopedAnswer(question.id, question.scope, scopeKey);
+    return { answer: scoped?.answer ?? null, declined: scoped?.answer === null ? scoped.declined : null, scopeKey };
+  }
+  /** Whether a need recorded earlier (by question, scope and key) has an answer now. */
+  isAnswered(need: { questionId: number; scope?: Scope; scopeKey?: string | null }): boolean {
+    const question = this.get(need.questionId);
+    if (!question) return true; // removed: the next preparation asks again if it is still there
+    // A scope changed since: answered only if the question is answered as it is scoped now.
+    if (!need.scope || need.scope === "everywhere" || need.scopeKey == null || question.scope !== need.scope) {
+      return question.scope === "everywhere" ? question.answer !== null : need.scope === question.scope && need.scopeKey != null
+        && this.scopedAnswer(question.id, question.scope, need.scopeKey)?.answer != null;
+    }
+    return this.scopedAnswer(question.id, question.scope, need.scopeKey)?.answer != null;
+  }
+  setScope(id: number, scope: Scope): Question {
+    const current = this.get(id);
+    if (!current) throw new AppError("question_missing", "No such question", 404);
+    if (!SCOPES.includes(scope)) throw new AppError("invalid_scope", "A scope is everywhere, company or application", 400);
+    if (current.scope === scope) return current;
+    this.db.prepare("UPDATE questions SET scope=?,updated_at=? WHERE id=?").run(scope, new Date(this.now()).toISOString(), id);
+    event(this.db, "question.scoped", "question", String(id), { question: current.question, from: current.scope, to: scope }, this.now());
+    return this.get(id)!;
+  }
+  /**
+   * Answers a scoped question for one company or application (or, with null, clears that
+   * answer). `by` is who answered: you, or the answering agent.
+   */
+  answerScoped(id: number, input: { scopeKey: string; label?: string; answer: Answer | null; by: string; stageRunId?: string | null }): ScopedAnswer | null {
+    const current = this.get(id);
+    if (!current) throw new AppError("question_missing", "No such question", 404);
+    if (current.scope === "everywhere") throw new AppError("invalid_scope", "This question holds everywhere; answer it without a company or application", 400);
+    const value = input.answer === null ? null : validAnswer(current, input.answer);
+    if (value === null) {
+      this.db.prepare("DELETE FROM scoped_answers WHERE question_id=? AND scope=? AND scope_key=?").run(id, current.scope, input.scopeKey);
+      event(this.db, "question.cleared", "question", String(id), { question: current.question, scope: current.scope, scopeKey: input.scopeKey }, this.now());
+      return null;
+    }
+    this.#putScoped(current, input.scopeKey, input.label, JSON.stringify(value), null, input.by, input.stageRunId ?? null);
+    event(this.db, "question.answered", "question", String(id), { question: current.question, scope: current.scope, scopeKey: input.scopeKey, by: input.by }, this.now());
+    return this.scopedAnswer(id, current.scope, input.scopeKey);
+  }
+  /** Records that the answering agent would not answer a scoped question; it waits for you. */
+  decline(id: number, input: { scopeKey: string; label?: string; reason: string; by: string; stageRunId?: string | null }): ScopedAnswer {
+    const current = this.get(id);
+    if (!current) throw new AppError("question_missing", "No such question", 404);
+    if (current.scope === "everywhere") throw new AppError("invalid_scope", "Only a question scoped to a company or application can be declined", 400);
+    if (this.scopedAnswer(id, current.scope, input.scopeKey)?.answer != null) return this.scopedAnswer(id, current.scope, input.scopeKey)!; // yours stands
+    this.#putScoped(current, input.scopeKey, input.label, null, input.reason.slice(0, 2000) || "Declined", input.by, input.stageRunId ?? null);
+    event(this.db, "question.declined", "question", String(id), { question: current.question, scope: current.scope, scopeKey: input.scopeKey, by: input.by }, this.now());
+    return this.scopedAnswer(id, current.scope, input.scopeKey)!;
+  }
+  #putScoped(question: Question, scopeKey: string, label: string | undefined, answerJson: string | null, declined: string | null, by: string, stageRunId: string | null): void {
+    const time = new Date(this.now()).toISOString();
+    this.db.prepare(`INSERT INTO scoped_answers(question_id,scope,scope_key,label,answer_json,answered_by,declined,stage_run_id,created_at,updated_at)
+      VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(question_id,scope,scope_key) DO UPDATE SET answer_json=excluded.answer_json,answered_by=excluded.answered_by,
+      declined=excluded.declined,stage_run_id=excluded.stage_run_id,updated_at=excluded.updated_at,label=CASE WHEN excluded.label='' THEN label ELSE excluded.label END`)
+      .run(question.id, question.scope, scopeKey, label ?? "", answerJson, by, declined, stageRunId, time, time);
   }
   /**
    * A digest of every answer you have given. It changes whenever any answer changes, so a draft
    * prepared from older answers is never reused for a new preparation.
    */
   revision(): string {
-    const rows = this.db.prepare("SELECT id,answer_json FROM questions WHERE answer_json IS NOT NULL ORDER BY id").all();
-    return createHash("sha256").update(JSON.stringify(rows.map(r => [r["id"], r["answer_json"]]))).digest("hex");
+    const rows = this.db.prepare("SELECT id,scope,answer_json FROM questions WHERE answer_json IS NOT NULL ORDER BY id").all();
+    const scoped = this.db.prepare("SELECT question_id,scope,scope_key,answer_json FROM scoped_answers WHERE answer_json IS NOT NULL ORDER BY question_id,scope,scope_key").all();
+    return createHash("sha256").update(JSON.stringify([rows.map(r => [r["id"], r["scope"], r["answer_json"]]), scoped.map(r => [r["question_id"], r["scope"], r["scope_key"], r["answer_json"]])])).digest("hex");
   }
 
   /** Adds a question if it is not already in the bank; returns it either way. */
-  add(input: { question: string; answerType: AnswerType; options?: string[]; seenIn?: Question["seenIn"] }): { question: Question; created: boolean } {
+  add(input: { question: string; answerType: AnswerType; options?: string[]; scope?: Scope; seenIn?: Question["seenIn"] }): { question: Question; created: boolean } {
     const question = input.question.trim().replace(/\s+/g, " ");
     if (!question) throw new AppError("invalid_question", "A question needs its wording", 400);
     const answerType = input.answerType.trim().toLowerCase();
@@ -89,10 +214,12 @@ export class QuestionBank {
     const key = questionKey(question, answerType, options);
     const existing = this.db.prepare("SELECT * FROM questions WHERE match_key=?").get(key) as Record<string, unknown> | undefined;
     if (existing) return { question: row(existing), created: false };
+    const scope = input.scope ?? defaultScope(question);
+    if (!SCOPES.includes(scope)) throw new AppError("invalid_scope", "A scope is everywhere, company or application", 400);
     const time = new Date(this.now()).toISOString();
-    const id = Number(this.db.prepare(`INSERT INTO questions(question,answer_type,options_json,match_key,answer_json,seen_in_json,created_at,updated_at,answered_at)
-      VALUES(?,?,?,?,NULL,?,?,?,NULL)`).run(question, answerType, JSON.stringify(options), key, input.seenIn ? JSON.stringify(input.seenIn) : null, time, time).lastInsertRowid);
-    event(this.db, "question.added", "question", String(id), { question, answerType, seenIn: input.seenIn ?? null }, this.now());
+    const id = Number(this.db.prepare(`INSERT INTO questions(question,answer_type,options_json,match_key,answer_json,seen_in_json,created_at,updated_at,answered_at,scope)
+      VALUES(?,?,?,?,NULL,?,?,?,NULL,?)`).run(question, answerType, JSON.stringify(options), key, input.seenIn ? JSON.stringify(input.seenIn) : null, time, time, scope).lastInsertRowid);
+    event(this.db, "question.added", "question", String(id), { question, answerType, scope, seenIn: input.seenIn ?? null }, this.now());
     return { question: this.get(id)!, created: true };
   }
 
@@ -109,16 +236,18 @@ export class QuestionBank {
   }
 
   remove(id: number): void {
+    this.db.prepare("DELETE FROM scoped_answers WHERE question_id=?").run(id);
     if (!Number(this.db.prepare("DELETE FROM questions WHERE id=?").run(id).changes)) throw new AppError("question_missing", "No such question", 404);
     event(this.db, "question.removed", "question", String(id), {}, this.now());
   }
 
   /**
    * Answers for a form's fields. An explicit answer given for a field name wins (the per-
-   * application override); otherwise the bank answers it. A field the bank has never seen is
-   * added unanswered. `unanswered` lists every field still without an answer.
+   * application override); otherwise the bank answers it, by the question's scope for this
+   * target. A field the bank has never seen is added unanswered. `unanswered` lists every
+   * field still without an answer.
    */
-  resolve(fields: FormField[], explicit: Record<string, string>, seenIn: Omit<NonNullable<Question["seenIn"]>, "field">): Resolution {
+  resolve(fields: FormField[], explicit: Record<string, string>, seenIn: Omit<NonNullable<Question["seenIn"]>, "field">, target: Target): Resolution {
     const answers: Record<string, string> = {};
     const unanswered: Resolution["unanswered"] = [];
     const added: number[] = [];
@@ -127,14 +256,21 @@ export class QuestionBank {
       if (explicit[field.name] !== undefined && explicit[field.name] !== "") { answers[field.name] = explicit[field.name]!; continue; }
       const { question, created } = this.add({ question: field.label || field.name, answerType: field.type, options: field.options ?? [], seenIn: { ...seenIn, field: field.name } });
       if (created) added.push(question.id);
-      if (question.answer === null) unanswered.push({ questionId: question.id, field: field.name, question: question.question, required: field.required });
-      else answers[field.name] = fillText(question.answerType, question.answer);
+      const found = this.answerFor(question, target);
+      if (found.scopeKey !== null && !this.scopedAnswer(question.id, question.scope, found.scopeKey) && field.required) {
+        // Listed under its company or application, so the Answers page can show who asked.
+        this.#putScoped(question, found.scopeKey, scopeLabel(question.scope, target), null, null, "form", null);
+      }
+      if (found.answer === null) unanswered.push({ questionId: question.id, field: field.name, question: question.question, required: field.required,
+        scope: question.scope, scopeKey: found.scopeKey, declined: found.declined });
+      else answers[field.name] = fillText(question.answerType, found.answer);
     }
     return { answers, unanswered, added };
   }
 }
 
-function validAnswer(question: Question, answer: Answer): Answer {
+/** The answer checked against the question's type and options, as it will be stored. */
+export function validAnswer(question: Question, answer: Answer): Answer {
   const { answerType: type, options } = question;
   if (type === "checkboxes") {
     if (!Array.isArray(answer) || answer.some(item => typeof item !== "string")) throw new AppError("invalid_answer", "Choose any of the options", 400);

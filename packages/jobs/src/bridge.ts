@@ -5,6 +5,7 @@ import type { Library } from "./library.js";
 import type { ResumeRenderer, StructuredResume } from "./resume.js";
 import { DraftState, TOOLS } from "./tools.js";
 import { checkResult, type StageEngine, type StageInput, type StageName } from "./stages.js";
+import { checkAnswers } from "./answering.js";
 
 /**
  * The run bridge: every agent session gets its own bearer token, and through it a small set
@@ -55,6 +56,15 @@ export const STAGE_TOOLS: Record<BridgeStage, BridgeTool[]> = {
       inputSchema: obj({ edits: { type: "array", items: obj({ bulletId: { type: "string" }, after: { type: "string", minLength: 1 },
         reason: { type: "string" } }, ["bulletId", "after"]) } }, ["edits"]) },
   ],
+  answer: [
+    GET_TASK,
+    { name: "submit_answers", required: true,
+      description: "Finish the stage: answer or decline every question you were given. Each answer names its questionId; a choice is one of its options exactly, a single checkbox \"true\" or \"false\", a list of checkboxes a list of options. Each decline names its questionId and why. It is validated immediately; on success you are done.",
+      inputSchema: obj({
+        answers: { type: "array", items: obj({ questionId: { type: "integer" }, answer: { anyOf: [{ type: "string" }, strings] } }, ["questionId", "answer"]) },
+        declined: { type: "array", items: obj({ questionId: { type: "integer" }, reason: { type: "string", minLength: 1 } }, ["questionId", "reason"]) },
+      }) },
+  ],
 };
 
 /** Tools offered to one run: the stage's required tools plus the persona's allowed ones. */
@@ -100,11 +110,18 @@ export class RunBridge {
   }
 
   private execute(caller: Caller, name: string, args: Record<string, unknown>): unknown {
-    const { run, session } = caller, stage = stageOf(run), input = this.deps.engine().input(run);
+    const { run, session } = caller, stage = stageOf(run), input = this.deps.engine().input(run), engine = this.deps.engine;
     switch (name) {
       case "get_task": return { stage, instructions: String(run["instructions"]), tools: this.tools(caller).map(tool => tool.name), progress: this.progress(run, session) };
       case "get_assembled_resume": return this.assembled(input);
       case "submit_edits": return this.submitEdits(caller, input, args);
+      case "submit_answers": {
+        if (!input.answering) throw new AppError("answer_task_missing", "This stage has no questions to answer");
+        const checked = checkAnswers(this.deps.db, input.answering, args);
+        const { closed, answered, declined } = transaction(this.deps.db, () => engine().completeAnswers(run, checked));
+        this.deps.engine().stopSessions(closed);
+        return { submitted: true, done: true, answered, declined };
+      }
       case "finalize_resume": {
         const built = TOOLS["finalize_resume"]!.run(this.draft(String(run["id"]), input), {}) as { structured: StructuredResume; selectedBullets: unknown[]; text?: string };
         this.submit(caller, { structured: built.structured, selectedBullets: built.selectedBullets });
@@ -129,6 +146,7 @@ export class RunBridge {
   private draft(runId: string, input: StageInput): DraftState {
     let draft = this.drafts.get(runId);
     if (draft) return draft;
+    if (!input.profileRevisionId || !input.templateRevisionId) throw new AppError("not_a_resume_stage", "This stage has no résumé draft");
     draft = new DraftState(this.deps.library, input.jobSnapshotId, input.profileRevisionId, input.templateRevisionId);
     const replay = this.deps.db.prepare("SELECT tool_id,request_json FROM tool_events WHERE stage_run_id=? AND state='succeeded' AND tool_id IN('select_bullet','order_sections') ORDER BY sequence").all(runId);
     for (const row of replay) TOOLS[String(row["tool_id"])]!.run(draft, JSON.parse(String(row["request_json"])) as Record<string, unknown>);

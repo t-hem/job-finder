@@ -1,6 +1,7 @@
 import { isReadOnly } from "./health.js";
 import type { SchedulerLease } from "./lease.js";
 import type { Services } from "./services.js";
+import { continueAfterAnswering } from "./answering.js";
 
 /**
  * The service's background loop. It holds the scheduler lease, and each tick it runs one
@@ -15,6 +16,7 @@ export class JobsWorker {
   private ticking = false;
   private tickSettled: Promise<void> = Promise.resolve();
   private discovery: Promise<unknown> | null = null;
+  private continuing: Promise<unknown> | null = null;
   private lastDiscovery = 0;
   private readonly stopping = new AbortController();
   private readonly now: () => number;
@@ -51,6 +53,9 @@ export class JobsWorker {
       if (isReadOnly(this.services.dir) || !this.#holdLease()) return;
       await this.services.engine.dispatch();
       if (this.stopping.signal.aborted || !this.#holdLease()) return;
+      // Applications whose answering stage finished are prepared again, one pass at a time.
+      if (!this.continuing) this.continuing = continueAfterAnswering(this.services)
+        .catch(error => console.error("[answering]", error)).finally(() => { this.continuing = null; });
       if (!this.discovery && this.now() - this.lastDiscovery >= this.discoveryMs) {
         this.lastDiscovery = this.now();
         this.discovery = this.services.scheduler.runOnce({ signal: this.stopping.signal })
@@ -61,7 +66,7 @@ export class JobsWorker {
   }
 
   /** Test seam: resolves once the discovery cycle in flight has settled. */
-  async idle(): Promise<void> { await this.discovery; }
+  async idle(): Promise<void> { await this.discovery; await this.continuing; }
 
   async stop(): Promise<void> {
     this.stopping.abort();

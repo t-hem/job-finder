@@ -82,7 +82,7 @@ export function createServices(config: ServiceConfig, store: SettingsStore, dir:
     engine, bridge, spawner, lock,
     config, store, db, dir, now, browser, http, createSession, capture, postings, sources, discovery, library,
     reviews, renderer, applications,
-    preparation: new PreparationService({ store, db, dir, http, now, createSession }),
+    preparation: new PreparationService({ store, db, dir, http, now, createSession, answerer: input => engine.answer(input) }),
     submission: new SubmissionService({ store, db, dir, http, now, createSession, allowPrivate: config.allowPrivateImport === true,
       // Only a window someone can see can be handed to them.
       challengeWaitMs: deps.challengeWaitMs ?? (config.browserVisible === true ? CHALLENGE_WAIT_MS : 0) }),

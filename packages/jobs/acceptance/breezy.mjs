@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 
 const chrome = process.env.JOBS_BROWSER_EXECUTABLE;
 if (!chrome) { console.log('SKIP: set JOBS_BROWSER_EXECUTABLE to run the Breezy acceptance'); process.exit(0); }
-const { atsService, resumeText } = await import('./ats-support.mjs');
+const { atsService, resumeText, answerAs } = await import('./ats-support.mjs');
 
 const Q0 = 'section_1681415054063_question_0', Q1 = 'section_1681415054063_question_1';
 const question = (name, title, required, options) => `<li class="question"><div class="multiplechoice"><h3><span>${title}</span><span class="${required ? '' : 'ng-hide '}required" title="Required">*</span></h3>
@@ -82,7 +82,7 @@ try {
   assert.doesNotMatch(waiting.body.detail, /Anything you want to add/, 'a hidden "*" does not make a question required');
   bank.answer(asked['Can you work weekends?'].id, 'Yes');
   bank.answer(asked.Gender.id, "I don't wish to answer");
-  bank.answer(asked['Cover Letter'].id, 'Dear Acme, ...');
+  answerAs(bank, asked['Cover Letter'], 'Dear Acme, ...');
 
   const draft = await prepare();
   assert.equal(draft.body.state, 'draft', JSON.stringify(draft.body));

@@ -36,11 +36,13 @@ try{
 
  const listed=await api(base,'/api/personas');
  assert.equal(listed.status,200);
- assert.deepEqual(listed.body.personas.map(p=>p.id),['resume-assembler','resume-editor']);
+ assert.deepEqual(listed.body.personas.map(p=>p.id),['question-answerer','resume-assembler','resume-editor']);
  assert.deepEqual(listed.body.errors,[]);
- assert.equal(listed.body.personas[0].model,'openrouter/deepseek/deepseek-v4.1-flash');
- assert.ok(listed.body.personas[0].tools.includes('finalize_resume'));
- assert.ok(!listed.body.personas[1].tools.includes('select_bullet'),'the edit pass cannot re-select bullets');
+ const byId=Object.fromEntries(listed.body.personas.map(p=>[p.id,p]));
+ assert.equal(byId['resume-assembler'].model,'openrouter/deepseek/deepseek-v4.1-flash');
+ assert.ok(byId['resume-assembler'].tools.includes('finalize_resume'));
+ assert.ok(!byId['resume-editor'].tools.includes('select_bullet'),'the edit pass cannot re-select bullets');
+ assert.deepEqual(byId['question-answerer'].tools,['submit_answers']);
  assert.ok(listed.body.tools.some(t=>t.id==='select_bullet'&&t.version==='1'));
 
  // A malformed persona is reported without taking the list or the service down.
@@ -52,7 +54,7 @@ try{
  await api(base,'/api/settings',{expectedRevision:current.revision,value:current.value},'PUT');
  const degraded=await api(base,'/api/personas');
  assert.equal(degraded.status,200);
- assert.deepEqual(degraded.body.personas.map(p=>p.id),['resume-assembler']);
+ assert.deepEqual(degraded.body.personas.map(p=>p.id),['question-answerer','resume-assembler']);
  assert.deepEqual(degraded.body.errors.map(e=>e.id),['resume-editor']);
  assert.match(degraded.body.errors[0].message,/description/);
 

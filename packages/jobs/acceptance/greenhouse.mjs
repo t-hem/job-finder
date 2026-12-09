@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 
 const chrome = process.env.JOBS_BROWSER_EXECUTABLE;
 if (!chrome) { console.log('SKIP: set JOBS_BROWSER_EXECUTABLE to run the Greenhouse acceptance'); process.exit(0); }
-const { atsService, resumeText } = await import('./ats-support.mjs');
+const { atsService, resumeText, answerAs } = await import('./ats-support.mjs');
 
 const SPONSOR = 'question_111', LANGS = 'question_222', WHY = 'question_333';
 const sponsorOptions = ['No', 'Yes, H-1B transfer', 'Yes, new sponsorship'], langOptions = ['English', 'French', 'Spanish'];
@@ -122,7 +122,7 @@ try {
   assert.deepEqual([langs.answerType, langs.options], ['checkboxes', langOptions]);
   bank.answer(sponsor.id, 'Yes, H-1B transfer');
   bank.answer(langs.id, ['English', 'Spanish']);
-  bank.answer(asked['Why GitLab?'].id, 'Open source, all remote.');
+  answerAs(bank, asked['Why GitLab?'], 'Open source, all remote.');
 
   const draft = await prepare();
   assert.equal(draft.body.state, 'draft', JSON.stringify(draft.body));

@@ -43,7 +43,7 @@ test("the placeholder personas load with the configured model and tools", () => 
   assert.equal(editor.tools.includes("select_bullet"), false, "the edit pass cannot re-select bullets");
 
   const listed = listPersonas(personasDir);
-  assert.deepEqual(listed.personas.map(persona => persona.id), ["resume-assembler", "resume-editor"]);
+  assert.deepEqual(listed.personas.map(persona => persona.id), ["question-answerer", "resume-assembler", "resume-editor"]);
   assert.deepEqual(listed.errors, []);
 });
 

@@ -14,7 +14,8 @@ import type { FileUpload } from "./adapters/application.js";
 import { policyScope } from "./policies.js";
 import { assertApplicationEditable } from "./applications.js";
 import { enterStage, finishStage } from "./history.js";
-import { QuestionBank } from "./questions.js";
+import { QuestionBank, type Need } from "./questions.js";
+import { formLine, type AnswerTask } from "./answering.js";
 
 export { MAX_CAPTURE_AGE_MS } from "./evidence.js";
 
@@ -22,6 +23,8 @@ export type PreparationOutcome = {
   attemptId: string | null;
   created: boolean;
   state: "draft" | "approved" | "needs_input" | "blocked";
+  /** While an agent answers the form's questions: its stage run. */
+  stageRunId?: string;
   code?: string;
   detail?: string;
   manifest?: Record<string, unknown>;
@@ -36,16 +39,20 @@ export type PreparationOutcome = {
  */
 export class PreparationService {
   private readonly now: () => number;
-  constructor(private readonly deps: { store: SettingsStore; db: DatabaseSync; dir: string; http: HttpClient; now?: () => number; maxCaptureAgeMs?: number; /** Opened only when an adapter needs the supervised browser; always closed. */ createSession?: () => FormSession }) {
+  constructor(private readonly deps: { store: SettingsStore; db: DatabaseSync; dir: string; http: HttpClient; now?: () => number; maxCaptureAgeMs?: number; /** Opened only when an adapter needs the supervised browser; always closed. */ createSession?: () => FormSession;
+    /** Starts (or finds) the answering stage for questions scoped to a company or application. Without it they wait for you. */
+    answerer?: (input: { applicationId: string; jobSnapshotId: string; task: AnswerTask }) => { stageRunId: string; created: boolean } }) {
     this.now = deps.now ?? Date.now;
     this.captureAge = deps.maxCaptureAgeMs ?? MAX_CAPTURE_AGE_MS;
   }
   private readonly captureAge: number;
 
   async prepare(input: { applicationId: string; adapterId: string; adapterOptions?: Record<string, unknown>; formUrl: string;
-    answers: Record<string, string>; settingsRevision: number; allowPrivate?: boolean }): Promise<PreparationOutcome> {
+    answers: Record<string, string>; settingsRevision: number; allowPrivate?: boolean;
+    /** False after a cancelled answering stage: its questions go to you rather than a new agent. */
+    askAgent?: boolean }): Promise<PreparationOutcome> {
     const { db } = this.deps;
-    const application = db.prepare("SELECT id,job_id,selected_resume_id,state FROM applications WHERE id=?").get(input.applicationId) as Record<string, unknown> | undefined;
+    const application = db.prepare("SELECT a.id,a.job_id,a.selected_resume_id,a.state,j.company,j.title FROM applications a JOIN jobs j ON j.id=a.job_id WHERE a.id=?").get(input.applicationId) as Record<string, unknown> | undefined;
     if (!application) throw new AppError("application_missing", "Application not found", 404);
     assertApplicationEditable(db, input.applicationId);
     const latestAttempt = () => db.prepare("SELECT id FROM application_attempts WHERE application_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1").get(input.applicationId)?.["id"] ?? null;
@@ -93,16 +100,43 @@ export class PreparationService {
       if (inspection.captcha) return this.#handoff(input, adapter, "captcha", "The form presents a CAPTCHA; complete it manually", snapshot, resumeId, inspection.formUrl);
       if (inspection.automationForbidden) return this.#handoff(input, adapter, "forbidden_automation", "Automation is not permitted for this target", snapshot, resumeId, inspection.formUrl);
 
-      // Every question the form asks is answered from the bank (an answer given for this
-      // application by field name wins). New questions are added to the bank; a required one
-      // without an answer makes the application wait for you, and it carries on once answered.
+      // Every question the form asks is answered from the bank, by its scope (an answer given
+      // for this application by field name wins). New questions are added to the bank. A
+      // required one without an answer makes the application wait: on the answering agent
+      // first when it is scoped to this company or application, else (or once the agent has
+      // declined it) on you. It carries on by itself once answered.
       let host = "";
       try { host = new URL(inspection.finalUrl || inspection.formUrl).host; } catch { /* recorded without a host */ }
-      const resolved = new QuestionBank(db, this.now).resolve(inspection.fields, input.answers, { adapterId: adapter.id, host, applicationId: String(application["id"]) });
+      const bank = new QuestionBank(db, this.now);
+      const target = { applicationId: String(application["id"]), company: String(application["company"] ?? ""), title: String(application["title"] ?? "") };
+      const resolved = bank.resolve(inspection.fields, input.answers, { adapterId: adapter.id, host, applicationId: String(application["id"]) }, target);
       const needed = resolved.unanswered.filter(question => question.required);
+      const scoped = (need: Need) => need.scope !== "everywhere" && need.scopeKey !== null && need.declined === null;
+      if (needed.some(scoped)) {
+        let why = "No answering agent is set up";
+        if (input.askAgent !== false && this.deps.answerer) {
+          // Optional scoped questions ride along (a cover note, say), but never start a stage.
+          const asked = resolved.unanswered.filter(scoped);
+          const askedFields = new Set(asked.map(need => need.field));
+          const task: AnswerTask = { target,
+            questions: asked.map(need => { const question = bank.get(need.questionId)!; return { questionId: need.questionId, field: need.field, question: need.question,
+              answerType: question.answerType, options: question.options, scope: need.scope as "company" | "application", scopeKey: need.scopeKey!, required: need.required }; }),
+            form: inspection.fields.map(field => formLine(field, resolved.answers[field.name], askedFields.has(field.name))),
+            prepare: { adapterId: adapter.id, formUrl: input.formUrl, answers: input.answers, ...(input.adapterOptions ? { adapterOptions: input.adapterOptions } : {}) } };
+          try {
+            const started = this.deps.answerer({ applicationId: String(application["id"]), jobSnapshotId: String(snapshot["id"]), task });
+            return this.#waitForAgent(input, started.stageRunId, asked.length);
+          } catch (error) { why = `The answering agent could not start: ${error instanceof Error ? error.message : String(error)}`; }
+        } else if (input.askAgent === false) why = "The answering stage was cancelled";
+        for (const need of needed.filter(scoped)) {
+          bank.decline(need.questionId, { scopeKey: need.scopeKey!, reason: why, by: "system" });
+          need.declined = why;
+        }
+      }
       if (needed.length) return this.#recordNeedsInput(input, adapter, "unanswered_questions",
         `${needed.length} question(s) need an answer in the answer bank: ${needed.map(question => question.question).join("; ")}`.slice(0, 500),
-        { snapshotId: snapshot["id"], resumeVersionId: resumeId, formUrl: inspection.formUrl, questionIds: needed.map(question => question.questionId) });
+        { snapshotId: snapshot["id"], resumeVersionId: resumeId, formUrl: inspection.formUrl, questionIds: needed.map(question => question.questionId),
+          needs: needed.map(need => ({ questionId: need.questionId, scope: need.scope, scopeKey: need.scopeKey })) });
 
       upload = resumeUpload(db, this.deps.dir, String(application["id"]), String(resume["text_hash"]), resumeBytes);
       const prepared = await adapter.prepare({ inspection, answers: resolved.answers, resume: upload }, context);
@@ -184,6 +218,18 @@ export class PreparationService {
   #handoff(input: { applicationId: string; formUrl: string; answers: Record<string, string>; settingsRevision: number; adapterOptions?: Record<string, unknown> },
     adapter: ApplicationAdapter, code: string, detail: string, snapshot: Record<string, unknown>, resumeId: string, formUrl = input.formUrl): PreparationOutcome {
     return this.#recordNeedsInput(input, adapter, code, detail, { snapshotId: snapshot["id"], resumeVersionId: resumeId, formUrl });
+  }
+
+  /** The application waits on its answering stage; continueAfterAnswering prepares it again after. */
+  #waitForAgent(input: { applicationId: string }, stageRunId: string, count: number): PreparationOutcome {
+    const code = "answering_questions", detail = `The answering agent is answering ${count} question(s) for this form`;
+    const time = new Date(this.now()).toISOString();
+    transaction(this.deps.db, () => {
+      this.deps.db.prepare("UPDATE applications SET state='needs_input',block_reason=?,updated_at=? WHERE id=? AND state IN('discovered','captured','screened','preparing','needs_input','review_required')")
+        .run(`${code}: ${detail}`, time, input.applicationId);
+      event(this.deps.db, "application.answering", "application", input.applicationId, { stageRunId, questions: count }, this.now());
+    });
+    return { attemptId: null, created: false, state: "needs_input", code, detail, stageRunId };
   }
 
   #block(input: { applicationId: string; settingsRevision: number }, code: string, detail: string): PreparationOutcome {

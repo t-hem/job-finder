@@ -87,12 +87,31 @@ try{
  await answerRow('Preferred name',"const i=row.querySelector('input');i.value='Ada';");await saved(q.text.id,'Ada');
  await answerRow('Will you require sponsorship?',"row.querySelector('input[value=No]').click();");await saved(q.radio.id,'No');
  await answerRow('Languages',"row.querySelector('input[value=English]').click();row.querySelector('input[value=Spanish]').click();");await saved(q.boxes.id,['English','Spanish']);
- await answerRow('Country',"const s=row.querySelector('select');s.value='Canada';");await saved(q.select.id,'Canada');
- await answerRow('I agree',"const s=row.querySelector('select');s.value='true';");await saved(q.yesNo.id,'true');
+ await answerRow('Country',"const s=row.querySelector('td.answer select');s.value='Canada';");await saved(q.select.id,'Canada');
+ await answerRow('I agree',"const s=row.querySelector('td.answer select');s.value='true';");await saved(q.yesNo.id,'true');
  await until(async()=>desktop.evaluate(()=>document.querySelectorAll('table.answers tbody tr').length===0&&document.body.textContent.includes('Every question has an answer')),'nothing left to answer');
  await until(async()=>desktop.$eval('#answer-count',e=>e.hidden),'badge clears');
  await clickText(desktop,'.tabs button','All (5)');
  await until(async()=>desktop.evaluate(()=>document.querySelectorAll('table.answers tbody tr').length===5),'all answers listed');
+ // A per-company question the agent declined waits on you under its company; answering it
+ // there keeps it for that company only. Its scope can be changed from its row.
+ const why=bank.add({question:'Why do you want to work here?',answerType:'textarea'}).question;
+ assert.equal(why.scope,'company');
+ bank.decline(why.id,{scopeKey:'acme',label:'Acme',reason:'The résumé says nothing about Acme',by:'agent'});
+ await desktop.reload();
+ await until(async()=>desktop.evaluate(()=>[...document.querySelectorAll('.tabs button')].some(b=>b.textContent==='Needs an answer (1)')),'one waiting');
+ await clickText(desktop,'.tabs button','Needs an answer (1)');
+ await until(async()=>desktop.evaluate(()=>document.querySelectorAll('table.answers tbody tr').length===1&&document.body.textContent.includes('waiting on you: The résumé says nothing about Acme')),'declined answer listed');
+ await desktop.evaluate(()=>{const row=document.querySelector('table.answers tbody tr');row.querySelector('.scoped textarea').value='Anvils.';
+  [...row.querySelectorAll('button')].find(b=>b.textContent==='Save for this company').click();});
+ await until(async()=>bank.scopedAnswer(why.id,'company','acme')?.answer==='Anvils.','company answer saved');
+ assert.equal(bank.get(why.id).answer,null,'kept for the company, not everywhere');
+ await until(async()=>desktop.$eval('#answer-count',e=>e.hidden),'badge clears again');
+ await clickText(desktop,'.tabs button','All (6)');
+ await until(async()=>desktop.evaluate(()=>document.querySelectorAll('table.answers tbody tr').length===6),'six listed');
+ await desktop.evaluate(()=>{const row=[...document.querySelectorAll('table.answers tbody tr')].find(r=>r.textContent.startsWith('Why do you want'));
+  const s=row.querySelector('td select');s.value='application';s.dispatchEvent(new Event('change'));});
+ await until(async()=>bank.get(why.id).scope==='application','rescoped');
  // A send waiting on a puzzle in the browser window shows on every page, links to its
  // application, and goes away by itself when the send stops waiting.
  let live=[{applicationId:apps.lazy,attemptId:'attempt-1',company:'Co lazy',title:'Role lazy',formUrl:'https://example.test',since:new Date().toISOString(),until:new Date(Date.now()+480000).toISOString()}];

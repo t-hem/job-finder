@@ -51,3 +51,6 @@ tr.unanswered td:first-child { box-shadow: inset 3px 0 #c2410c; }
 .challenge-banner { background: #7c2d12; color: #fff; padding: 10px 20px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .challenge-banner a { color: #fff; text-decoration: underline; }
 .challenge-banner button { margin-left: auto; }
+.answers .scoped { border-left: 2px solid #ddd; padding: 2px 0 6px 8px; margin-bottom: 6px; }
+.answers .scoped.unanswered { border-left-color: #c2410c; }
+.answers td:first-child select { margin-top: 4px; }

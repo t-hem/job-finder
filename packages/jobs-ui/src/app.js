@@ -537,26 +537,52 @@ function answerEditor(question) {
   return { el: input, read: () => input.value === '' ? null : input.value };
 }
 
+const SCOPES = [['everywhere', 'Everywhere'], ['company', 'Per company'], ['application', 'Per application']];
+/** A scoped answer waits on you once the agent declined it (or could not be asked). */
+const waitsOnYou = entry => entry.answer === null && entry.declined !== null;
+const needsYou = question => question.scope === 'everywhere' ? question.answer === null : question.scoped.some(waitsOnYou);
+
 async function answersPage() {
   const { questions, unanswered } = await api('/api/questions');
-  const shown = answersView === 'needed' ? questions.filter(q => q.answer === null) : questions;
+  const shown = answersView === 'needed' ? questions.filter(needsYou) : questions;
   const setView = view => { answersView = view; sessionStorage.setItem('jobs.answersView', view); void render(); };
   const rows = shown.map(question => {
-    const editor = answerEditor(question);
     const where = question.seenIn ? `${question.seenIn.host || question.seenIn.adapterId} · field ${question.seenIn.field}` : 'added by you';
-    return h('tr', { class: question.answer === null ? 'unanswered' : '' },
-      h('td', {}, h('div', {}, question.question), h('div', { class: 'muted' }, `${question.answerType}${question.options.length ? ` · ${question.options.length} options` : ''} · ${where}`)),
-      h('td', { class: 'answer' }, editor.el),
-      h('td', {}, h('div', { class: 'row' },
-        h('button', { class: 'primary', onclick: () => void act('Answer saved', () => api(`/api/questions/${question.id}/answer`, { answer: editor.read() }, 'PUT')) }, 'Save'),
-        h('button', { onclick: () => { if (confirm(`Remove "${question.question}" from the bank? If a form asks it again it comes back unanswered.`)) void act('Removed', () => api(`/api/questions/${question.id}`, undefined, 'DELETE')); } }, 'Remove'))));
+    const scope = h('select', { title: 'Whether one answer holds everywhere, for one company, or for one application',
+      onchange: () => void act('Scope changed', () => api(`/api/questions/${question.id}/scope`, { scope: scope.value }, 'PUT')) },
+      SCOPES.map(([value, label]) => h('option', { value, selected: question.scope === value }, label)));
+    const remove = h('button', { onclick: () => { if (confirm(`Remove "${question.question}" from the bank, with every answer it has? If a form asks it again it comes back unanswered.`)) void act('Removed', () => api(`/api/questions/${question.id}`, undefined, 'DELETE')); } }, 'Remove');
+    let answerCell, actions;
+    if (question.scope === 'everywhere') {
+      const editor = answerEditor(question);
+      answerCell = editor.el;
+      actions = [h('button', { class: 'primary', onclick: () => void act('Answer saved', () => api(`/api/questions/${question.id}/answer`, { answer: editor.read() }, 'PUT')) }, 'Save'), remove];
+    } else {
+      const entries = answersView === 'needed' ? question.scoped.filter(waitsOnYou) : question.scoped;
+      answerCell = entries.length ? entries.map((entry, i) => {
+        const editor = answerEditor({ ...question, id: `${question.id}-${i}`, answer: entry.answer });
+        const status = entry.answer !== null ? `answered by ${entry.answeredBy === 'agent' ? 'the agent' : entry.answeredBy}`
+          : entry.declined !== null ? `waiting on you: ${entry.declined}` : 'waiting on the answering agent';
+        return h('div', { class: `scoped${waitsOnYou(entry) ? ' unanswered' : ''}` },
+          h('div', {}, h('strong', {}, entry.label || entry.scopeKey), ' ', h('span', { class: 'muted' }, status)),
+          editor.el,
+          h('button', { onclick: () => void act('Answer saved', () => api(`/api/questions/${question.id}/answer`, { answer: editor.read(), scopeKey: entry.scopeKey }, 'PUT')) },
+            `Save for ${question.scope === 'company' ? 'this company' : 'this application'}`));
+      }) : h('p', { class: 'muted' }, `Answered per ${question.scope}; no form has needed it yet.`);
+      actions = [remove];
+    }
+    return h('tr', { class: needsYou(question) ? 'unanswered' : '' },
+      h('td', {}, h('div', {}, question.question), h('div', { class: 'muted' }, `${question.answerType}${question.options.length ? ` · ${question.options.length} options` : ''} · ${where}`), scope),
+      h('td', { class: 'answer' }, answerCell),
+      h('td', {}, h('div', { class: 'row' }, actions)));
   });
   const newQuestion = h('input', { type: 'text', size: 50, placeholder: 'Question, as forms ask it' });
   const newType = h('select', {}, ANSWER_TYPES.map(type => h('option', { value: type }, type)));
   const newOptions = h('textarea', { rows: 3, placeholder: 'Options, one per line (for select, radio, checkboxes)' });
   return [
     h('h1', {}, 'Answers'),
-    h('p', { class: 'muted' }, 'Every question an application form has asked. Answer each once; forms are filled from here. A question a form asks that is not here yet is added unanswered and counted in the badge, and an application that needs it waits, then carries on by itself once it is answered (while jobs are enabled and not paused). The same question shown differently on another site (a dropdown instead of buttons, say) is a separate entry.'),
+    h('p', { class: 'muted' }, 'Every question an application form has asked. Forms are filled from here. A question a form asks that is not here yet is added unanswered, and an application that needs it waits, then carries on by itself once it is answered (while jobs are enabled and not paused). The same question shown differently on another site (a dropdown instead of buttons, say) is a separate entry.'),
+    h('p', { class: 'muted' }, 'Each question has a scope. One that holds everywhere (your notice period) is answered once. One per company ("Why do you want to work here?") or per application (a question about the posting itself) is answered by the answering agent first, for that company or application; what it declines waits for you here and is counted in the badge. A new question gets its scope from its wording; change it if it is wrong.'),
     h('div', { class: 'tabs' },
       h('button', { class: answersView === 'needed' ? 'active' : '', onclick: () => setView('needed') }, `Needs an answer (${unanswered})`),
       h('button', { class: answersView === 'all' ? 'active' : '', onclick: () => setView('all') }, `All (${questions.length})`)),
