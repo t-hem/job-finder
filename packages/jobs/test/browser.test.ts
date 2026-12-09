@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { ownsProcess, reapOwned, readOwnership, SupervisedBrowser, type BrowserOwnership, type ProcessOps } from "../src/browser.js";
+import { desktopEnvironment, ownsProcess, reapOwned, readOwnership, SupervisedBrowser, type BrowserOwnership, type ProcessOps } from "../src/browser.js";
 
 const PROFILE = "/var/lib/switchboard-jobs/browser-profile";
 const entry: BrowserOwnership = { pid: 4242, startedAt: "2026-09-16T00:00:00.000Z", profileDir: PROFILE, executablePath: "/usr/bin/chrome" };
@@ -109,4 +109,14 @@ test("concurrent callers share one launch instead of starting a second browser o
   await racing.close();
   await pending;
   assert.equal(closed, 1, "closing during a launch still closes the browser it produced");
+});
+
+test("a visible browser opens on the desktop session's current display, read at launch", () => {
+  const env = desktopEnvironment(() => "HOME=/ignored\nDISPLAY=:0\nWAYLAND_DISPLAY=wayland-0\nXAUTHORITY=/run/user/1000/.auth-new\nPATH=/ignored\n");
+  assert.equal(env["DISPLAY"], ":0");
+  assert.equal(env["WAYLAND_DISPLAY"], "wayland-0");
+  assert.equal(env["XAUTHORITY"], "/run/user/1000/.auth-new");
+  assert.equal(env["HOME"], process.env["HOME"], "only desktop variables are taken from the session");
+  const fallback = desktopEnvironment(() => { throw new Error("no user manager"); });
+  assert.equal(fallback["DISPLAY"], process.env["DISPLAY"]);
 });

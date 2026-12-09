@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -72,7 +73,25 @@ export function readOwnership(file: string): BrowserOwnership | null {
   } catch { return null; }
 }
 
-type Launch = (options: { executablePath: string; userDataDir: string; visible: boolean }) => Promise<Browser>;
+type Launch = (options: { executablePath: string; userDataDir: string; visible: boolean; env?: NodeJS.ProcessEnv }) => Promise<Browser>;
+
+const DESKTOP_KEYS = ["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_SESSION_TYPE", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"];
+/**
+ * The desktop session a visible browser opens on. A service started at boot (before anyone
+ * logs in) has none in its own environment, and the session's values (XAUTHORITY especially)
+ * change at each login, so they are read fresh from the systemd user manager at every launch,
+ * falling back to the service's own environment.
+ */
+export function desktopEnvironment(read: () => string = () => execFileSync("systemctl", ["--user", "show-environment"], { encoding: "utf8", timeout: 3000 })): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  let session = "";
+  try { session = read(); } catch { /* no systemd user manager: keep the service's own */ }
+  for (const line of session.split("\n")) {
+    const at = line.indexOf("=");
+    if (at > 0 && DESKTOP_KEYS.includes(line.slice(0, at))) env[line.slice(0, at)] = line.slice(at + 1);
+  }
+  return env;
+}
 /**
  * Chrome keeps its own sandbox: employer pages are untrusted, and the sandbox is what stops a
  * renderer exploit from reaching this machine. It needs unprivileged user namespaces (or the
@@ -80,8 +99,8 @@ type Launch = (options: { executablePath: string; userDataDir: string; visible: 
  * running unsandboxed.
  */
 export const CHROME_ARGS = ["--disable-dev-shm-usage"];
-const launchChromium: Launch = ({ executablePath, userDataDir, visible }) => puppeteer.launch({
-  executablePath, headless: !visible, userDataDir, defaultViewport: visible ? null : undefined,
+const launchChromium: Launch = ({ executablePath, userDataDir, visible, env }) => puppeteer.launch({
+  executablePath, headless: !visible, userDataDir, defaultViewport: visible ? null : undefined, ...(env ? { env } : {}),
   args: [...CHROME_ARGS, ...(visible ? [] : ["--disable-gpu"])],
 });
 
@@ -120,9 +139,10 @@ export class SupervisedBrowser {
     if (!fs.existsSync(this.options.executablePath)) throw new AppError("browser_unavailable", "The configured browser executable is not installed", 409);
     fs.mkdirSync(this.options.profileDir, { recursive: true, mode: 0o700 });
     const visible = this.options.visible === true;
-    if (visible && !process.env["DISPLAY"] && !process.env["WAYLAND_DISPLAY"])
-      throw new AppError("browser_unavailable", "browserVisible is set but the service has no desktop session (DISPLAY or WAYLAND_DISPLAY)", 409);
-    this.browser = await this.launch({ executablePath: this.options.executablePath, userDataDir: this.options.profileDir, visible });
+    const env = visible ? desktopEnvironment() : undefined;
+    if (env && !env["DISPLAY"] && !env["WAYLAND_DISPLAY"])
+      throw new AppError("browser_unavailable", "browserVisible is set but no desktop session is running (log in to the desktop, or turn browserVisible off)", 409);
+    this.browser = await this.launch({ executablePath: this.options.executablePath, userDataDir: this.options.profileDir, visible, ...(env ? { env } : {}) });
     const pid = this.browser.process()?.pid;
     if (pid) {
       const entry: BrowserOwnership = { pid, startedAt: new Date(this.options.now?.() ?? Date.now()).toISOString(),
