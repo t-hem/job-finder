@@ -23,15 +23,24 @@ export type FormInspection = { formUrl: string; finalUrl: string; fields: FormFi
  * the site's own markup; nothing here is a workaround for a site's protections.
  */
 export type SiteProfile = {
-  /** One question's container and the element holding its text; `requiredMarker` inside it marks a required question. */
-  question?: { container: string; label: string; requiredMarker?: string };
+  /**
+   * One question's container and the element holding its text; `requiredMarker` inside it marks
+   * a required question. Several are tried in order, the most specific first.
+   */
+  question?: QuestionLayout | QuestionLayout[];
+  /** Questions answered by clicking one of the site's buttons over a hidden input (Ashby's Yes/No): the group and its buttons. */
+  choiceButtons?: { group: string; option: string };
   /** Text fields whose answer must be one of the site's own suggestions, by field name: the suggestion elements. */
   autocomplete?: Record<string, { option: string }>;
   /** The site's submit control, when it is not an ordinary form submit button (it may be `type="button"`). */
   submit?: string;
-  /** How the site shows that it received the application: a URL pattern (a regular expression) and/or an element. */
-  confirmation?: { url?: string; selector?: string };
+  /**
+   * How the site shows that it received the application: a URL pattern, an element, and/or a
+   * pattern for the page's text (regular expressions, case-insensitive for text). Any one is enough.
+   */
+  confirmation?: { url?: string; selector?: string; text?: string };
 };
+export type QuestionLayout = { container: string; label: string; requiredMarker?: string };
 export type FileUpload = { field: string; /** SHA-256 of the bytes, as 64 hex characters. */ hash: string; filename: string; mimeType: string; /** Local file the browser must upload (a copy under data/uploads); absent for in-process adapters. */ localPath?: string };
 export type PreparedForm = { filled: { field: string; value: string }[]; uploads: FileUpload[]; missing: string[]; note?: string };
 
@@ -177,13 +186,16 @@ async function fillLiveForm(session: FormSession, fields: FormField[], answers: 
   // Files first: sites that read the uploaded résumé fill fields from it, and the recorded
   // answers must be what is left in those fields, not what the site guessed.
   const ordered = [...fields.filter(field => field.type === "file"), ...fields.filter(field => field.type !== "file")];
+  // The résumé goes in the field of that name, else the file field the form labels as the résumé.
+  const files = fields.filter(field => field.type === "file");
+  const resumeField = files.find(field => field.name === resume.field) ?? files.find(field => /r[ée]sum[ée]|cv/i.test(field.label));
   for (const field of ordered) {
     if (field.type === "hidden") continue;
     if (field.type === "file") {
-      if (field.name === resume.field) {
+      if (field === resumeField) {
         if (!resume.localPath) { intended.missing.push(field.name); continue; }
         await session.uploadFile(field.name, resume.localPath);
-        intended.uploads.push(resume);
+        intended.uploads.push({ ...resume, field: field.name });
       } else if (field.required) intended.missing.push(field.name);
       continue;
     }

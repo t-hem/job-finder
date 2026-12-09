@@ -228,6 +228,14 @@ right now, the dashboard shows them as a banner, and `application.challenge_wait
 unsolved with the page never left, it is `challenge_presented` with nothing sent. Headless,
 it stops at once.
 
+**Ashby** (`src/adapters/ashby.ts`): discovery from the public job board API
+(`api.ashbyhq.com/posting-api/job-board/<board>`, unlisted postings skipped, the published pay
+range kept in the description); applying through the hosted form at `/application`. Ashby is a
+React app: answers are set the way typing is (the native value setter, then input/change), and
+radios, checkboxes and its Yes/No buttons are clicked. Unnamed controls are keyed by their
+question's `data-field-path`, the résumé goes to the file field labelled Resume, the place box
+takes Ashby's own suggestion, and the confirmation is read in place from the page's text.
+
 `POST /api/applications/:id/prepare` needs neither `formUrl` (the posting's URL) nor
 `adapterId` (picked from that URL's site).
 
@@ -385,15 +393,18 @@ settings, exports or responses.
 
 ### Add an ATS (applicant tracking system)
 
-One file under `src/adapters/`, like `lever.ts`: a `SourceAdapter` over the ATS's public job
-list, and a `BrowserFormAdapter` with the site's `SiteProfile` (`question` container and label,
-`autocomplete` fields, its `submit` control, its `confirmation` URL or element), registered with
+One file under `src/adapters/`, like `lever.ts` or `ashby.ts`: a `SourceAdapter` over the ATS's
+public job list, and a `BrowserFormAdapter` with the site's `SiteProfile` (`question` containers
+and labels, `choiceButtons`, `autocomplete` fields, its `submit` control, its `confirmation`
+URL, element or text), registered with
 a URL rule so its postings pick it. Import it from `services.ts`. The generic reader handles
 the rest: radio and checkbox groups, ✱/`*` required markers, files before fields, and challenge
 detection (an invisible reCAPTCHA/hCaptcha/Turnstile is noted in `challenge`; only a visible
 one blocks, and a puzzle after the submit press is `challenge_presented` with nothing sent).
-Add an acceptance script with a local page laid out like the site's form (see
-`acceptance/lever.mjs`), and read one live form with `inspect` only, never filling it.
+Add an acceptance script with a local page laid out like the site's form, on
+`acceptance/ats-support.mjs` (see `acceptance/ashby.mjs`), and read one live form with
+`inspect` only, never filling it. Fields are keyed by name, else id, else the question
+container's `data-field-path`.
 
 That is the whole change. `src/stages.ts`, the API routes and the workflow need no edits,
 and the same works in reverse: Switchboard does not import jobs, and jobs imports no host

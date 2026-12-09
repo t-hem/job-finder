@@ -68,16 +68,166 @@ const CHALLENGE_SCRIPT = `(() => {
 })()`;
 const FORBIDDEN_SELECTOR = "[data-apply-automation-forbidden]";
 
-/** Field names come from the page, so they are validated before use in a CSS selector. */
-function nameSelector(name: string): string {
-  if (!/^[A-Za-z0-9_.\-[\]]{1,200}$/.test(name)) throw new SourceError("unsupported_field", `Field name ${JSON.stringify(name)} cannot be targeted safely`, false);
-  return `[name='${name.replace(/'/g, "\\'")}']`;
+/** Field keys come from the page, so they are validated before use in a CSS selector. */
+function safeKey(key: string): string {
+  if (!/^[A-Za-z0-9_.\-[\]]{1,200}$/.test(key)) throw new SourceError("unsupported_field", `Field ${JSON.stringify(key)} cannot be targeted safely`, false);
+  return key.replace(/'/g, "\\'");
 }
+function nameSelector(name: string): string { return `[name='${safeKey(name)}']`; }
+
+/**
+ * How one field is found again on the page: by its name, else its id, else the question
+ * container's `data-field-path` (React forms often leave controls unnamed). `buttons` is a
+ * question answered by clicking one of the site's choice buttons (Ashby's Yes/No).
+ */
+type Target = { selector: string; type: string; control: "input" | "buttons" };
+
+/**
+ * Runs in the page with the site profile. Reads every question: its key, text, type, options and
+ * whether it is required. Plain JavaScript, so nothing here depends on Node's types.
+ */
+const READ_FORM = String.raw`(profile) => {
+  const questions = profile.question ? [].concat(profile.question) : [];
+  const marked = text => /[✱*]\s*$/.test((text || "").trim());
+  const clean = text => (text || "").replace(/\s+/g, " ").replace(/\s*[✱*]\s*$/, "").trim();
+  // The nearest of the site's question containers, with its text and required marker.
+  const question = el => {
+    for (const q of questions) {
+      const container = el.closest(q.container);
+      if (!container) continue;
+      const label = container.querySelector(q.label);
+      if (!label) continue;
+      const flagged = q.requiredMarker ? container.querySelector(q.requiredMarker) !== null : false;
+      return { text: label.textContent || "", required: flagged || marked(label.textContent) };
+    }
+    return null;
+  };
+  const labelOf = el => {
+    const aria = el.getAttribute("aria-label"); if (aria) return aria;
+    if (el.id) { const explicit = document.querySelector('label[for="' + CSS.escape(el.id) + '"]'); if (explicit && explicit.textContent.trim()) return explicit.textContent; }
+    // The site's own question text, when it names one: a wrapping label can also hold status
+    // text ("Analyzing resume.") or a whole question with its controls.
+    const asked = question(el); if (asked && asked.text.trim()) return asked.text;
+    const wrapped = el.closest("label"); if (wrapped && wrapped.textContent.trim()) return wrapped.textContent;
+    return el.getAttribute("name") || el.id || "";
+  };
+  const keyOf = el => {
+    if (el.getAttribute("name")) return { key: el.getAttribute("name"), selector: "[name='" + el.getAttribute("name") + "']" };
+    if (el.id) return { key: el.id, selector: "[id='" + el.id + "']" };
+    const path = el.closest("[data-field-path]");
+    if (path) { const p = path.getAttribute("data-field-path"); return { key: p, selector: "[data-field-path='" + p + "'] input, [data-field-path='" + p + "'] select, [data-field-path='" + p + "'] textarea" }; }
+    return null;
+  };
+  const shown = el => { const style = getComputedStyle(el); return style.display !== "none" && style.visibility !== "hidden"; };
+  const choiceInputs = new Set();
+  const fields = [];
+  // Questions answered with the site's own buttons; the input behind them is hidden.
+  if (profile.choiceButtons) for (const group of document.querySelectorAll(profile.choiceButtons.group)) {
+    const input = group.querySelector("input");
+    const key = input && keyOf(input);
+    if (!key) continue;
+    choiceInputs.add(input);
+    const asked = question(group);
+    fields.push({ name: key.key, selector: key.selector, control: "buttons", type: "radio", label: clean(asked ? asked.text : key.key),
+      required: !!(asked && asked.required), options: [...group.querySelectorAll(profile.choiceButtons.option)].map(b => b.textContent.trim()).filter(Boolean) });
+  }
+  const controls = [...document.querySelectorAll("input, select, textarea")].filter(el => !choiceInputs.has(el));
+  const read = controls.map(el => {
+    const tagName = el.tagName.toLowerCase(), declared = (el.getAttribute("type") || "text").toLowerCase();
+    const type = tagName === "select" ? "select" : tagName === "textarea" ? "textarea" : declared;
+    // A file input is often hidden behind the site's drop zone, and is still the field.
+    if (type !== "file" && !shown(el)) return null;
+    const key = keyOf(el);
+    if (!key) return null;
+    const options = tagName === "select" ? [...el.querySelectorAll("option")].map(o => o.getAttribute("value") || "").filter(Boolean) : [];
+    const accept = type === "file" ? (el.getAttribute("accept") || "").split(",").map(v => v.trim()).filter(Boolean) : [];
+    const label = labelOf(el), asked = question(el);
+    const set = el.closest("fieldset"), legend = set && set.querySelector("legend");
+    return { name: key.key, selector: key.selector, control: "input", label: clean(label), type,
+      required: el.required || el.getAttribute("aria-required") === "true" || marked(label) || !!(asked && asked.required),
+      options: options.length ? options : undefined, accept: accept.length ? accept : undefined,
+      // A group's question: its fieldset legend, else the site's question text.
+      groupLabel: clean(legend && legend.textContent) || clean(asked && asked.text), value: el.getAttribute("value") || "on" };
+  }).filter(Boolean);
+  // Radio buttons, and checkboxes sharing a name, are one question with options.
+  const seen = new Map();
+  for (const field of read) {
+    const several = (field.type === "radio" || field.type === "checkbox") && read.filter(o => o.name === field.name && o.type === field.type).length > 1;
+    if (!(field.type === "radio" || several)) { fields.push(field); continue; }
+    const existing = seen.get(field.name);
+    if (existing) { existing.options.push(field.value); existing.required = existing.required || field.required; continue; }
+    const group = { ...field, type: field.type === "radio" ? "radio" : "checkboxes", label: field.groupLabel || field.name, options: [field.value] };
+    seen.set(field.name, group); fields.push(group);
+  }
+  return fields.map(({ groupLabel, value, ...field }) => field);
+}`;
+
+/** Runs in the page: sets one field the way a person's input would, so frameworks see it. */
+const FILL = String.raw`({ selector, control, value, option }) => {
+  const all = [...document.querySelectorAll(selector)];
+  const el = all[0];
+  if (!el) return false;
+  if (control === "buttons") {
+    const group = el.parentElement;
+    const choice = [...group.querySelectorAll(option)].find(b => b.textContent.trim().toLowerCase() === value.toLowerCase());
+    if (!choice) return false;
+    if (choice.getAttribute("aria-pressed") !== "true") choice.click();
+    return true;
+  }
+  const tagName = el.tagName.toLowerCase(), type = (el.getAttribute("type") || "").toLowerCase();
+  // A click is what a person does, and what frameworks (React) listen for.
+  if (tagName === "input" && type === "radio") {
+    const choice = all.find(o => (o.getAttribute("value") || "on") === value);
+    if (!choice) return false;
+    if (!choice.checked) choice.click();
+    return choice.checked;
+  }
+  if (tagName === "input" && type === "checkbox") {
+    // A group's answer is a JSON list of values; a single box's is "true" or "false".
+    const wanted = all.length > 1 ? JSON.parse(value) : null;
+    for (const box of all) {
+      const on = wanted ? wanted.includes(box.getAttribute("value") || "on") : value === "true";
+      if (box.checked !== on) box.click();
+    }
+    return true;
+  }
+  // The native setter, then input/change: React ignores a plain .value assignment.
+  const proto = tagName === "textarea" ? HTMLTextAreaElement.prototype : tagName === "select" ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+  Object.getOwnPropertyDescriptor(proto, "value").set.call(el, value);
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+  el.dispatchEvent(new Event("change", { bubbles: true }));
+  return true;
+}`;
+
+/** Runs in the page: what each known field shows now. A group reports once. */
+const OBSERVE = String.raw`({ targets, option }) => {
+  const filled = [], uploads = [];
+  for (const [field, target] of targets) {
+    const all = [...document.querySelectorAll(target.selector)];
+    if (!all.length) continue;
+    if (target.control === "buttons") {
+      const pressed = [...all[0].parentElement.querySelectorAll(option)].find(b => b.getAttribute("aria-pressed") === "true");
+      if (pressed) filled.push({ field, value: pressed.textContent.trim() });
+      continue;
+    }
+    if (target.type === "file") {
+      const input = all.find(el => el.type === "file"), file = input && input.files && input.files[0];
+      if (file) uploads.push({ field, fileName: file.name, sizeBytes: file.size });
+      continue;
+    }
+    if (target.type === "radio") { const on = all.find(el => el.checked); if (on) filled.push({ field, value: on.getAttribute("value") || "on" }); continue; }
+    if (target.type === "checkboxes") { filled.push({ field, value: JSON.stringify(all.filter(el => el.checked).map(el => el.getAttribute("value") || "on")) }); continue; }
+    if (target.type === "checkbox") { filled.push({ field, value: all[0].checked ? "true" : "false" }); continue; }
+    if (all[0].value !== "") filled.push({ field, value: all[0].value });
+  }
+  return { filled, uploads };
+}`;
 
 /** Real browser session over the supervised browser. It fills and previews; only `submitForm` presses submit. */
 export class PuppeteerFormSession implements FormSession {
   private page: import("puppeteer-core").Page | null = null;
   private site: SiteProfile = {};
+  private targets = new Map<string, Target>();
   constructor(private readonly browser: SupervisedBrowser, private readonly options: { timeoutMs?: number } = {}) {}
 
   async open(url: string, options: { allowPrivate: boolean; timeoutMs: number; site?: SiteProfile }): Promise<FormInspection & { pageUrl: string }> {
@@ -94,92 +244,34 @@ export class PuppeteerFormSession implements FormSession {
     await assertImportableUrl(page.url(), { allowPrivate: options.allowPrivate });
     // Client-rendered forms draw their fields after load.
     await page.waitForNetworkIdle({ idleTime: 500, timeout: 8000 }).catch(() => undefined);
-    const found = await page.evaluate((selectors: { captcha: string; forbidden: string; question: SiteProfile["question"] | null }) => {
-      const g = globalThis as unknown as FormGlobals;
-      const reader = (element: unknown): ControlLike => element as ControlLike;
-      // A required marker (✱ or *) is part of the label's text; it is read, then dropped.
-      const marked = (text: string): boolean => /[✱*]\s*$/.test(text.trim());
-      const clean = (text: string | null | undefined): string => (text ?? "").replace(/\s+/g, " ").replace(/\s*[✱*]\s*$/, "").trim();
-      const question = (el: ControlLike): { text: string; required: boolean } | null => {
-        if (!selectors.question) return null;
-        const container = el.closest(selectors.question.container);
-        if (!container) return null;
-        const label = reader(Array.from(container.querySelectorAll(selectors.question.label))[0] ?? null);
-        if (!label) return null;
-        const flagged = selectors.question.requiredMarker ? container.querySelectorAll(selectors.question.requiredMarker).length > 0 : false;
-        return { text: label.textContent ?? "", required: flagged || marked(label.textContent ?? "") };
-      };
-      const labelOf = (el: ControlLike): string => {
-        const aria = el.getAttribute("aria-label"); if (aria) return aria;
-        if (el.id) { const explicit = g.document.querySelector(`label[for='${el.id}']`); if (explicit) return reader(explicit).textContent ?? el.id; }
-        // The site's own question text, when it names one: a wrapping label can also hold status
-        // text ("Analyzing resume.") or a whole question with its controls.
-        const asked = question(el)?.text; if (asked?.trim()) return asked;
-        const wrapped = el.closest("label"); if (wrapped && wrapped.textContent?.trim()) return wrapped.textContent;
-        return el.getAttribute("name") || "";
-      };
-      const fields = Array.from(g.document.querySelectorAll("input[name], select[name], textarea[name]")).map(reader)
-        .filter(el => { const style = g.getComputedStyle(el); return style.display !== "none" && style.visibility !== "hidden"; })
-        .map(el => {
-          const tagName = el.tagName.toLowerCase(), declared = (el.getAttribute("type") ?? "text").toLowerCase();
-          const type = tagName === "select" ? "select" : tagName === "textarea" ? "textarea" : declared;
-          const options = tagName === "select" ? Array.from(el.querySelectorAll("option")).map(o => reader(o).getAttribute("value") ?? "").filter(Boolean) : [];
-          const accept = type === "file" ? (el.getAttribute("accept") ?? "").split(",").map(v => v.trim()).filter(Boolean) : [];
-          const label = labelOf(el), asked = question(el);
-          return { name: el.getAttribute("name") ?? "", label: clean(label), type,
-            required: el.getAttribute("required") !== null || el.getAttribute("aria-required") === "true" || marked(label) || asked?.required === true,
-            options: options.length ? options : undefined, accept: accept.length ? accept : undefined,
-            // A group's question: its fieldset legend, else the site's question text.
-            groupLabel: (() => { const set = el.closest("fieldset"); const legend = set ? reader(Array.from(set.querySelectorAll("legend"))[0] ?? null) : null;
-              return clean(legend?.textContent) || clean(asked?.text); })(), value: el.getAttribute("value") ?? "on" };
-        }).filter(field => field.name);
-      // Radio buttons, and checkboxes sharing a name, are one question with options.
-      const grouped: typeof fields = [];
-      const seen = new Map<string, (typeof fields)[number]>();
-      for (const field of fields) {
-        const groupable = field.type === "radio" || field.type === "checkbox";
-        const several = groupable && fields.filter(other => other.name === field.name && other.type === field.type).length > 1;
-        if (!(field.type === "radio" || several)) { grouped.push(field); continue; }
-        const existing = seen.get(field.name);
-        if (existing) { existing.options!.push(field.value); existing.required ||= field.required; continue; }
-        const group = { ...field, type: field.type === "radio" ? "radio" : "checkboxes", label: field.groupLabel || field.name, options: [field.value] };
-        seen.set(field.name, group); grouped.push(group);
-      }
-      return { fields: grouped.map(({ groupLabel: _g, value: _v, ...field }) => field), captcha: g.document.querySelector(selectors.captcha) !== null, automationForbidden: g.document.querySelector(selectors.forbidden) !== null };
-    }, { captcha: CAPTCHA_SELECTOR, forbidden: FORBIDDEN_SELECTOR, question: this.site.question ?? null });
+    const read = await page.evaluate(`(${READ_FORM})(${JSON.stringify(this.site)})`) as (FormField & { selector: string; control: Target["control"] })[];
+    this.targets = new Map();
+    const fields: FormField[] = [];
+    for (const { selector, control, ...field } of read) {
+      if (this.targets.has(field.name)) continue; // one question per key
+      this.targets.set(field.name, { selector, type: field.type, control });
+      fields.push(field);
+    }
+    const flags = await page.evaluate(`({ captcha: document.querySelector(${JSON.stringify(CAPTCHA_SELECTOR)}) !== null, forbidden: document.querySelector(${JSON.stringify(FORBIDDEN_SELECTOR)}) !== null })`) as { captcha: boolean; forbidden: boolean };
     const challenge = await page.evaluate(CHALLENGE_SCRIPT) as { vendor: string | null; visible: boolean };
-    return { formUrl: url, finalUrl: page.url(), pageUrl: page.url(), fields: found.fields as FormField[], captcha: found.captcha || challenge.visible,
-      automationForbidden: found.automationForbidden, challenge: challenge.vendor };
+    return { formUrl: url, finalUrl: page.url(), pageUrl: page.url(), fields, captcha: flags.captcha || challenge.visible,
+      automationForbidden: flags.forbidden, challenge: challenge.vendor };
+  }
+
+  /** The field as `open` found it; a name it did not report is looked up by name. */
+  #target(field: string): Target {
+    const known = this.targets.get(field);
+    if (known) { safeKey(field); return known; }
+    return { selector: nameSelector(field), type: "text", control: "input" };
   }
 
   async fill(field: string, value: string): Promise<void> {
     const page = this.requirePage();
+    const target = this.#target(field);
     const suggestions = this.site.autocomplete?.[field];
-    if (suggestions) return this.#pickSuggestion(page, field, value, suggestions.option);
-    const ok = await page.evaluate((selector: string, val: string) => {
-      const g = globalThis as unknown as FormGlobals;
-      const all = Array.from(g.document.querySelectorAll(selector)) as unknown as ControlLike[];
-      const el = all[0];
-      if (!el) return false;
-      const tagName = el.tagName.toLowerCase(), type = (el.getAttribute("type") ?? "").toLowerCase();
-      // Frameworks listen for these events; setting `.value` alone is invisible to them.
-      const notify = (target: ControlLike) => { target.dispatchEvent(new g.Event("input", { bubbles: true })); target.dispatchEvent(new g.Event("change", { bubbles: true })); };
-      if (tagName === "input" && type === "radio") {
-        const choice = all.find(option => (option.getAttribute("value") ?? "on") === val);
-        if (!choice) return false;
-        choice.checked = true; notify(choice); return true;
-      }
-      if (tagName === "input" && type === "checkbox" && all.length > 1) {
-        const chosen = JSON.parse(val) as string[]; // a checkbox group's answer is a JSON list of values
-        for (const option of all) { option.checked = chosen.includes(option.getAttribute("value") ?? "on"); notify(option); }
-        return true;
-      }
-      if (tagName === "input" && type === "checkbox") el.checked = val === "true"; // the adapter normalizes checkbox answers to "true"/"false"
-      else el.value = val;
-      notify(el);
-      return true;
-    }, nameSelector(field), value);
-    if (!ok) throw new SourceError("field_missing", `The form no longer has a field named ${field}`, true);
+    if (suggestions) return this.#pickSuggestion(page, field, target.selector, value, suggestions.option);
+    const ok = await page.evaluate(`(${FILL})(${JSON.stringify({ selector: target.selector, control: target.control, value, option: this.site.choiceButtons?.option ?? "button" })})`);
+    if (!ok) throw new SourceError("field_missing", `The form has no ${JSON.stringify(value)} for ${field}`, true);
   }
 
   /**
@@ -187,8 +279,7 @@ export class PuppeteerFormSession implements FormSession {
    * whose text is the answer, else the only one that starts with it. Anything else is left for
    * the answer to be made exact; a suggestion is never guessed.
    */
-  async #pickSuggestion(page: import("puppeteer-core").Page, field: string, value: string, option: string): Promise<void> {
-    const selector = nameSelector(field);
+  async #pickSuggestion(page: import("puppeteer-core").Page, field: string, selector: string, value: string, option: string): Promise<void> {
     const input = await page.$(selector);
     if (!input) throw new SourceError("field_missing", `The form no longer has a field named ${field}`, true);
     try {
@@ -210,7 +301,9 @@ export class PuppeteerFormSession implements FormSession {
 
   async uploadFile(field: string, filePath: string): Promise<void> {
     const page = this.requirePage();
-    const input: UploadHandle | null = await page.$(`${nameSelector(field)}[type='file']`);
+    const handles = await page.$$(this.#target(field).selector);
+    let input: UploadHandle | null = null;
+    for (const handle of handles) if (!input && await handle.evaluate(el => (el as unknown as { type: string }).type === "file")) input = handle as unknown as UploadHandle;
     if (!input) throw new SourceError("field_missing", `The form has no file input named ${field}`, true);
     await input.uploadFile(filePath);
     // Sites that read the résumé fill fields from it; let that finish before anything is filled.
@@ -219,36 +312,8 @@ export class PuppeteerFormSession implements FormSession {
 
   async observe(): Promise<ObservedForm> {
     const page = this.requirePage();
-    const observed = await page.evaluate(() => {
-      const g = globalThis as unknown as FormGlobals;
-      const reader = (element: unknown): ControlLike => element as ControlLike;
-      const filled: { field: string; value: string }[] = [], uploads: { field: string; fileName: string; sizeBytes: number }[] = [];
-      const controls = Array.from(g.document.querySelectorAll("input[name], select[name], textarea[name]")).map(reader);
-      const done = new Set<string>();
-      for (const el of controls) {
-        const name = el.getAttribute("name") ?? ""; if (!name) continue;
-        const tagName = el.tagName.toLowerCase(), type = (el.getAttribute("type") ?? "").toLowerCase();
-        if (tagName === "input" && type === "file") {
-          const file = el.files && el.files.length ? el.files.item(0) : null;
-          if (file) uploads.push({ field: name, fileName: file.name, sizeBytes: file.size });
-          continue;
-        }
-        if (tagName === "input" && type === "hidden") continue;
-        // A radio or checkbox group reports once: the chosen value, or the list of checked values.
-        const group = controls.filter(other => other.getAttribute("name") === name && (other.getAttribute("type") ?? "").toLowerCase() === type);
-        if (tagName === "input" && (type === "radio" || (type === "checkbox" && group.length > 1))) {
-          if (done.has(name)) continue;
-          done.add(name);
-          const checked = group.filter(option => option.checked).map(option => option.getAttribute("value") ?? "on");
-          if (type === "radio") { if (checked.length) filled.push({ field: name, value: checked[0]! }); }
-          else filled.push({ field: name, value: JSON.stringify(checked) });
-          continue;
-        }
-        const value = tagName === "input" && (type === "checkbox" || type === "radio") ? (el.checked ? "true" : "false") : el.value;
-        if (value !== "" || type === "checkbox") filled.push({ field: name, value });
-      }
-      return { filled, uploads };
-    });
+    const observed = await page.evaluate(`(${OBSERVE})(${JSON.stringify({ targets: [...this.targets], option: this.site.choiceButtons?.option ?? "button" })})`) as
+      { filled: { field: string; value: string }[]; uploads: { field: string; fileName: string; sizeBytes: number }[] };
     return { finalUrl: page.url(), filled: observed.filled, uploads: observed.uploads };
   }
 
@@ -318,7 +383,8 @@ export class PuppeteerFormSession implements FormSession {
       const finish = (solved: boolean) => { if (asked) { asked = false; handoff!.done(solved); } };
       try { for (;;) {
         const state = await page.evaluate(`(() => ({ confirmed: ${confirmed.url ? `new RegExp(${JSON.stringify(confirmed.url)}).test(location.href)` : "false"}
-          || ${confirmed.selector ? `document.querySelector(${JSON.stringify(confirmed.selector)}) !== null` : "false"},
+          || ${confirmed.selector ? `document.querySelector(${JSON.stringify(confirmed.selector)}) !== null` : "false"}
+          || ${confirmed.text ? `new RegExp(${JSON.stringify(confirmed.text)}, "i").test(document.body?.innerText ?? "")` : "false"},
           text: (${confirmed.selector ? `document.querySelector(${JSON.stringify(confirmed.selector)})` : "null"} || document.querySelector("main") || document.body)?.innerText?.trim().slice(0, 2000) ?? null,
           challenge: ${CHALLENGE_SCRIPT}.visible }))()`).catch(() => null) as { confirmed: boolean; text: string | null; challenge: boolean } | null;
         if (state?.confirmed) { finish(true); return { finalUrl: page.url(), confirmationText: state.text || null, externalId: null, result: null }; }
