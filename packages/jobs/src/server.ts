@@ -34,7 +34,8 @@ export function buildServer(config:ServiceConfig, store:SettingsStore, dir:strin
     reply.header("X-Content-Type-Options","nosniff");
     const origin = req.headers.origin;
     if (origin) {
-      const sameOrigin = origin===`http://${req.headers.host}`;
+      // Same host, directly (http) or through an HTTPS proxy such as `tailscale serve`.
+      const sameOrigin = origin===`http://${req.headers.host}` || origin===`https://${req.headers.host}`;
       if (!sameOrigin && !config.allowedOrigins.includes(origin)) throw new AppError("origin_denied","UI origin is not allowed",403);
       reply.header("Access-Control-Allow-Origin",origin).header("Vary","Origin");
       reply.header("Access-Control-Allow-Headers","Authorization, Content-Type").header("Access-Control-Allow-Methods","GET, PUT, POST, OPTIONS");

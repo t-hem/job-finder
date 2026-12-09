@@ -60,6 +60,10 @@ test("origins are explicit and credentials never appear in settings/status",asyn
  assert.equal((await app.inject({url:"/api/settings",headers:{...headers,origin:"https://untrusted.example"}})).statusCode,403);
  const allowed=await app.inject({url:"/api/settings",headers:{...headers,origin:"https://jobs.example.test"}});
  assert.equal(allowed.headers["access-control-allow-origin"],"https://jobs.example.test");
+ // The page's own host is same-origin directly (http) and behind an HTTPS proxy (tailscale serve).
+ for(const origin of ["http://box.example.ts.net:8445","https://box.example.ts.net:8445"])
+  assert.equal((await app.inject({url:"/api/settings",headers:{...headers,host:"box.example.ts.net:8445",origin}})).statusCode,200,origin);
+ assert.equal((await app.inject({url:"/api/settings",headers:{...headers,host:"box.example.ts.net:8445",origin:"https://other.example.ts.net:8445"}})).statusCode,403);
  assert.ok(!allowed.body.includes(token));
  const saved=allowed.json();saved.value.spawner.baseUrl="https://user:secret@example.test";
  assert.equal((await app.inject({method:"PUT",url:"/api/settings",headers,payload:{expectedRevision:1,value:saved.value}})).statusCode,400);
