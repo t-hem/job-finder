@@ -3,7 +3,7 @@ import { NothingSentError, SourceError } from "./errors.js";
 import { assertImportableUrl } from "./net.js";
 import { guardBrowserRequests } from "./browser-network.js";
 import { webpScreenshot } from "./screenshots.js";
-import type { FormField, FormInspection, FormSession, ObservedForm, SubmitConfirmation } from "./adapters/application.js";
+import type { FormField, FormInspection, FormSession, ObservedForm, SiteProfile, SubmitConfirmation } from "./adapters/application.js";
 
 /** Narrow browser-side interop: these callbacks are serialized into the page, not run in Node. */
 type ControlLike = {
@@ -40,7 +40,32 @@ const FORM_SUBMIT_SELECTORS = ["button[type='submit'], input[type='submit']", "b
 /** A confirmation the site actually rendered, plus any reference it printed. */
 const CONFIRMATION_SELECTOR = "[data-apply-confirmation], #confirmation, [role='status'][data-apply-result]";
 const REFERENCE_SELECTOR = "[data-apply-reference]";
-const CAPTCHA_SELECTOR = "[data-apply-captcha], iframe[src*='recaptcha'], .g-recaptcha, [data-sitekey]";
+/** A fixture's own marker for a challenge waiting on a person. Real challenges are found by `CHALLENGE_SCRIPT`. */
+const CAPTCHA_SELECTOR = "[data-apply-captcha]";
+/**
+ * Runs in the page. Names the challenge vendor the page loads, if any, and says whether one is
+ * visibly waiting for a person: a checkbox or puzzle frame that is shown. Invisible challenges
+ * (reCAPTCHA `size=invisible`, a hidden hCaptcha frame, a puzzle frame not yet shown) score the
+ * browser in the background and are not a block by themselves.
+ */
+const CHALLENGE_SCRIPT = `(() => {
+  const vendors = [["recaptcha", /recaptcha/i], ["hcaptcha", /hcaptcha/i], ["turnstile", /challenges\\.cloudflare\\.com/i],
+    ["datadome", /captcha-delivery/i], ["arkose", /arkoselabs|funcaptcha/i]];
+  const sources = [...document.querySelectorAll("script[src], iframe")].map(el => el.src || "").concat([...document.querySelectorAll("iframe")].map(f => f.title || ""));
+  const vendor = (vendors.find(([, pattern]) => sources.some(src => pattern.test(src))) || [null])[0];
+  const shown = frame => {
+    if (/[?&]size=invisible/.test(frame.src || "")) return false;
+    const box = frame.getBoundingClientRect();
+    if (box.width < 30 || box.height < 30) return false;
+    for (let el = frame; el; el = el.parentElement) {
+      const style = getComputedStyle(el);
+      if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) return false;
+    }
+    return true;
+  };
+  const frames = [...document.querySelectorAll("iframe")].filter(f => vendors.some(([, pattern]) => pattern.test(f.src || "") || pattern.test(f.title || "")));
+  return { vendor, visible: frames.some(shown) || document.querySelector(${JSON.stringify("[data-apply-captcha]")}) !== null };
+})()`;
 const FORBIDDEN_SELECTOR = "[data-apply-automation-forbidden]";
 
 /** Field names come from the page, so they are validated before use in a CSS selector. */
@@ -52,10 +77,12 @@ function nameSelector(name: string): string {
 /** Real browser session over the supervised browser. It fills and previews; only `submitForm` presses submit. */
 export class PuppeteerFormSession implements FormSession {
   private page: import("puppeteer-core").Page | null = null;
+  private site: SiteProfile = {};
   constructor(private readonly browser: SupervisedBrowser, private readonly options: { timeoutMs?: number } = {}) {}
 
-  async open(url: string, options: { allowPrivate: boolean; timeoutMs: number }): Promise<FormInspection & { pageUrl: string }> {
+  async open(url: string, options: { allowPrivate: boolean; timeoutMs: number; site?: SiteProfile }): Promise<FormInspection & { pageUrl: string }> {
     await assertImportableUrl(url, { allowPrivate: options.allowPrivate });
+    this.site = options.site ?? {};
     const browser = await this.browser.ensure();
     const page = await browser.newPage();
     this.page = page;
@@ -65,14 +92,31 @@ export class PuppeteerFormSession implements FormSession {
     catch (error) { throw new SourceError("form_unavailable", error instanceof Error && /timeout/i.test(error.message) ? "The application form timed out" : "The application form could not be loaded", true); }
     // A permitted URL may redirect into the local network; re-check the address we reached.
     await assertImportableUrl(page.url(), { allowPrivate: options.allowPrivate });
-    const found = await page.evaluate((selectors: { captcha: string; forbidden: string }) => {
+    // Client-rendered forms draw their fields after load.
+    await page.waitForNetworkIdle({ idleTime: 500, timeout: 8000 }).catch(() => undefined);
+    const found = await page.evaluate((selectors: { captcha: string; forbidden: string; question: SiteProfile["question"] | null }) => {
       const g = globalThis as unknown as FormGlobals;
       const reader = (element: unknown): ControlLike => element as ControlLike;
+      // A required marker (✱ or *) is part of the label's text; it is read, then dropped.
+      const marked = (text: string): boolean => /[✱*]\s*$/.test(text.trim());
+      const clean = (text: string | null | undefined): string => (text ?? "").replace(/\s+/g, " ").replace(/\s*[✱*]\s*$/, "").trim();
+      const question = (el: ControlLike): { text: string; required: boolean } | null => {
+        if (!selectors.question) return null;
+        const container = el.closest(selectors.question.container);
+        if (!container) return null;
+        const label = reader(Array.from(container.querySelectorAll(selectors.question.label))[0] ?? null);
+        if (!label) return null;
+        const flagged = selectors.question.requiredMarker ? container.querySelectorAll(selectors.question.requiredMarker).length > 0 : false;
+        return { text: label.textContent ?? "", required: flagged || marked(label.textContent ?? "") };
+      };
       const labelOf = (el: ControlLike): string => {
         const aria = el.getAttribute("aria-label"); if (aria) return aria;
-        if (el.id) { const explicit = g.document.querySelector(`label[for='${el.id}']`); if (explicit) return reader(explicit).textContent?.trim() ?? el.id; }
-        const wrapped = el.closest("label"); if (wrapped) return wrapped.textContent?.trim() ?? "";
-        return el.getAttribute("name") ?? "";
+        if (el.id) { const explicit = g.document.querySelector(`label[for='${el.id}']`); if (explicit) return reader(explicit).textContent ?? el.id; }
+        // The site's own question text, when it names one: a wrapping label can also hold status
+        // text ("Analyzing resume.") or a whole question with its controls.
+        const asked = question(el)?.text; if (asked?.trim()) return asked;
+        const wrapped = el.closest("label"); if (wrapped && wrapped.textContent?.trim()) return wrapped.textContent;
+        return el.getAttribute("name") || "";
       };
       const fields = Array.from(g.document.querySelectorAll("input[name], select[name], textarea[name]")).map(reader)
         .filter(el => { const style = g.getComputedStyle(el); return style.display !== "none" && style.visibility !== "hidden"; })
@@ -81,11 +125,13 @@ export class PuppeteerFormSession implements FormSession {
           const type = tagName === "select" ? "select" : tagName === "textarea" ? "textarea" : declared;
           const options = tagName === "select" ? Array.from(el.querySelectorAll("option")).map(o => reader(o).getAttribute("value") ?? "").filter(Boolean) : [];
           const accept = type === "file" ? (el.getAttribute("accept") ?? "").split(",").map(v => v.trim()).filter(Boolean) : [];
-          return { name: el.getAttribute("name") ?? "", label: labelOf(el), type,
-            required: el.getAttribute("required") !== null || el.getAttribute("aria-required") === "true",
+          const label = labelOf(el), asked = question(el);
+          return { name: el.getAttribute("name") ?? "", label: clean(label), type,
+            required: el.getAttribute("required") !== null || el.getAttribute("aria-required") === "true" || marked(label) || asked?.required === true,
             options: options.length ? options : undefined, accept: accept.length ? accept : undefined,
+            // A group's question: its fieldset legend, else the site's question text.
             groupLabel: (() => { const set = el.closest("fieldset"); const legend = set ? reader(Array.from(set.querySelectorAll("legend"))[0] ?? null) : null;
-              return legend?.textContent?.trim() || ""; })(), value: el.getAttribute("value") ?? "on" };
+              return clean(legend?.textContent) || clean(asked?.text); })(), value: el.getAttribute("value") ?? "on" };
         }).filter(field => field.name);
       // Radio buttons, and checkboxes sharing a name, are one question with options.
       const grouped: typeof fields = [];
@@ -100,12 +146,16 @@ export class PuppeteerFormSession implements FormSession {
         seen.set(field.name, group); grouped.push(group);
       }
       return { fields: grouped.map(({ groupLabel: _g, value: _v, ...field }) => field), captcha: g.document.querySelector(selectors.captcha) !== null, automationForbidden: g.document.querySelector(selectors.forbidden) !== null };
-    }, { captcha: CAPTCHA_SELECTOR, forbidden: FORBIDDEN_SELECTOR });
-    return { formUrl: url, finalUrl: page.url(), pageUrl: page.url(), fields: found.fields as FormField[], captcha: found.captcha, automationForbidden: found.automationForbidden };
+    }, { captcha: CAPTCHA_SELECTOR, forbidden: FORBIDDEN_SELECTOR, question: this.site.question ?? null });
+    const challenge = await page.evaluate(CHALLENGE_SCRIPT) as { vendor: string | null; visible: boolean };
+    return { formUrl: url, finalUrl: page.url(), pageUrl: page.url(), fields: found.fields as FormField[], captcha: found.captcha || challenge.visible,
+      automationForbidden: found.automationForbidden, challenge: challenge.vendor };
   }
 
   async fill(field: string, value: string): Promise<void> {
     const page = this.requirePage();
+    const suggestions = this.site.autocomplete?.[field];
+    if (suggestions) return this.#pickSuggestion(page, field, value, suggestions.option);
     const ok = await page.evaluate((selector: string, val: string) => {
       const g = globalThis as unknown as FormGlobals;
       const all = Array.from(g.document.querySelectorAll(selector)) as unknown as ControlLike[];
@@ -132,10 +182,39 @@ export class PuppeteerFormSession implements FormSession {
     if (!ok) throw new SourceError("field_missing", `The form no longer has a field named ${field}`, true);
   }
 
+  /**
+   * Types the answer like a person and picks the site's own suggestion that matches it: the one
+   * whose text is the answer, else the only one that starts with it. Anything else is left for
+   * the answer to be made exact; a suggestion is never guessed.
+   */
+  async #pickSuggestion(page: import("puppeteer-core").Page, field: string, value: string, option: string): Promise<void> {
+    const selector = nameSelector(field);
+    const input = await page.$(selector);
+    if (!input) throw new SourceError("field_missing", `The form no longer has a field named ${field}`, true);
+    try {
+      await input.click({ count: 3 });
+      await page.keyboard.press("Backspace");
+      await input.type(value, { delay: 40 });
+      await page.waitForFunction(`[...document.querySelectorAll(${JSON.stringify(option)})].some(el => el.getClientRects().length)`, { timeout: 15_000 })
+        .catch(() => { throw new SourceError("autocomplete_no_match", `The site suggested nothing for ${field} = ${JSON.stringify(value)}`, false); });
+      const texts = await page.$$eval(option, els => els.map(el => (el as unknown as { textContent: string | null }).textContent?.replace(/\s+/g, " ").trim() ?? ""));
+      const wanted = value.replace(/\s+/g, " ").trim().toLowerCase();
+      let index = texts.findIndex(text => text.toLowerCase() === wanted);
+      if (index < 0) { const starts = texts.flatMap((text, i) => text.toLowerCase().startsWith(wanted) ? [i] : []); if (starts.length === 1) index = starts[0]!; }
+      if (index < 0) throw new SourceError("autocomplete_no_match", `${JSON.stringify(value)} is not one of the site's suggestions for ${field}: ${texts.slice(0, 6).join("; ")}`, false);
+      const handles = await page.$$(option);
+      await handles[index]!.click();
+      await Promise.all(handles.map(handle => handle.dispose().catch(() => undefined)));
+    } finally { await input.dispose().catch(() => undefined); }
+  }
+
   async uploadFile(field: string, filePath: string): Promise<void> {
-    const input: UploadHandle | null = await this.requirePage().$(`${nameSelector(field)}[type='file']`);
+    const page = this.requirePage();
+    const input: UploadHandle | null = await page.$(`${nameSelector(field)}[type='file']`);
     if (!input) throw new SourceError("field_missing", `The form has no file input named ${field}`, true);
     await input.uploadFile(filePath);
+    // Sites that read the résumé fill fields from it; let that finish before anything is filled.
+    await page.waitForNetworkIdle({ idleTime: 600, timeout: 15_000 }).catch(() => undefined);
   }
 
   async observe(): Promise<ObservedForm> {
@@ -202,7 +281,8 @@ export class PuppeteerFormSession implements FormSession {
    */
   async submitForm(): Promise<SubmitConfirmation> {
     const page = this.requirePage();
-    const handle = await page.evaluateHandle((marked: string, generic: string[]) => {
+    const handle = this.site.submit ? await page.evaluateHandle((selector: string) => (globalThis as unknown as FormGlobals).document.querySelector(selector), this.site.submit)
+      : await page.evaluateHandle((marked: string, generic: string[]) => {
       const g = globalThis as unknown as FormGlobals;
       const explicit = g.document.querySelector(marked);
       if (explicit) return explicit;
@@ -223,8 +303,31 @@ export class PuppeteerFormSession implements FormSession {
     // A native form navigates after the click, while a script-driven one updates in place.
     // Listen for navigation before clicking so a fast one is not missed.
     const navigated = page.waitForNavigation({ waitUntil: "load", timeout }).then(() => true, () => false);
+    let left = false;
+    const pressedAt = page.url();
+    void navigated.then(ok => { left = ok; });
     try { await control.click(); } finally { await control.dispose().catch(() => undefined); }
     await Promise.race([navigated, page.waitForNetworkIdle({ idleTime: 600, timeout }).catch(() => undefined)]);
+    const confirmed = this.site.confirmation;
+    if (confirmed) {
+      // The site's own confirmation: its thank-you URL or element. While neither shows, a
+      // challenge puzzle the press brought up means the form was never posted.
+      const deadline = Date.now() + timeout;
+      for (;;) {
+        const state = await page.evaluate(`(() => ({ confirmed: ${confirmed.url ? `new RegExp(${JSON.stringify(confirmed.url)}).test(location.href)` : "false"}
+          || ${confirmed.selector ? `document.querySelector(${JSON.stringify(confirmed.selector)}) !== null` : "false"},
+          text: (${confirmed.selector ? `document.querySelector(${JSON.stringify(confirmed.selector)})` : "null"} || document.querySelector("main") || document.body)?.innerText?.trim().slice(0, 2000) ?? null,
+          challenge: ${CHALLENGE_SCRIPT}.visible }))()`).catch(() => null) as { confirmed: boolean; text: string | null; challenge: boolean } | null;
+        if (state?.confirmed) return { finalUrl: page.url(), confirmationText: state.text || null, externalId: null, result: null };
+        // Only on the page that was pressed: after a navigation the form was posted, and a
+        // challenge on the next page says nothing about whether it arrived.
+        if (state?.challenge && !left && page.url() === pressedAt) {
+          throw new NothingSentError("challenge_presented", "The site asked for a CAPTCHA puzzle before sending; nothing was sent", false);
+        }
+        if (Date.now() > deadline) return { finalUrl: page.url(), confirmationText: null, externalId: null, result: null };
+        await new Promise(resolve => setTimeout(resolve, 400));
+      }
+    }
     const read = () => page.evaluate((selectors: { confirmation: string; reference: string }) => {
       const g = globalThis as unknown as FormGlobals;
       const read = (selector: string): { text: string | null; result: string | null } => {

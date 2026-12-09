@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { AppError } from "./errors.js";
-import { createApplicationAdapter, applicationAdapterIds } from "./adapters/application.js";
+import { createApplicationAdapter, applicationAdapterIds, applicationAdapterForUrl } from "./adapters/application.js";
 import type { Services } from "./services.js";
 
 /**
@@ -34,15 +34,22 @@ export function applicationsRoutes(app: FastifyInstance, services: Services): vo
     browser: { available: config.browserExecutablePath !== undefined, supervised: createSession !== undefined },
   }));
 
-  app.post<{ Params: { id: string }; Body: { adapterId: string; formUrl: string; answers: Record<string, string>; adapterOptions?: Record<string, unknown> } }>("/api/applications/:id/prepare", {
-    schema: { body: { type: "object", additionalProperties: false, required: ["adapterId"],
+  // Without a form URL the posting's own URL is used; without an adapter, the one registered
+  // for that URL's site (a Lever posting picks `lever`).
+  app.post<{ Params: { id: string }; Body: { adapterId?: string; formUrl?: string; answers?: Record<string, string>; adapterOptions?: Record<string, unknown> } }>("/api/applications/:id/prepare", {
+    schema: { body: { type: "object", additionalProperties: false,
       properties: { adapterId: { type: "string", minLength: 1, maxLength: 64 }, formUrl: { type: "string", minLength: 8, maxLength: 2048 },
         answers: { type: "object", additionalProperties: { type: "string", maxLength: 5000 } }, adapterOptions: { type: "object" } } } },
-  }, async req => preparation.prepare({
-    applicationId: req.params.id, adapterId: req.body.adapterId, formUrl: req.body.formUrl ?? "",
+  }, async req => {
+    const formUrl = req.body.formUrl ?? String((store.db.prepare("SELECT j.canonical_url FROM applications a JOIN jobs j ON j.id=a.job_id WHERE a.id=?")
+      .get(req.params.id) ?? (() => { throw new AppError("application_missing", "Application not found", 404); })())["canonical_url"]);
+    const adapterId = req.body.adapterId ?? applicationAdapterForUrl(formUrl);
+    if (!adapterId) throw new AppError("adapter_unknown", `No application adapter handles ${new URL(formUrl).hostname}; name one (manual hands it to you)`, 400);
+    return preparation.prepare({
+    applicationId: req.params.id, adapterId, formUrl,
     answers: req.body.answers ?? {}, adapterOptions: req.body.adapterOptions,
     settingsRevision: store.current().revision, allowPrivate: config.allowPrivateImport === true,
-  }));
+  }); });
 
   app.get<{ Params: { id: string } }>("/api/applications/:id/package", async req => applications.packageOf(req.params.id));
 

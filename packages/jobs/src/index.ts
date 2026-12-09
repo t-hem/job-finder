@@ -16,7 +16,7 @@ async function main(): Promise<void> {
   // One owned browser per service, with its own profile; a crashed run is reaped on start.
   const readOnly = isReadOnly(dir);
   const browser = !readOnly && config.browserExecutablePath
-    ? new SupervisedBrowser({ executablePath: config.browserExecutablePath, ...browserPaths(dir) })
+    ? new SupervisedBrowser({ executablePath: config.browserExecutablePath, visible: config.browserVisible === true, ...browserPaths(dir) })
     : undefined;
   if (browser) { const reaped = await browser.reapStale(); if (reaped !== "no_record" && reaped !== "already_gone") console.log(`Supervised browser cleanup: ${reaped}`); }
   const services=createServices(config,store,dir,{browser});

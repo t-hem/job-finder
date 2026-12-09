@@ -6,6 +6,12 @@ export type ServiceConfig = {
   port:number; token:string; allowedOrigins:string[];
   /** Optional machine-local browser for posting capture; absent means URL capture stays unavailable. */
   browserExecutablePath?:string;
+  /**
+   * Show the browser's window instead of running it headless. Sites score a visible browser
+   * with a real profile as the ordinary browser it is; headless Chrome is refused outright by
+   * some (SmartRecruiters, Workday). Needs a desktop session (DISPLAY or WAYLAND_DISPLAY).
+   */
+  browserVisible?:boolean;
   /** Private application bearer token used to spawn agent sessions; never returned to clients. */
   spawnerToken?:string;
   /** Only the isolated local development fixture may enable private/loopback import targets. */
@@ -34,6 +40,8 @@ export function loadServiceConfig(): {dir:string; config:ServiceConfig} {
       })) throw new Error("Invalid service.json: expected port, private token (24+ characters), and exact HTTP(S) allowedOrigins");
   if (value.browserExecutablePath !== undefined && (typeof value.browserExecutablePath !== "string" || !value.browserExecutablePath.startsWith("/")))
     throw new Error("Invalid service.json: browserExecutablePath must be an absolute path");
+  if (value.browserVisible !== undefined && typeof value.browserVisible !== "boolean")
+    throw new Error("Invalid service.json: browserVisible must be a boolean");
   if (value.allowPrivateImport !== undefined && typeof value.allowPrivateImport !== "boolean")
     throw new Error("Invalid service.json: allowPrivateImport must be a boolean");
   if (value.spawnerToken !== undefined && (typeof value.spawnerToken !== "string" || value.spawnerToken.length < 8))

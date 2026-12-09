@@ -12,7 +12,26 @@ export type ApplicationCapabilities = { prepare: boolean; fill: boolean; upload:
 /** `radio` and `checkboxes` are groups of inputs sharing one name; `checkboxes` takes a JSON list of options. */
 export type FormFieldType = "text" | "email" | "tel" | "url" | "textarea" | "select" | "radio" | "checkbox" | "checkboxes" | "file" | "hidden";
 export type FormField = { name: string; label: string; type: FormFieldType; required: boolean; options?: string[]; accept?: string[] };
-export type FormInspection = { formUrl: string; finalUrl: string; fields: FormField[]; captcha: boolean; automationForbidden: boolean };
+/**
+ * `captcha` means a challenge is visibly waiting for a person (a checkbox or puzzle). An
+ * invisible challenge that scores the browser in the background is only named in `challenge`:
+ * most applications pass it without anyone noticing.
+ */
+export type FormInspection = { formUrl: string; finalUrl: string; fields: FormField[]; captcha: boolean; automationForbidden: boolean; challenge?: string | null };
+/**
+ * How one site lays out its form, for what the generic reader cannot infer. Every selector is
+ * the site's own markup; nothing here is a workaround for a site's protections.
+ */
+export type SiteProfile = {
+  /** One question's container and the element holding its text; `requiredMarker` inside it marks a required question. */
+  question?: { container: string; label: string; requiredMarker?: string };
+  /** Text fields whose answer must be one of the site's own suggestions, by field name: the suggestion elements. */
+  autocomplete?: Record<string, { option: string }>;
+  /** The site's submit control, when it is not an ordinary form submit button (it may be `type="button"`). */
+  submit?: string;
+  /** How the site shows that it received the application: a URL pattern (a regular expression) and/or an element. */
+  confirmation?: { url?: string; selector?: string };
+};
 export type FileUpload = { field: string; /** SHA-256 of the bytes, as 64 hex characters. */ hash: string; filename: string; mimeType: string; /** Local file the browser must upload (a copy under data/uploads); absent for in-process adapters. */ localPath?: string };
 export type PreparedForm = { filled: { field: string; value: string }[]; uploads: FileUpload[]; missing: string[]; note?: string };
 
@@ -33,7 +52,7 @@ export type SubmitOutcome = { outcome: "submitted" | "rejected" | "unknown"; con
  * must never press submit — submission is a separate, later capability.
  */
 export interface FormSession {
-  open(url: string, options: { allowPrivate: boolean; timeoutMs: number }): Promise<FormInspection & { pageUrl: string }>;
+  open(url: string, options: { allowPrivate: boolean; timeoutMs: number; site?: SiteProfile }): Promise<FormInspection & { pageUrl: string }>;
   fill(field: string, value: string): Promise<void>;
   uploadFile(field: string, filePath: string): Promise<void>;
   observe(): Promise<ObservedForm>;
@@ -149,7 +168,10 @@ type Factory = (options?: Record<string, unknown>) => ApplicationAdapter;
 /** Fills a live form from the recorded answers, uploading the resume by its verified path. */
 async function fillLiveForm(session: FormSession, fields: FormField[], answers: Record<string, string>, resume: FileUpload): Promise<PreparedForm> {
   const intended: PreparedForm = { filled: [], uploads: [], missing: [] };
-  for (const field of fields) {
+  // Files first: sites that read the uploaded résumé fill fields from it, and the recorded
+  // answers must be what is left in those fields, not what the site guessed.
+  const ordered = [...fields.filter(field => field.type === "file"), ...fields.filter(field => field.type !== "file")];
+  for (const field of ordered) {
     if (field.type === "hidden") continue;
     if (field.type === "file") {
       if (field.name === resume.field) {
@@ -169,15 +191,20 @@ async function fillLiveForm(session: FormSession, fields: FormField[], answers: 
   return intended;
 }
 
-/** A browser-backed adapter over an injected `FormSession`; it needs the supervised browser. */
-export class FixtureFormAdapter implements ApplicationAdapter {
-  readonly id = "fixture-form";
-  readonly version = "1";
+/**
+ * A browser-backed adapter over an injected `FormSession`; it needs the supervised browser.
+ * Site adapters are this with their own id, URL rule and `SiteProfile`.
+ */
+export class BrowserFormAdapter implements ApplicationAdapter {
   readonly capabilities: ApplicationCapabilities = { prepare: true, fill: true, upload: true, submit: true, reconcile: false };
+  constructor(readonly id: string, readonly version: string, private readonly site: SiteProfile = {},
+    /** The form's own URL, from a posting URL the site also accepts (Lever postings apply at `/apply`). */
+    private readonly formUrlOf: (url: string) => string = url => url) {}
   async inspect(formUrl: string, context: ApplicationContext): Promise<FormInspection> {
     const session = requireSession(context);
-    const opened = await session.open(formUrl, { allowPrivate: context.allowPrivate, timeoutMs: 20_000 });
-    return { formUrl, finalUrl: opened.pageUrl, fields: opened.fields, captcha: opened.captcha, automationForbidden: opened.automationForbidden };
+    const url = this.formUrlOf(formUrl);
+    const opened = await session.open(url, { allowPrivate: context.allowPrivate, timeoutMs: 30_000, site: this.site });
+    return { formUrl: url, finalUrl: opened.pageUrl, fields: opened.fields, captcha: opened.captcha, automationForbidden: opened.automationForbidden, challenge: opened.challenge ?? null };
   }
   async prepare(input: { inspection: FormInspection; answers: Record<string, string>; resume: FileUpload }, context: ApplicationContext): Promise<PreparedForm> {
     const session = requireSession(context);
@@ -192,7 +219,7 @@ export class FixtureFormAdapter implements ApplicationAdapter {
   async submit(input: { attemptId: string; formUrl: string; idempotencyKey: string; answers: Record<string, string>; resume: FileUpload }, context: ApplicationContext): Promise<SubmitOutcome> {
     const session = requireSession(context);
     // Sending is a fresh, complete submission: fill the live form again, then press submit.
-    const opened = await session.open(input.formUrl, { allowPrivate: context.allowPrivate, timeoutMs: 20_000 });
+    const opened = await session.open(this.formUrlOf(input.formUrl), { allowPrivate: context.allowPrivate, timeoutMs: 30_000, site: this.site });
     // A site that now blocks automation is a pre-send refusal: nothing was sent.
     if (opened.captcha) throw new SourceError("submit_blocked", "The site now presents a CAPTCHA; nothing was sent", false);
     if (opened.automationForbidden) throw new SourceError("submit_blocked", "The site now forbids automation; nothing was sent", false);
@@ -215,7 +242,19 @@ function requireSession(context: ApplicationContext): FormSession {
 }
 
 const factories = new Map<string, Factory>();
-export function registerApplicationAdapter(id: string, factory: Factory): void { factories.set(id, factory); }
+const matchers = new Map<string, (url: URL) => boolean>();
+/** `matches` says which form URLs this adapter handles, so a posting's own URL picks its adapter. */
+export function registerApplicationAdapter(id: string, factory: Factory, matches?: (url: URL) => boolean): void {
+  factories.set(id, factory);
+  if (matches) matchers.set(id, matches);
+}
+/** The adapter registered for a form URL's site, or null when no site adapter claims it. */
+export function applicationAdapterForUrl(formUrl: string): string | null {
+  let url: URL;
+  try { url = new URL(formUrl); } catch { return null; }
+  for (const [id, matches] of matchers) if (matches(url)) return id;
+  return null;
+}
 export function applicationAdapterIds(): string[] { return [...factories.keys()].sort(); }
 export function createApplicationAdapter(id: string, options?: Record<string, unknown>): ApplicationAdapter {
   const factory = factories.get(id);
@@ -224,4 +263,4 @@ export function createApplicationAdapter(id: string, options?: Record<string, un
 }
 registerApplicationAdapter("manual", () => new ManualApplicationAdapter());
 registerApplicationAdapter("fixture", options => new FixtureApplicationAdapter(options as ConstructorParameters<typeof FixtureApplicationAdapter>[0]));
-registerApplicationAdapter("fixture-form", () => new FixtureFormAdapter());
+registerApplicationAdapter("fixture-form", () => new BrowserFormAdapter("fixture-form", "1"));

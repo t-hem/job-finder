@@ -72,9 +72,10 @@ export function readOwnership(file: string): BrowserOwnership | null {
   } catch { return null; }
 }
 
-type Launch = (options: { executablePath: string; userDataDir: string }) => Promise<Browser>;
-const launchChromium: Launch = ({ executablePath, userDataDir }) => puppeteer.launch({
-  executablePath, headless: true, userDataDir, args: ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
+type Launch = (options: { executablePath: string; userDataDir: string; visible: boolean }) => Promise<Browser>;
+const launchChromium: Launch = ({ executablePath, userDataDir, visible }) => puppeteer.launch({
+  executablePath, headless: !visible, userDataDir, defaultViewport: visible ? null : undefined,
+  args: ["--no-sandbox", "--disable-dev-shm-usage", ...(visible ? [] : ["--disable-gpu"])],
 });
 
 export class SupervisedBrowser {
@@ -85,6 +86,7 @@ export class SupervisedBrowser {
   private readonly graceMs: number;
   private readonly launch: Launch;
   constructor(private readonly options: { executablePath: string; profileDir: string; ownershipFile: string; now?: () => number; ops?: ProcessOps; graceMs?: number;
+    /** A window on the desktop rather than headless. */ visible?: boolean;
     /** Test seam for the Chromium launch; production always uses puppeteer. */ launch?: Launch }) {
     this.ops = options.ops ?? defaultProcessOps;
     this.graceMs = options.graceMs ?? 5000;
@@ -110,7 +112,10 @@ export class SupervisedBrowser {
     await this.reapStale();
     if (!fs.existsSync(this.options.executablePath)) throw new AppError("browser_unavailable", "The configured browser executable is not installed", 409);
     fs.mkdirSync(this.options.profileDir, { recursive: true, mode: 0o700 });
-    this.browser = await this.launch({ executablePath: this.options.executablePath, userDataDir: this.options.profileDir });
+    const visible = this.options.visible === true;
+    if (visible && !process.env["DISPLAY"] && !process.env["WAYLAND_DISPLAY"])
+      throw new AppError("browser_unavailable", "browserVisible is set but the service has no desktop session (DISPLAY or WAYLAND_DISPLAY)", 409);
+    this.browser = await this.launch({ executablePath: this.options.executablePath, userDataDir: this.options.profileDir, visible });
     const pid = this.browser.process()?.pid;
     if (pid) {
       const entry: BrowserOwnership = { pid, startedAt: new Date(this.options.now?.() ?? Date.now()).toISOString(),

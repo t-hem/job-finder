@@ -23,6 +23,7 @@ import { createSpawner, TOKENLESS_PROVIDERS, type SpawnerExchange } from "./adap
 import { RunBridge, bridgeTools } from "./bridge.js";
 import type { DatabaseSync } from "node:sqlite";
 import "./adapters/greenhouse.js";
+import "./adapters/lever.js";
 import "./adapters/fixture.js";
 
 /** Test and wiring seams; anything absent is built from the service configuration. */

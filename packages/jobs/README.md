@@ -214,6 +214,15 @@ in the Answers badge. If a required one is unanswered, preparation stops with an
 needs is answered, the application is prepared again by itself, one at a time, while jobs are
 enabled and not paused (otherwise continue it from its page). Any change to an answer changes
 the preparation key, so a draft filled from an older answer is never reused.
+**Lever** (`src/adapters/lever.ts`): discovery from the public postings API
+(`api.lever.co/v0/postings/<site>`, `region: "eu"` for `api.eu.lever.co`), paged 100 at a time
+with a resumable cap; applying through the hosted form at `/apply` (a posting URL is turned
+into it). The résumé goes in first, so Lever's résumé reader cannot overwrite the answers;
+"Current location" takes Lever's own suggestion matching the answer exactly (or the only one
+starting with it); the submit is Lever's button, and the receipt is its thank-you page.
+`POST /api/applications/:id/prepare` needs neither `formUrl` (the posting's URL) nor
+`adapterId` (picked from that URL's site).
+
 `GET /api/questions`, `POST /api/questions`, `PUT /api/questions/:id/answer` (`{answer}`;
 `null` clears it) and `DELETE /api/questions/:id` edit it.
 
@@ -350,7 +359,8 @@ black box behind one contract.
 |---|---|---|
 | `AgentSpawner` (`src/adapters/spawner.ts`) | `registerSpawnerProvider` / `createSpawner` | `settings.spawner.provider` |
 | `JobSourceAdapter` (`src/adapters/source.ts`) | `registerSourceAdapter` / `createSourceAdapter` | a source's `adapterId` |
-| `ApplicationAdapter`, `NotificationTransport` | — | planned (steps 9/10, 5) |
+| `ApplicationAdapter` (`src/adapters/application.ts`) | `registerApplicationAdapter` / `createApplicationAdapter` | `adapterId`, else the form URL's site (`applicationAdapterForUrl`) |
+| `NotificationTransport` | — | planned |
 
 `GET /api/sources` lists source adapters.
 Unknown provider ids are rejected when settings are saved
@@ -364,6 +374,18 @@ settings, exports or responses.
    generic request and return its id) and `stop`. No status or listing is needed.
 2. Call `registerSpawnerProvider("<id>", options => new YourSpawner(options))`.
 3. Set `spawner.provider` to `<id>` in settings.
+
+### Add an ATS (applicant tracking system)
+
+One file under `src/adapters/`, like `lever.ts`: a `SourceAdapter` over the ATS's public job
+list, and a `BrowserFormAdapter` with the site's `SiteProfile` (`question` container and label,
+`autocomplete` fields, its `submit` control, its `confirmation` URL or element), registered with
+a URL rule so its postings pick it. Import it from `services.ts`. The generic reader handles
+the rest: radio and checkbox groups, ✱/`*` required markers, files before fields, and challenge
+detection (an invisible reCAPTCHA/hCaptcha/Turnstile is noted in `challenge`; only a visible
+one blocks, and a puzzle after the submit press is `challenge_presented` with nothing sent).
+Add an acceptance script with a local page laid out like the site's form (see
+`acceptance/lever.mjs`), and read one live form with `inspect` only, never filling it.
 
 That is the whole change. `src/stages.ts`, the API routes and the workflow need no edits,
 and the same works in reverse: Switchboard does not import jobs, and jobs imports no host

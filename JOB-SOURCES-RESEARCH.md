@@ -250,3 +250,24 @@ Lever/Ashby/SmartRecruiters/Workable adapters (steps 5/8 as separate verified co
 scheduled search and classification (step 8), and the JobSpy worker (still optional,
 with LinkedIn/Indeed defaulting to disabled/manual import). Adapters for restricted
 aggregators, if ever added, need a recorded terms review first.
+
+## Live apply-page probe (2026-12-08)
+
+Each ATS's public application form was loaded in headless Chrome and the challenge services it
+contacted were recorded. Read-only: nothing was clicked, filled or submitted.
+
+| ATS | Challenge on the apply page | Notes |
+|---|---|---|
+| Breezy, Teamtailor | none seen | may still appear at submit |
+| Lever | hCaptcha, invisible | `data-sitekey` widget hidden until a puzzle is needed |
+| Greenhouse, Ashby | reCAPTCHA Enterprise, invisible | `size=invisible` anchor |
+| Recruitee | hCaptcha, served from `recruiteecdn.com` | |
+| Workable, Personio, Rippling | Cloudflare Turnstile | |
+| SmartRecruiters | DataDome refused the page (403) | headless; retry last, in a visible browser |
+| Workday | Cloudflare refused the page (429) | also needs an account per employer: **not pursued** |
+
+Every vendor apply API (Lever, Ashby, Greenhouse) needs the employer's key, so applying is
+always the hosted form in the browser. Invisible challenges score the browser and usually pass;
+whether they turn into puzzles is only learned from real sends. Order decided: Lever, Ashby,
+Greenhouse; Breezy, Teamtailor; Workable, Personio, Recruitee, Rippling; SmartRecruiters last.
+Lever landed first (discovery and form).
