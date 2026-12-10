@@ -1,6 +1,6 @@
 import { htmlToText } from "../html.js";
 import { SourceError } from "../errors.js";
-import { retryAfterMs } from "../net.js";
+import { BOARD_LISTING, retryAfterMs } from "../net.js";
 import type { DiscoverResult, PostingInput, SourceAdapter, SourceCapabilities, SourceConfig, SourceContext } from "./source.js";
 import { registerSourceAdapter } from "./source.js";
 import { BrowserFormAdapter, registerApplicationAdapter, type SiteProfile } from "./application.js";
@@ -21,6 +21,17 @@ const record = (value: unknown): Record<string, unknown> => (value && typeof val
 /** Ashby's employment types are identifiers (`FullTime`); show them as words. */
 const EMPLOYMENT: Record<string, string> = { FullTime: "Full-time", PartTime: "Part-time", Intern: "Internship", Contract: "Contract", Temporary: "Temporary" };
 
+/**
+ * A posting's place as the board states it, with what the board says separately added when
+ * the place text leaves it out: that it is remote, and its country. Never a guess.
+ */
+export function placeWithArrangement(place: string | null, remote: boolean, country: string | null): string | null {
+  const parts = place ? [place] : [];
+  if (remote && !/\bremote\b/i.test(place ?? "")) parts.push("Remote");
+  if (country && !(place ?? "").toLowerCase().includes(country.toLowerCase())) parts.push(country);
+  return parts.length ? parts.join(", ") : null;
+}
+
 export function normalizeAshby(entry: unknown, config: SourceConfig): PostingInput {
   const job = record(entry);
   const externalId = text(job["id"]);
@@ -40,7 +51,9 @@ export function normalizeAshby(entry: unknown, config: SourceConfig): PostingInp
     canonicalUrl: jobUrl,
     company: config.companyName,
     title,
-    location: locations.length ? locations.join(" / ") : null,
+    location: placeWithArrangement(locations.join(" / ") || null,
+      job["isRemote"] === true || /^remote$/i.test(text(job["workplaceType"]) ?? ""),
+      text(record(record(job["address"])["postalAddress"])["addressCountry"])),
     descriptionText: pay ? `${body}\n\nCompensation: ${pay}` : body,
     descriptionHtml: html,
     department: text(job["team"]) ?? text(job["department"]),
@@ -56,7 +69,7 @@ export class AshbyAdapter implements SourceAdapter {
   normalize(entry: unknown, config: SourceConfig): PostingInput { return normalizeAshby(entry, config); }
   async discover(config: SourceConfig, context: SourceContext): Promise<DiscoverResult> {
     if (!/^[A-Za-z0-9._-]{1,100}$/.test(config.boardId ?? "")) throw new SourceError("invalid_source", "An Ashby job board name is required (the part after jobs.ashbyhq.com/)", false);
-    const response = await context.http.get(`${API}/${encodeURIComponent(config.boardId)}?includeCompensation=true`, { accept: "application/json" });
+    const response = await context.http.get(`${API}/${encodeURIComponent(config.boardId)}?includeCompensation=true`, { accept: "application/json", ...BOARD_LISTING });
     if (response.status === 429) throw new SourceError("rate_limited", "Ashby rate limited the request", true, retryAfterMs(response.headers));
     if (response.status === 404) throw new SourceError("invalid_source", `Ashby has no job board named ${config.boardId}`, false);
     if (response.status < 200 || response.status >= 300) throw new SourceError("source_http", `Ashby returned HTTP ${response.status}`, response.status >= 500);

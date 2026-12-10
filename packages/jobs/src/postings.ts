@@ -78,10 +78,13 @@ export class Postings {
       let jobId = existing ? String(existing["id"]) : "";
       let created = false;
       const time = new Date(this.now()).toISOString();
+      let ownListing = false;
       if (!jobId && input.sourceId && input.externalId) {
         const alias = this.db.prepare("SELECT job_id FROM job_aliases WHERE source_id=? AND external_id=?").get(input.sourceId, input.externalId);
         if (alias) jobId = String(alias["job_id"]);
       }
+      if (jobId && input.sourceId && input.externalId)
+        ownListing = Boolean(this.db.prepare("SELECT 1 FROM job_aliases WHERE source_id=? AND external_id=? AND job_id=?").get(input.sourceId, input.externalId, jobId));
       // The same ATS posting under another address (apply page, embed, regional host): one job.
       const keys = [...new Set([input.originalUrl, canonicalUrl].flatMap(postingKeys))];
       if (!jobId) for (const key of keys) {
@@ -108,6 +111,11 @@ export class Postings {
         event(this.db, "posting.ingested", "job", jobId, { adapterId: input.adapterId, provenance: input.provenance, canonicalUrl }, this.now());
       } else {
         this.db.prepare("UPDATE jobs SET last_seen_at=? WHERE id=?").run(time, jobId);
+        // The source that listed the job restating where it is (a remote flag it now states):
+        // its own listing is the authority; another site's listing of the same job is not.
+        if (ownListing && input.location)
+          this.db.prepare(`UPDATE jobs SET location=?, normalized_json=json_set(normalized_json,'$.location',?) WHERE id=? AND location IS NOT ?`)
+            .run(input.location, input.location, jobId, input.location);
       }
       for (const key of keys)
         this.db.prepare("INSERT INTO job_keys(key,job_id,created_at) VALUES(?,?,?) ON CONFLICT(key) DO NOTHING").run(key, jobId, time);

@@ -95,6 +95,9 @@ export function classifyFamily(title: string, descriptionText: string): string |
  * description's boilerplate cannot let a role in); any `excludeTitleKeywords` in the title
  * excludes it.
  */
+/** A description saying the role itself is remote, not merely using the word. */
+const REMOTE_ROLE = /\b(fully|100%) remote\b|\bremote[- ](first|eligible|friendly)\b|\b(this|the) (role|position|job) (is|can be) (fully |100% )?remote\b|\bremote (within|in|across) the (us|u\.s\.|united states)\b|\bopen to remote\b|\bwork (fully )?remotely from\b/i;
+
 export type Filters = { keywords?: string[]; titleKeywords?: string[]; excludeTitleKeywords?: string[]; locations?: string[]; remote?: boolean | null };
 
 /**
@@ -143,9 +146,14 @@ export function screenJob(input: {
   }
 
   if (input.filters.remote === true) {
-    if (/\bremote\b/i.test(`${input.location ?? ""} ${input.descriptionText}`)) { score += 1; reasons.push({ code: "remote_matched", detail: "Posting mentions remote" }); }
-    else if (!normalizeLocation(input.location).known && !/remote/i.test(input.descriptionText)) { unknown = true; reasons.push({ code: "remote_unknown", detail: "No work arrangement stated" }); }
-    else { excluded = true; reasons.push({ code: "remote_mismatch", detail: "Posting is not remote" }); }
+    // The place decides. The description counts only when it says the role itself is remote
+    // ("remote sensing" or "remote teams" does not), or when no place is given at all.
+    const placeKnown = normalizeLocation(input.location).known;
+    if (/\bremote\b/i.test(input.location ?? "")) { score += 1; reasons.push({ code: "remote_matched", detail: "Location says remote" }); }
+    else if (REMOTE_ROLE.test(input.descriptionText)) { score += 1; reasons.push({ code: "remote_matched", detail: "Description says the role is remote" }); }
+    else if (!placeKnown && !/\bremote\b/i.test(input.descriptionText)) { unknown = true; reasons.push({ code: "remote_unknown", detail: "No work arrangement stated" }); }
+    else if (!placeKnown) { unknown = true; reasons.push({ code: "remote_unknown", detail: "The description mentions remote; no location is stated" }); }
+    else { excluded = true; reasons.push({ code: "remote_mismatch", detail: `${input.location} is not remote` }); }
   }
 
   const family = classifyFamily(input.title, input.descriptionText);

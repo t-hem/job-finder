@@ -158,6 +158,13 @@ not state the field — never a mismatch for missing data. Salary is normalized 
 **currency is never converted** (two currencies, or no currency, is `known:false` with the
 raw text kept). Reasons are stored per decision in `screening_decisions`.
 
+`remote: true` is decided by the location; the description counts only when it says the role
+itself is remote ("this role is remote", "remote within the US"), never for a passing "remote
+sensing", and is a review case when no location is stated. Ashby and Lever state remoteness
+and country apart from the place text; their adapters add them to it ("San Francisco, Remote,
+United States"), and a source listing a job again updates that job's place. A whole board in
+one response (Greenhouse with content, Ashby, Lever) may be up to 128 MB.
+
 `POST /api/sources/:id/rescreen` applies a source's current filters to what it already found
 (to its listed text when nothing was captured); only the filter's own verdicts are redone, so
 a job you skipped stays skipped. The Sources page edits a source's filters and schedule and

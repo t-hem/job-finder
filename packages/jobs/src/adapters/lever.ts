@@ -1,8 +1,9 @@
 import { htmlToText } from "../html.js";
 import { SourceError } from "../errors.js";
-import { retryAfterMs } from "../net.js";
+import { BOARD_LISTING, retryAfterMs } from "../net.js";
 import type { DiscoverResult, PostingInput, SourceAdapter, SourceCapabilities, SourceConfig, SourceContext } from "./source.js";
 import { registerSourceAdapter } from "./source.js";
+import { placeWithArrangement } from "./ashby.js";
 import { BrowserFormAdapter, registerApplicationAdapter, type SiteProfile } from "./application.js";
 
 /**
@@ -40,7 +41,8 @@ export function normalizeLever(entry: unknown, config: SourceConfig): PostingInp
     canonicalUrl: hostedUrl,
     company: config.companyName,
     title,
-    location: locations.length > 1 ? locations.join(" / ") : text(categories["location"]),
+    location: placeWithArrangement(locations.length > 1 ? locations.join(" / ") : text(categories["location"]),
+      /^remote$/i.test(text(job["workplaceType"]) ?? ""), text(job["country"])),
     descriptionText: html ? htmlToText(html) : text(job["descriptionPlain"]) ?? "",
     descriptionHtml: html || null,
     department: text(categories["team"]) ?? text(categories["department"]),
@@ -63,7 +65,7 @@ export class LeverAdapter implements SourceAdapter {
     for (;;) {
       const limit = Math.min(PAGE, cap - postings.length);
       const url = `${API[config.region === "eu" ? "eu" : "global"]}/${encodeURIComponent(config.boardId)}?mode=json&skip=${skip}&limit=${limit}`;
-      const response = await context.http.get(url, { accept: "application/json" });
+      const response = await context.http.get(url, { accept: "application/json", ...BOARD_LISTING });
       if (response.status === 429) throw new SourceError("rate_limited", "Lever rate limited the request", true, retryAfterMs(response.headers));
       if (response.status === 404) throw new SourceError("invalid_source", `Lever has no job site named ${config.boardId}${config.region === "eu" ? " in the EU" : " (an EU site needs region: eu)"}`, false);
       if (response.status < 200 || response.status >= 300) throw new SourceError("source_http", `Lever returned HTTP ${response.status}`, response.status >= 500);

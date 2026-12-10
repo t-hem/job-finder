@@ -4,6 +4,7 @@ import { SourceError } from "../src/errors.js";
 import { createSourceAdapter, type SourceConfig } from "../src/adapters/source.js";
 import { applicationAdapterForUrl, createApplicationAdapter } from "../src/adapters/application.js";
 import { ashbyFormUrl } from "../src/adapters/ashby.js";
+import { placeWithArrangement } from "../src/adapters/ashby.js";
 import type { HttpResponse } from "../src/net.js";
 
 const config: SourceConfig = { sourceKey: "ramp", companyName: "Ramp", boardId: "ramp" };
@@ -57,4 +58,12 @@ test("an Ashby posting URL picks the Ashby form adapter and applies at /applicat
   assert.equal(ashbyFormUrl(`${url}/application`), `${url}/application`);
   assert.equal(applicationAdapterForUrl("https://ashbyhq.com.example/ramp"), null);
   assert.equal(createApplicationAdapter("ashby").capabilities.submit, true);
+});
+
+test("a board's remote flag and country are added to the place when its text leaves them out", () => {
+  assert.equal(placeWithArrangement("San Francisco", true, "United States"), "San Francisco, Remote, United States");
+  assert.equal(placeWithArrangement("Remote - US", true, "US"), "Remote - US");
+  assert.equal(placeWithArrangement(null, true, null), "Remote");
+  assert.equal(placeWithArrangement("London", false, null), "London");
+  assert.equal(placeWithArrangement(null, false, null), null);
 });

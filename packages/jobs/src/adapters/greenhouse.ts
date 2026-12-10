@@ -1,6 +1,6 @@
 import { htmlToText } from "../html.js";
 import { SourceError } from "../errors.js";
-import { retryAfterMs } from "../net.js";
+import { BOARD_LISTING, retryAfterMs } from "../net.js";
 import type { DiscoverResult, PostingInput, SourceAdapter, SourceCapabilities, SourceConfig, SourceContext } from "./source.js";
 import { registerSourceAdapter } from "./source.js";
 import { BrowserFormAdapter, registerApplicationAdapter, type ApplicationContext, type FormField, type SiteProfile } from "./application.js";
@@ -52,7 +52,7 @@ export class GreenhouseAdapter implements SourceAdapter {
   async discover(config: SourceConfig, context: SourceContext): Promise<DiscoverResult> {
     if (!config.boardId) throw new SourceError("invalid_source", "A Greenhouse board token is required", false);
     const url = `${BOARD_URL}/${encodeURIComponent(config.boardId)}/jobs?content=true`;
-    const response = await context.http.get(url, { accept: "application/json" });
+    const response = await context.http.get(url, { accept: "application/json", ...BOARD_LISTING });
     if (response.status === 429) {
       // Honour the server's own backoff instead of guessing one.
       throw new SourceError("rate_limited", "Greenhouse rate limited the request", true, retryAfterMs(response.headers));

@@ -125,6 +125,13 @@ function rawGet(url: URL, headers: Record<string, string>, allowPrivate: boolean
  * private-address check cannot be bypassed by a redirect into the local network, and the
  * connection uses exactly the addresses that were checked.
  */
+/**
+ * A whole job board in one response (Greenhouse with content, Ashby, Lever) runs to tens of
+ * megabytes at a large employer: 47 MB for 2,600 postings. Its listing gets more room than a
+ * single page does.
+ */
+export const BOARD_LISTING = { maxBytes: 128 * 1024 * 1024, timeoutMs: 120_000 } as const;
+
 export class FetchHttpClient implements HttpClient {
   constructor(private readonly options: { allowPrivate: boolean; timeoutMs?: number; maxBytes?: number; userAgent?: string }) {}
   async get(value: string, options: { timeoutMs?: number; maxBytes?: number; accept?: string } = {}): Promise<HttpResponse> {

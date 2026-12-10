@@ -151,3 +151,22 @@ test("re-screening a source applies its new filters to the listed text and leave
   assert.ok(!screening.latest(engineer)!.reasons.some(reason => reason.code === "keywords_unknown"), "the listed description is screened, not treated as missing");
   assert.equal(screening.latest(mine)!.actor, "operator", "your skip is not redone");
 });
+
+test("a source restating a job's place updates it; the job keeps its own source's word", (t) => {
+  const { store } = fixture(t);
+  const postings = new Postings(store.db, () => 1_800_000_000_000);
+  const base = { sourceId: "acme", adapterId: "fixture", externalId: "9", company: "Acme", title: "Backend Engineer", originalUrl: "https://acme.example/9", descriptionText: "x", provenance: "source" as const };
+  const { jobId } = postings.ingest({ ...base, location: "New York" });
+  postings.ingest({ ...base, location: "New York, Remote, United States" });
+  assert.equal(store.db.prepare("SELECT location FROM jobs WHERE id=?").get(jobId)!.location, "New York, Remote, United States");
+});
+
+test("remote is decided by the place; the description counts only when it says the role is remote", () => {
+  const filters = { remote: true };
+  const screen = (location: string | null, descriptionText: string) => screenJob({ title: "Software Engineer", descriptionText, location, filters }).decision;
+  assert.equal(screen("Costa Mesa, California, United States", "Work on remote sensing with remote teams."), "excluded");
+  assert.equal(screen("New York", "This role is remote within the US."), "eligible");
+  assert.equal(screen("San Francisco, Remote, United States", ""), "eligible");
+  assert.equal(screen(null, "Our remote teams collaborate."), "needs_review");
+  assert.equal(screen(null, "Nothing about where."), "needs_review");
+});
