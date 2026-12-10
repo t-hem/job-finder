@@ -27,7 +27,13 @@ later decisions added.)
   reports through job finder's MCP tools; job finder stores every call and result. Nothing
   polls or waits on an agent, and a new session resumes from the recorded tool calls.
 - **Two résumé passes, both saved.** Assembly picks stored bullets through tools; editing
-  rewrites their prose only. Facts are never invented; automated fact-checking is advisory.
+  rewrites their prose only. Facts are never invented.
+- **Résumés are truthful by construction (2026-12-09).** One eligibility policy (readiness,
+  targets, source) is enforced on every path, a target is chosen and pinned before assembly,
+  only verified facts are printed, and slots are a maximum, not a quota. Rewrites are checked
+  deterministically: changed figures, qualifiers or labels are refused, stretched claims are
+  flagged for review, and unreviewed rewrites never go out unattended (the approved wording
+  is used instead). The checks are a net, not proof of meaning.
 - **Stage prompts, not personas.** Each stage's prompt, harness and model live in
   `packages/jobs/stage-prompts/` and are snapshotted into every run.
 - **Stages are free strings,** recorded in an append-only stage history with no transition
@@ -66,5 +72,6 @@ later decisions added.)
   data/databases/analytics, enterprise applications. A mention of "IT" or a generic "engineer"
   is not enough.
 - No salary, seniority or remote-only exclusions yet. Unknown eligibility stays unknown.
-- One basic single-column résumé template to start, expandable to a few.
+- Three résumé kinds to start (Pega/BPM, general software, AI engineering), one template
+  each, grouped by employer and project.
 - Test fixtures use clearly fictional applicant facts, never used in a real application.

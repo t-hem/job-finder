@@ -9,6 +9,7 @@ import { enterStage, finishStage, receiptArtifact } from "./history.js";
 import { Receipts, hashKey } from "./texts.js";
 import { hexKeys } from "./screenshots.js";
 import { LAZY_REASON } from "./reviews.js";
+import { withdrawnFromResume } from "./resume.js";
 
 /** Stable hash of any JSON value; used to detect a changed manifest or reviewed field. */
 
@@ -85,6 +86,8 @@ export class Applications {
     const snapshot = db.prepare("SELECT job_id FROM job_snapshots WHERE id=?").get(String(resume["job_snapshot_id"])) as Record<string, unknown> | undefined;
     if (!snapshot || String(snapshot["job_id"]) !== String(application["job_id"]))
       throw new AppError("resume_mismatch", "That resume was built for a different posting", 409);
+    const withdrawn = withdrawnFromResume(db, resumeVersionId);
+    if (withdrawn.length) throw new AppError("resume_withdrawn", `That résumé uses bullets since withdrawn from your library (${withdrawn.join(", ")}); tailor again`, 409);
     const time = new Date(this.now()).toISOString();
     transaction(db, () => {
       const current = assertApplicationEditable(db, applicationId);

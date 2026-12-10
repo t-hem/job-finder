@@ -1,24 +1,27 @@
 import { AppError } from "./errors.js";
 import { Library, type BulletRevision, type ProfileRevision, type TemplateRevision, type TemplateSection } from "./library.js";
-import { buildStructured, rankBullets, renderText, type ResumeSection, type SelectedBullet, type StructuredResume } from "./resume.js";
+import { autoPick, buildStructured, rankBullets, renderText, type ResumeSection, type SelectedBullet, type StructuredResume } from "./resume.js";
+import { bulletMeta, eligibility, eligibleFor, templateTarget } from "./eligibility.js";
 
 type BulletSection = Extract<TemplateSection, { type: "bullets" }>;
 
 /**
- * A run-scoped draft over validated library revisions. The model can only choose among
- * existing revisions and bounded layout options; it cannot invent bullets, prose or markup.
+ * A run-scoped draft over validated library revisions, pinned to one target. The model can
+ * only choose among the bullets eligible for that target and bounded layout options; it
+ * cannot invent bullets, prose or markup, and naming an ineligible bullet by id is refused.
  */
 export class DraftState {
   readonly profile: ProfileRevision;
   readonly template: TemplateRevision;
   readonly jobTitle: string;
   readonly descriptionText: string;
+  readonly target: string | null;
   private readonly bullets: BulletRevision[];
 
   private readonly selection = new Map<string, string[]>();
   private sectionOrder: string[];
 
-  constructor(readonly library: Library, readonly jobSnapshotId: string, profileRevisionId: string, templateRevisionId: string) {
+  constructor(readonly library: Library, readonly jobSnapshotId: string, profileRevisionId: string, templateRevisionId: string, target?: string | null) {
     const snapshot = library.db.prepare("SELECT s.description_text,j.title FROM job_snapshots s JOIN jobs j ON j.id=s.job_id WHERE s.id=?").get(jobSnapshotId) as Record<string, unknown> | undefined;
     if (!snapshot) throw new AppError("snapshot_missing", "Job snapshot not found", 404);
     this.jobTitle = String(snapshot["title"]);
@@ -29,10 +32,17 @@ export class DraftState {
     if (!template) throw new AppError("template_missing", "Template revision not found", 404);
     this.profile = profile;
     this.template = template;
+    this.target = target === undefined ? templateTarget(template) : target;
+    const declared = templateTarget(template);
+    if (this.target !== null && declared !== null && declared !== this.target)
+      throw new AppError("target_mismatch", `Template ${template.templateId} is for ${declared} résumés, not ${this.target}`);
     this.bullets = library.bullets(profile.id);
     this.sectionOrder = template.data.sections.map(section => section.id);
   }
-  pool(): BulletRevision[] { return [...this.bullets]; }
+  /** The bullets this draft may use: every current bullet for a legacy template, else the eligible ones. */
+  pool(): BulletRevision[] { return this.target === null ? [...this.bullets] : eligibleFor(this.bullets, this.target); }
+  /** Held-back bullets, counted but never shown, so the model can say what it could not use. */
+  withheld(): number { return this.bullets.length - this.pool().length; }
   bulletSections(): BulletSection[] { return this.template.data.sections.filter((section): section is BulletSection => section.type === "bullets"); }
   section(id: string): TemplateSection {
     const found = this.template.data.sections.find(section => section.id === id);
@@ -52,8 +62,14 @@ export class DraftState {
     if (section.type !== "bullets") throw new AppError("unknown_section", `Section ${sectionId} does not accept bullets`);
     const bullet = this.bullets.find(entry => entry.bulletId === bulletId);
     if (!bullet) throw new AppError("unknown_bullet", `Bullet ${bulletId} is not part of this profile revision`);
+    if (this.target !== null) {
+      const verdict = eligibility(bullet, this.target);
+      if (!verdict.eligible) throw new AppError("ineligible_bullet", `Bullet ${bulletId} cannot be used in a ${this.target} résumé`);
+    }
     const ids = this.selection.get(sectionId) ?? [];
     if (ids.includes(bullet.id)) throw new AppError("duplicate_bullet", `Bullet ${bulletId} is already selected in ${sectionId}`);
+    const elsewhere = [...this.selection].find(([other, chosen]) => other !== sectionId && chosen.includes(bullet.id));
+    if (elsewhere) throw new AppError("duplicate_bullet", `Bullet ${bulletId} is already selected in ${elsewhere[0]}; a bullet appears once per résumé`);
     if (ids.length >= section.limit) throw new AppError("slot_limit", `Section ${sectionId} already has its ${section.limit} bullets`);
     this.selection.set(sectionId, [...ids, bullet.id]);
     return this.selectionFor(sectionId);
@@ -67,18 +83,17 @@ export class DraftState {
     this.sectionOrder = [...ids];
     return this.sectionOrder;
   }
-  private pick(section: BulletSection): BulletRevision[] {
+  /** A section the model filled is used as chosen; one it never touched is filled by relevance, without filler. */
+  private pick(section: BulletSection, used: Set<string>): BulletRevision[] {
     const chosen = this.selection.get(section.id);
     if (chosen) return chosen.map(id => this.bullets.find(bullet => bullet.id === id)!);
-    return rankBullets(this.bullets, { title: this.jobTitle, descriptionText: this.descriptionText })
-      .sort((a, b) => b.score - a.score || a.bulletId.localeCompare(b.bulletId))
-      .slice(0, section.limit)
-      .map(entry => this.bullets.find(bullet => bullet.id === entry.revisionId)!);
+    const explicit = new Set([...this.selection.values()].flat().map(id => this.bullets.find(bullet => bullet.id === id)!.bulletId));
+    return autoPick(this.bullets, { title: this.jobTitle, descriptionText: this.descriptionText }, section.limit, this.target, new Set([...used, ...explicit]));
   }
   build(): { structured: StructuredResume; selectedBullets: SelectedBullet[]; text: string; sections: ResumeSection[] } {
     const { structured, selectedBullets } = buildStructured({
       jobSnapshotId: this.jobSnapshotId, profile: this.profile, template: this.template, bullets: this.bullets,
-      title: this.jobTitle, descriptionText: this.descriptionText, pick: section => this.pick(section),
+      title: this.jobTitle, descriptionText: this.descriptionText, target: this.target, pick: (section, used) => this.pick(section, used),
     });
     // Re-apply any explicit section ordering chosen through order_sections.
     const byId = new Map(structured.sections.map(section => [section.id, section]));
@@ -100,11 +115,14 @@ const list = (value: unknown, field: string): string[] => {
 /** Jobs-owned tools. Each validates ids, associations, duplicates, lengths and renderability. */
 export const TOOLS: Record<string, ScopedTool> = {
   list_templates: {
-    id: "list_templates", version: "1", description: "List available base templates and their sections.",
-    run(draft) { return draft.library.templates().map(template => ({ revisionId: template.id, templateId: template.templateId, revision: template.revision, name: template.data.name, sections: template.data.sections })); },
+    id: "list_templates", version: "2", description: "Show this run's pinned template and target, and its sections. The template was chosen before the run and cannot be changed here.",
+    run(draft) {
+      return { pinned: { revisionId: draft.template.id, templateId: draft.template.templateId, name: draft.template.data.name, target: draft.target, sections: draft.template.data.sections },
+        eligibleBullets: draft.pool().length, withheldBullets: draft.withheld() };
+    },
   },
   find_bullets: {
-    id: "find_bullets", version: "1", description: "Find profile bullets, optionally filtered by tags.",
+    id: "find_bullets", version: "2", description: "Find the bullets eligible for this run's target, most relevant first, with each one's source, role, dates, evidence and whether its figures are approximate. Optionally filtered by tags.",
     run(draft, args) {
       const tags = list(args["tags"], "tags").map(tag => tag.toLowerCase());
       const limit = args["limit"] === undefined ? 20 : Number(args["limit"]);
@@ -112,7 +130,11 @@ export const TOOLS: Record<string, ScopedTool> = {
       const ranked = rankBullets(draft.pool(), { title: draft.jobTitle, descriptionText: draft.descriptionText })
         .filter(entry => tags.length === 0 || entry.tags.some(tag => tags.includes(tag.toLowerCase())))
         .sort((a, b) => b.score - a.score || a.bulletId.localeCompare(b.bulletId));
-      return ranked.slice(0, limit);
+      const byId = new Map(draft.pool().map(bullet => [bullet.id, bullet]));
+      return ranked.slice(0, limit).map(entry => {
+        const meta = bulletMeta(byId.get(entry.revisionId)!);
+        return { ...entry, source: meta.source, approximateFigures: meta.approximateMetrics, evidence: meta.evidence };
+      });
     },
   },
   select_bullet: {

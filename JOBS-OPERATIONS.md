@@ -83,8 +83,10 @@ Everything is editable in the dashboard; the API equivalents are listed for scri
    postings are applied to through the manual handoff), with an optional
    `schedule.intervalMinutes` and `requests.maxPostingsPerRun`. Disabled sources are never
    scheduled.
-3. **Library** (`/api/library`): profile facts, résumé bullets and a template. Rendering is
-   deterministic; output is structured text (no PDF).
+3. **Library** (Library page, or `POST /api/library/import` with `{payload}`): profile facts,
+   résumé bullets with their eligibility, and templates, one per kind of résumé. The import
+   is all or nothing and reports how many bullets each kind may use. On the Library page you
+   set each bullet's readiness and which kinds of résumé may use it. Output is text (no PDF).
 4. **Answers**: seed general answers (work authorization, location, salary expectations…).
    Each question has a scope: everywhere, per company or per application.
 5. **Site policies** (`/api/policies`). Preparing a site creates revision 1 with
@@ -108,9 +110,12 @@ Everything is editable in the dashboard; the API equivalents are listed for scri
   jobs**. Until you do, it cannot be sent.
 - **Screening** records a decision with reasons for every posting. Unknown salary or location
   is *unknown*, never a mismatch, and currency is never converted.
-- **Résumé**: the assemble stage picks bullets, the edit stage tightens their wording; both
-  are agent stages started through Switchboard. The result is reviewed or auto-approved per
-  the review settings, then becomes the application's selected résumé.
+- **Résumé**: choose the kind of résumé on the application (the recommended one is
+  preselected) and press **Tailor résumé**. The assemble stage picks from the bullets usable
+  for that kind; the edit stage may reword them. The review shows each rewrite beside your
+  approved wording, with anything the checks flagged and your evidence; **Use approved
+  wording** reverts one. With résumé review on auto, rewrites are set aside and the approved
+  wording is used.
 - **Questions**: answers come from the bank. Company- or posting-specific questions go to the
   answering agent first; what it declines goes to you (Answers page).
 - **Prepare** fills the employer's form in the supervised browser, uploads a copy of the

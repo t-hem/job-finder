@@ -1,18 +1,33 @@
 import type { FastifyInstance } from "fastify";
 import { AppError } from "./errors.js";
 import type { Services } from "./services.js";
+import { lineDiff } from "./stages.js";
+import { bulletMeta, eligibility, READINESS, templateTarget } from "./eligibility.js";
+import { buildStructured, renderText, type StructuredResume } from "./resume.js";
+import type { AgentEdit } from "./agent-result.js";
 
 /**
  * Career-library and resume-render surface. Facts, bullets and templates are versioned
  * revisions of operator material; rendering produces a structured source plus a text
  * artifact. PDF output is deliberately deferred (a later stage may add it).
  */
-export function libraryRoutes(app: FastifyInstance, { library, renderer }: Services): void {
+export function libraryRoutes(app: FastifyInstance, { library, renderer, reviews, db, store }: Services): void {
   app.get("/api/library", async () => {
     const profiles = library.profiles(), templates = library.templates();
     const latest = profiles.length ? profiles[profiles.length - 1]! : null;
-    return { profiles, templates, bullets: latest ? library.bullets(latest.id) : [], pdfRendering: false };
+    const summary = library.summary();
+    const targets = [...new Set(summary.targets.flatMap(entry => entry.target ? [entry.target] : []))];
+    // Each bullet with its source and, per target, whether it may be used and why not.
+    const bullets = (latest ? library.bullets(latest.id) : []).map(bullet => ({ ...bullet, source: bulletMeta(bullet).source,
+      eligibility: Object.fromEntries(targets.map(target => { const verdict = eligibility(bullet, target); return [target, verdict.eligible ? null : verdict.reason]; })) }));
+    return { profiles, templates: templates.map(template => ({ ...template, target: templateTarget(template) })), bullets, summary, readiness: READINESS, pdfRendering: false };
   });
+  /** Your eligibility decision for one bullet, recorded as a new revision of it. */
+  app.post<{ Body: { profileRevisionId: string; bulletId: string; interviewReadiness?: string; targets?: string[] } }>("/api/library/bullets/eligibility", {
+    schema: { body: { type: "object", additionalProperties: false, required: ["profileRevisionId", "bulletId"], minProperties: 3, properties: {
+      profileRevisionId: { type: "string", minLength: 1 }, bulletId: { type: "string", minLength: 1 }, interviewReadiness: { type: "string" },
+      targets: { type: "array", minItems: 1, items: { type: "string", pattern: "^[a-z0-9-]+$" } } } } },
+  }, async req => library.setEligibility(req.body));
   app.put<{ Body: { profileId: string; data: unknown; evidence?: unknown; carryBullets?: boolean } }>("/api/library/profile", {
     schema: { body: { type: "object", additionalProperties: false, required: ["profileId", "data"],
       properties: { profileId: { type: "string", minLength: 1, maxLength: 100 }, data: { type: "object" }, evidence: {}, carryBullets: { type: "boolean" } } } },
@@ -40,6 +55,50 @@ export function libraryRoutes(app: FastifyInstance, { library, renderer }: Servi
     if (!templateRevisionId) throw new AppError("template_missing", "Import a template before rendering", 409);
     return renderer.render({ jobSnapshotId: req.body.jobSnapshotId, profileRevisionId, templateRevisionId });
   });
+  /**
+   * Puts rewritten bullets back to their approved prose. The result is a new résumé version
+   * (the rewritten one is kept); if the rewritten one was waiting for your review, the new one
+   * takes its place there.
+   */
+  app.post<{ Params: { id: string }; Body: { bulletIds: string[] } }>("/api/resumes/:id/revert", {
+    schema: { body: { type: "object", additionalProperties: false, required: ["bulletIds"], properties: { bulletIds: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } } } } },
+  }, async req => {
+    const row = db.prepare("SELECT * FROM resume_versions WHERE id=?").get(req.params.id) as Record<string, unknown> | undefined;
+    if (!row) throw new AppError("resume_missing", "Resume version not found", 404);
+    if (row["phase"] !== "edit" || !row["parent_resume_id"]) throw new AppError("not_rewritten", "Only an edited résumé has rewrites to revert", 409);
+    const current = renderer.get(req.params.id)!, parent = renderer.get(String(row["parent_resume_id"]))!;
+    const edits = ((JSON.parse(String(row["edits_json"])) as { edits?: AgentEdit[] }).edits ?? []);
+    const unknown = req.body.bulletIds.filter(id => !edits.some(edit => edit.bulletId === id));
+    if (unknown.length) throw new AppError("not_rewritten", `Not rewritten in this résumé: ${unknown.join(", ")}`, 409);
+    const kept = edits.filter(edit => !req.body.bulletIds.includes(edit.bulletId));
+    const structured = current.structured as StructuredResume;
+    const profile = library.profile(structured.profileRevisionId)!, template = library.template(structured.templateRevisionId)!;
+    const job = db.prepare("SELECT s.description_text,j.title FROM job_snapshots s JOIN jobs j ON j.id=s.job_id WHERE s.id=?").get(structured.jobSnapshotId) as Record<string, unknown>;
+    const placement = new Map(structured.sections.filter(section => section.items).map(section => [section.id, section.items!.map(item => library.bullet(item.revisionId)!)]));
+    const overrides = new Map(kept.flatMap(edit => {
+      const item = structured.sections.flatMap(section => section.items ?? []).find(entry => entry.bulletId === edit.bulletId);
+      return item ? [[item.revisionId, edit.after] as const] : [];
+    }));
+    const built = buildStructured({ jobSnapshotId: structured.jobSnapshotId, profile, template, bullets: library.bullets(profile.id), target: structured.target ?? null,
+      title: String(job["title"]), descriptionText: String(job["description_text"]), pick: section => placement.get(section.id) ?? [], overrides });
+    built.structured.sections = structured.sections.map(section => built.structured.sections.find(entry => entry.id === section.id)!);
+    const text = renderText(built.structured);
+    const persisted = renderer.persist({ jobSnapshotId: structured.jobSnapshotId, profileId: profile.id, templateId: template.id, structured: built.structured,
+      selectedBullets: built.selectedBullets, text, phase: "edit", stageRunId: row["stage_run_id"] ? String(row["stage_run_id"]) : null, parentResumeId: parent.resumeVersionId,
+      edits: { edits: kept, diff: lineDiff(parent.text, text), revertedFrom: req.params.id, reverted: req.body.bulletIds } });
+    const open = reviews.openItem("resume", req.params.id);
+    if (open) {
+      const item = reviews.get(open.id)!;
+      const context = JSON.parse(String(item["context_json"])) as Record<string, unknown>;
+      reviews.resolve(open.id, `Replaced: rewrites of ${req.body.bulletIds.join(", ")} reverted`);
+      reviews.open({ applicationId: item["application_id"] ? String(item["application_id"]) : null, stageRunId: item["stage_run_id"] ? String(item["stage_run_id"]) : null,
+        subjectType: "resume", subjectId: persisted.resumeVersionId, subjectVersion: persisted.textHash, title: String(item["title"]),
+        detail: `${kept.length} rewrite(s) kept, ${req.body.bulletIds.length} reverted to approved prose. Approving uses this résumé for the application.`,
+        context: { ...context, text, edits: kept }, settingsRevision: store.current().revision });
+    }
+    return { resumeVersionId: persisted.resumeVersionId, text, edits: kept };
+  });
+
   app.get<{ Params: { id: string } }>("/api/resumes/:id", async req => {
     const rendered = renderer.get(req.params.id);
     if (!rendered) throw new AppError("resume_missing", "Resume version not found", 404);

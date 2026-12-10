@@ -1,5 +1,7 @@
 import { event } from "./events.js";
 import { adapterTodo } from "./adapter-todo.js";
+import { adviseTarget, resolveTarget } from "./targets.js";
+import type { AgentEdit } from "./agent-result.js";
 import type { FastifyInstance } from "fastify";
 import type { DatabaseSync } from "node:sqlite";
 import type { Services } from "./services.js";
@@ -41,19 +43,44 @@ export function workRoutes(app: FastifyInstance, services: Services): void {
 
   app.get<{ Params: { id: string } }>("/api/work/:id", async req => detail(db, engine, store.current().value, req.params.id));
 
-  /** Starts tailoring with the latest library revisions and the newest usable capture. */
-  app.post<{ Params: { id: string }; Body: { profileRevisionId?: string; templateRevisionId?: string } }>("/api/work/:id/tailor", {
-    schema: { body: { type: "object", additionalProperties: false, properties: { profileRevisionId: { type: "string", minLength: 1 }, templateRevisionId: { type: "string", minLength: 1 } } } },
-  }, async req => {
-    const application = db.prepare("SELECT job_id FROM applications WHERE id=?").get(req.params.id) as Row | undefined;
+  /** The capture tailoring works from, and the profile it uses. */
+  const tailoringInputs = (applicationId: string) => {
+    const application = db.prepare("SELECT job_id FROM applications WHERE id=?").get(applicationId) as Row | undefined;
     if (!application) throw new AppError("application_missing", "Application not found", 404);
-    const snapshot = db.prepare("SELECT id FROM job_snapshots WHERE job_id=? AND completeness!='failed' ORDER BY completeness='complete' DESC, captured_at DESC, rowid DESC LIMIT 1")
-      .get(String(application["job_id"])) as Row | undefined;
+    const snapshot = db.prepare(`SELECT s.id,s.description_text,j.title FROM job_snapshots s JOIN jobs j ON j.id=s.job_id WHERE s.job_id=? AND s.completeness!='failed'
+      ORDER BY s.completeness='complete' DESC, s.captured_at DESC, s.rowid DESC LIMIT 1`).get(String(application["job_id"])) as Row | undefined;
+    return { snapshot, profile: library.profiles().at(-1) ?? null };
+  };
+
+  /** Which kind of résumé fits this posting: a recommendation for you to confirm or change. */
+  app.get<{ Params: { id: string } }>("/api/work/:id/targets", async req => {
+    const { snapshot, profile } = tailoringInputs(req.params.id);
+    if (!profile) return { options: [], recommended: null, ambiguous: true, reason: "Import a career library first" };
+    if (!snapshot) return { ...adviseTarget(library, profile, { title: "", descriptionText: "" }), recommended: null, ambiguous: true, reason: "Capture the posting first" };
+    return adviseTarget(library, profile, { title: String(snapshot["title"]), descriptionText: String(snapshot["description_text"]) });
+  });
+
+  /**
+   * Starts tailoring with the latest profile and the newest usable capture, as the kind of
+   * résumé you chose (a target, or a template revision that declares one). It is pinned for
+   * the whole chain; to change it, tailor again.
+   */
+  app.post<{ Params: { id: string }; Body: { profileRevisionId?: string; templateRevisionId?: string; target?: string } }>("/api/work/:id/tailor", {
+    schema: { body: { type: "object", additionalProperties: false, properties: { profileRevisionId: { type: "string", minLength: 1 }, templateRevisionId: { type: "string", minLength: 1 },
+      target: { type: "string", pattern: "^[a-z0-9-]+$" } } } },
+  }, async req => {
+    const { snapshot, profile } = tailoringInputs(req.params.id);
     if (!snapshot) throw new AppError("snapshot_missing", "Capture the posting (or paste its text) before tailoring", 409);
-    const profileRevisionId = req.body?.profileRevisionId ?? library.profiles().at(-1)?.id;
-    const templateRevisionId = req.body?.templateRevisionId ?? library.templates().at(-1)?.id;
-    if (!profileRevisionId || !templateRevisionId) throw new AppError("library_missing", "Import a profile and a template first", 409);
-    const started = engine.tailor({ applicationId: req.params.id, jobSnapshotId: String(snapshot["id"]), profileRevisionId, templateRevisionId });
+    const profileRevisionId = req.body?.profileRevisionId ?? profile?.id;
+    if (!profileRevisionId || !library.templates().length) throw new AppError("library_missing", "Import a profile and a template first", 409);
+    if (!req.body?.target && !req.body?.templateRevisionId) {
+      const advice = profile ? adviseTarget(library, profile, { title: String(snapshot["title"]), descriptionText: String(snapshot["description_text"]) }) : null;
+      throw new AppError("target_required", `Choose which kind of résumé to build${advice?.recommended ? ` (recommended: ${advice.recommended}; ${advice.reason})` : ""}`, 409);
+    }
+    const { target, template } = resolveTarget(library, { ...(req.body.target ? { target: req.body.target } : {}), ...(req.body.templateRevisionId ? { templateRevisionId: req.body.templateRevisionId } : {}) });
+    const advice = profile ? adviseTarget(library, profile, { title: String(snapshot["title"]), descriptionText: String(snapshot["description_text"]) }) : null;
+    const targetReason = `Chosen by you${advice?.recommended ? advice.recommended === target ? `, as recommended: ${advice.reason}` : `; the recommendation was ${advice.recommended} (${advice.reason})` : ""}`;
+    const started = engine.tailor({ applicationId: req.params.id, jobSnapshotId: String(snapshot["id"]), profileRevisionId, templateRevisionId: template.id, target, targetReason });
     const settings = store.current().value;
     const dispatch = settings.spawner.provider === "manual" ? "hand it off from the application page"
       : !settings.enabled ? "starts once jobs are enabled" : settings.paused ? "starts once jobs are unpaused" : "starts shortly";
@@ -180,6 +207,22 @@ function historyRow(row: Row) {
  * Where an application stands: its open history row, the agent work in flight, and whatever
  * waits on you. Nothing here knows the list of stages; it reads what was written.
  */
+/**
+ * What a résumé review shows: the kind of résumé and why, and each rewrite beside its approved
+ * prose with what the checks flagged and the operator's evidence (for you, never the employer).
+ */
+function resumeReview(db: DatabaseSync, review: Row) {
+  const context = JSON.parse(String(review["context_json"] ?? "{}")) as { edits?: AgentEdit[]; target?: string | null; targetReason?: string | null };
+  const evidenceOf = (revisionId?: string): string | null => {
+    if (!revisionId) return null;
+    const row = db.prepare("SELECT evidence_json FROM bullet_revisions WHERE id=?").get(revisionId) as Row | undefined;
+    const evidence = row ? JSON.parse(String(row["evidence_json"])) as { details?: string; approximateMetrics?: boolean } : {};
+    return evidence.details ? `${evidence.details}${evidence.approximateMetrics ? " (figures approximate)" : ""}` : null;
+  };
+  return { resumeVersionId: String(review["subject_id"]), detail: String(review["detail"]), target: context.target ?? null, targetReason: context.targetReason ?? null,
+    edits: (context.edits ?? []).map(edit => ({ bulletId: edit.bulletId, before: edit.before, after: edit.after, reason: edit.reason ?? null, flagged: edit.flagged ?? [], evidence: evidenceOf(edit.revisionId) })) };
+}
+
 function build(db: DatabaseSync, engine: StageEngine, settings: Settings, id: string) {
   const application = db.prepare(`SELECT a.*,j.company,j.title,j.location,j.canonical_url FROM applications a JOIN jobs j ON j.id=a.job_id WHERE a.id=?`).get(id) as Row | undefined;
   if (!application) throw new AppError("application_missing", "Application not found", 404);
@@ -189,12 +232,12 @@ function build(db: DatabaseSync, engine: StageEngine, settings: Settings, id: st
   const last = open ?? db.prepare("SELECT * FROM stage_history WHERE application_id=? ORDER BY id DESC LIMIT 1").get(id) as Row | undefined;
   const activeRun = db.prepare("SELECT * FROM stage_runs WHERE application_id=? AND state IN('pending','dispatched') ORDER BY created_at DESC LIMIT 1").get(id) as Row | undefined;
   const agent = activeRun ? stageView(db, engine, settings, activeRun) : null;
-  const reviews = db.prepare("SELECT id,subject_type,subject_id,subject_version,title,detail,version,created_at FROM attention_items WHERE application_id=? AND state='open' ORDER BY created_at").all(id) as Row[];
+  const reviews = db.prepare("SELECT id,subject_type,subject_id,subject_version,title,detail,version,created_at,context_json FROM attention_items WHERE application_id=? AND state='open' ORDER BY created_at").all(id) as Row[];
   const attempt = db.prepare("SELECT id,state,manifest_json,created_at,finished_at FROM application_attempts WHERE application_id=? AND state!='cancelled' ORDER BY created_at DESC, rowid DESC LIMIT 1").get(id) as Row | undefined;
   const policies = { resume: reviewPolicy(db, settings, id, "resume"), application: reviewPolicy(db, settings, id, "application") };
   // Each thing that cannot move without you, in words.
   const waiting: { kind: string; detail: string; reviewId?: string; version?: number; stageRunId?: string; attemptId?: string; manifestHash?: string;
-    matchId?: string; otherApplicationId?: string }[] = [];
+    matchId?: string; otherApplicationId?: string; resume?: ReturnType<typeof resumeReview> }[] = [];
   if (!closed) {
     // A possible duplicate is only yours to decide; nothing approves it in bulk.
     for (const match of db.prepare(`SELECT m.id,m.reasons_json,o.company,o.title,o.location,oa.id AS other_application,oa.state AS other_state
@@ -209,7 +252,8 @@ function build(db: DatabaseSync, engine: StageEngine, settings: Settings, id: st
         waiting.push({ kind: "questions", detail: String(review["detail"]) });
         continue;
       }
-      waiting.push({ kind: String(review["subject_type"]), detail: String(review["title"]), reviewId: String(review["id"]), version: Number(review["version"]) });
+      waiting.push({ kind: String(review["subject_type"]), detail: String(review["title"]), reviewId: String(review["id"]), version: Number(review["version"]),
+        ...(review["subject_type"] === "resume" ? { resume: resumeReview(db, review) } : {}) });
     }
     if (attempt?.["state"] === "draft") waiting.push({ kind: "application-approval", detail: "Approve the filled application", attemptId: String(attempt["id"]),
       manifestHash: String((JSON.parse(String(attempt["manifest_json"])) as Row)["manifestHash"]) });

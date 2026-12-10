@@ -3,6 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { transaction } from "./database.js";
 import { event } from "./events.js";
 import { AppError } from "./errors.js";
+import { eligibilitySummary, READINESS, templateTarget } from "./eligibility.js";
 
 /**
  * Machine-local career facts, bullets and base-resume templates, stored as immutable
@@ -26,7 +27,8 @@ export type TemplateSection =
   | { id: string; title: string; type: "facts"; factKeys: string[]; optional?: boolean }
   | { id: string; title: string; type: "tags" }
   | { id: string; title: string; type: "bullets"; limit: number; order?: "most-relevant" | "as-listed" };
-export type TemplateData = { name: string; sections: TemplateSection[] };
+/** `target` names the kind of résumé (pega, software, ai…) whose bullets the template may use. */
+export type TemplateData = { name: string; target?: string; sections: TemplateSection[] };
 
 export type ProfileRevision = { id: string; profileId: string; revision: number; data: ProfileData; evidence: unknown; createdAt: string };
 export type BulletRevision = { id: string; bulletId: string; revision: number; profileRevisionId: string; prose: string; tags: string[]; filters: Record<string, unknown>; evidence: unknown; createdAt: string };
@@ -50,7 +52,7 @@ export function validateProfileData(input: unknown): ProfileData {
       const key = clean(fact["key"], 100);
       const valueText = clean(fact["value"], 4000);
       if (!key || !valueText) throw new AppError("invalid_profile", `${label}[${index}] needs key and value`);
-      return { key, value: valueText, source: clean(fact["source"], 500), verified: verified && fact["verified"] !== false };
+      return { key, value: valueText, source: clean(fact["source"], 500), verified: verified && fact["verified"] === true };
     });
   };
   return {
@@ -67,6 +69,8 @@ export function validateTemplateData(input: unknown): TemplateData {
   const sections = value["sections"];
   if (!name) throw new AppError("invalid_template", "Template name is required");
   if (!Array.isArray(sections) || sections.length === 0) throw new AppError("invalid_template", "Template needs at least one section");
+  const target = value["target"] === undefined || value["target"] === null ? undefined : clean(value["target"], 40);
+  if (target === null || (target !== undefined && !/^[a-z0-9-]+$/.test(target))) throw new AppError("invalid_template", "target must be a lowercase slug such as pega, software or ai");
   const seen = new Set<string>();
   const validated: TemplateSection[] = sections.map((entry, index): TemplateSection => {
     const section = asRecord(entry);
@@ -87,7 +91,7 @@ export function validateTemplateData(input: unknown): TemplateData {
     }
     throw new AppError("invalid_template", `sections[${index}].type must be facts, tags or bullets`);
   });
-  return { name, sections: validated };
+  return target ? { name, target, sections: validated } : { name, sections: validated };
 }
 
 export function validateBullets(input: unknown): BulletInput[] {
@@ -100,8 +104,32 @@ export function validateBullets(input: unknown): BulletInput[] {
     if (seen.has(bulletId)) throw new AppError("invalid_bullets", `Duplicate bulletId ${bulletId}`);
     seen.add(bulletId);
     const tags = Array.isArray(bullet["tags"]) ? bullet["tags"].map(tag => clean(tag, 60)).filter((tag): tag is string => Boolean(tag)) : [];
-    return { bulletId, prose, tags, filters: bullet["filters"] === undefined ? null : asRecord(bullet["filters"]), evidence: bullet["evidence"] ?? null };
+    const filters = bullet["filters"] === undefined || bullet["filters"] === null ? null : asRecord(bullet["filters"]);
+    if (filters) validateFilters(filters, `bullets[${index}] (${bulletId})`);
+    return { bulletId, prose, tags, filters, evidence: bullet["evidence"] ?? null };
   });
+}
+
+/**
+ * Eligibility metadata is checked where present; unknown keys are kept as they are. Missing
+ * metadata is allowed (the bullet is then simply not selectable until it is classified), but
+ * malformed metadata is refused rather than guessed at.
+ */
+function validateFilters(filters: Record<string, unknown>, label: string): void {
+  const fail = (message: string): never => { throw new AppError("invalid_bullets", `${label}: ${message}`); };
+  const kind = filters["kind"];
+  if (kind !== undefined && kind !== null && kind !== "employment" && kind !== "project") fail("kind must be employment or project");
+  if (kind === "employment" && !clean(filters["employer"], 200)) fail("an employment bullet needs its employer");
+  if (kind === "project" && !clean(filters["project"], 200)) fail("a project bullet needs its project");
+  for (const key of ["startDate", "endDate"]) {
+    const date = filters[key];
+    if (date !== undefined && date !== null && !(typeof date === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(date))) fail(`${key} must be YYYY-MM or null`);
+  }
+  const targets = filters["targets"];
+  if (targets !== undefined && !(Array.isArray(targets) && targets.length > 0 && targets.every(target => typeof target === "string" && /^[a-z0-9-]+$/.test(target))))
+    fail("targets must be a nonempty list of lowercase target names");
+  const readiness = filters["interviewReadiness"];
+  if (readiness !== undefined && readiness !== null && typeof readiness !== "string") fail("interviewReadiness must be text");
 }
 
 const mapProfile = (row: Record<string, unknown>): ProfileRevision => ({
@@ -222,7 +250,11 @@ export class Library {
     return { schemaVersion: 1, profiles, templates: this.templates(), bullets: profiles.flatMap(profile => this.bullets(profile.id)) };
   }
   /** Importing creates new revisions; existing history is never rewritten. */
-  importAll(payload: unknown): { profiles: number; bullets: number; templates: number } {
+  importAll(payload: unknown): ImportSummary {
+    // All or nothing: a malformed record anywhere leaves the library as it was.
+    return transaction(this.db, () => this.#importAll(payload));
+  }
+  #importAll(payload: unknown): ImportSummary {
     const value = asRecord(payload);
     if (value["schemaVersion"] !== 1) throw new AppError("invalid_import", "Unsupported library export version");
     let profiles = 0, bulletCount = 0, templates = 0;
@@ -240,7 +272,7 @@ export class Library {
     for (const entry of (Array.isArray(value["bullets"]) ? value["bullets"] : [])) {
       const item = asRecord(entry);
       const target = profileMapping.get(String(item["profileRevisionId"] ?? ""));
-      if (!target) continue;
+      if (!target) throw new AppError("invalid_import", `Bullet ${String(item["bulletId"] ?? "?")} names a profile revision that is not in the import`);
       // Older exports listed every revision; keep only the highest revision of each bullet.
       const list = grouped.get(target) ?? new Map<string, { revision: number; bullet: BulletInput }>();
       const bulletId = String(item["bulletId"] ?? ""), revision = Number(item["revision"] ?? 0);
@@ -248,7 +280,50 @@ export class Library {
         list.set(bulletId, { revision, bullet: { bulletId, prose: String(item["prose"] ?? ""), tags: Array.isArray(item["tags"]) ? item["tags"] as string[] : [], filters: asRecord(item["filters"]), evidence: item["evidence"] } });
       grouped.set(target, list);
     }
-    for (const [profileRevisionId, list] of grouped) { this.addBullets({ profileRevisionId, bullets: [...list.values()].map(entry => entry.bullet) }); bulletCount += list.size; }
-    return { profiles, bullets: bulletCount, templates };
+    for (const [profileRevisionId, list] of grouped) {
+      try { this.addBullets({ profileRevisionId, bullets: [...list.values()].map(entry => entry.bullet) }); }
+      catch (error) { throw error instanceof AppError ? new AppError("invalid_import", error.message) : error; }
+      bulletCount += list.size;
+    }
+    return { profiles, bullets: bulletCount, templates, ...this.summary() };
+  }
+
+  /** Each current template's target, and per target how many current bullets are usable. */
+  summary(): Pick<ImportSummary, "targets" | "eligibility" | "warnings"> {
+    const templates = this.templates();
+    const targets = templates.map(template => ({ templateId: template.templateId, name: template.data.name, target: templateTarget(template) }));
+    const names = [...new Set(targets.flatMap(entry => entry.target ? [entry.target] : []))];
+    const warnings = targets.filter(entry => !entry.target).map(entry => `Template ${entry.templateId} has no target; declare one before tailoring with it`);
+    const eligibility = this.profiles().map(profile => {
+      const bullets = this.bullets(profile.id);
+      return { profileId: profile.profileId, bullets: bullets.length, byTarget: eligibilitySummary(bullets, names),
+        unclassified: bullets.filter(bullet => !Array.isArray(bullet.filters["targets"]) || typeof bullet.filters["interviewReadiness"] !== "string").map(bullet => bullet.bulletId) };
+    });
+    for (const profile of eligibility) if (profile.unclassified.length)
+      warnings.push(`${profile.unclassified.length} bullet(s) of ${profile.profileId} have no targets or readiness and are held back: ${profile.unclassified.slice(0, 10).join(", ")}`);
+    return { targets, eligibility, warnings };
+  }
+
+  /**
+   * The operator's eligibility decision for one bullet, as a new revision of it in the same
+   * profile revision: its prose, tags and evidence are unchanged.
+   */
+  setEligibility(input: { profileRevisionId: string; bulletId: string; interviewReadiness?: string; targets?: string[] }): BulletRevision {
+    const current = this.bullets(input.profileRevisionId).find(bullet => bullet.bulletId === input.bulletId);
+    if (!current) throw new AppError("unknown_bullet", `Bullet ${input.bulletId} is not in that profile revision`, 404);
+    if (input.interviewReadiness !== undefined && !(READINESS as readonly string[]).includes(input.interviewReadiness))
+      throw new AppError("invalid_bullets", `interviewReadiness must be one of ${READINESS.join(", ")}`);
+    const filters = { ...current.filters, ...(input.interviewReadiness !== undefined ? { interviewReadiness: input.interviewReadiness } : {}),
+      ...(input.targets !== undefined ? { targets: input.targets } : {}) };
+    const [created] = this.addBullets({ profileRevisionId: input.profileRevisionId,
+      bullets: [{ bulletId: current.bulletId, prose: current.prose, tags: current.tags, filters, evidence: current.evidence }] });
+    return created!;
   }
 }
+
+export type ImportSummary = {
+  profiles: number; bullets: number; templates: number;
+  targets: { templateId: string; name: string; target: string | null }[];
+  eligibility: { profileId: string; bullets: number; byTarget: { target: string; eligible: number; withheld: number }[]; unclassified: string[] }[];
+  warnings: string[];
+};

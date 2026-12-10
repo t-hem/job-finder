@@ -260,11 +260,12 @@ const timer=setInterval(()=>{if(require("node:fs").existsSync(${JSON.stringify(g
   });
   services.library.addBullets({
     profileRevisionId: profile.id,
-    bullets: [{ bulletId: "go", prose: "Built Go services.", tags: ["go"] }],
+    bullets: [{ bulletId: "go", prose: "Built Go services.", tags: ["go"],
+      filters: { kind: "employment", employer: "Example", role: "Engineer", targets: ["software"], interviewReadiness: "ready" } }],
   });
   const template = services.library.addTemplate({
     templateId: "base",
-    data: { name: "Draft", sections: [{ id: "experience", title: "Experience", type: "bullets", limit: 2 }] },
+    data: { name: "Draft", target: "software", sections: [{ id: "experience", title: "Experience", type: "bullets", limit: 2 }] },
   });
   const { jobId, applicationId } = services.postings.ingest({
     adapterId: "fixture",
@@ -290,6 +291,7 @@ const timer=setInterval(()=>{if(require("node:fs").existsSync(${JSON.stringify(g
     jobSnapshotId: snapshotId,
     profileRevisionId: profile.id,
     templateRevisionId: template.id,
+    target: "software",
   });
   store.close();
   const jobsEntry = fileURLToPath(new URL("../dist/index.js", import.meta.url));

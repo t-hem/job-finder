@@ -88,7 +88,7 @@ try{
 
  // Career library, then a deterministic resume render for that capture.
  const library=await api(base,'/api/library/profile',{profileId:'primary',data:{contact:{name:'Ada Lovelace',email:'ada@example.test'},
-  facts:[{key:'summary',value:'Support engineer with a decade of platform experience.'}],suggestions:[]}},'PUT');
+  facts:[{key:'summary',value:'Support engineer with a decade of platform experience.',verified:true}],suggestions:[]}},'PUT');
  assert.equal(library.status,200,JSON.stringify(library.body));
  const profile=((await api(base,'/api/library')).body.profiles??[]).at(-1);
  await api(base,'/api/library/template',{templateId:'base',data:{name:'Base',sections:[{id:'summary',title:'Summary',type:'facts',factKeys:['summary'],optional:false}]}},'PUT');

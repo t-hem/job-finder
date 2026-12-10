@@ -57,6 +57,12 @@ or a poll loop per agent.
 |---|---|
 | assemble | `get_task`, `list_templates`, `find_bullets`, `select_bullet`, `order_sections`, `render_preview`, **`finalize_resume`** |
 | edit | `get_task`, **`get_assembled_resume`**, **`submit_edits`** |
+
+The assemble stage's target and template are pinned before it starts: `list_templates` shows
+them, `find_bullets` offers only bullets eligible for the target (with source, evidence and
+whether figures are approximate), and `select_bullet` refuses any other by id or a bullet
+already used. The edit stage's `get_assembled_resume` gives each bullet's evidence too; its
+rewrites are checked as described in the jobs README.
 | answer | `get_task`, **`submit_answers`** (every question answered or declined; it stores the answers per company or application, and the worker then prepares the application again) |
 
 ## Reviews
@@ -64,9 +70,12 @@ or a poll loop per agent.
 `settings.reviews.resume` and `settings.reviews.application` are each `required` or `auto`.
 An application can override either one on its own page (`POST /api/work/:id/policy`).
 - **Auto:** recorded as a decision with the reason "Auto-approved: this review is set to
-  auto".
+  auto". For a résumé whose edit stage rewrote bullets, the assembled résumé (approved
+  wording only) is what is auto-approved and used; the rewrites stay in the history.
 - **Required:** opens a review item that waits for you. You can approve it individually, in
-  bulk, or with a lazy pass (recorded as such).
+  bulk, or with a lazy pass (recorded as such), except a résumé whose rewrites were flagged
+  by the checks, which only an individual approval accepts. A résumé using bullets since
+  withdrawn from the library cannot be approved.
 - **Unattended sends** still need the site policy's `autoSubmit`.
 
 ## Stage history

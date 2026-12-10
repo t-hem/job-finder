@@ -369,27 +369,60 @@ Acceptance: `review`, `forms`, `submission`, `records`, `rollout` and one script
 Resumes are assembled from the operator's own bullets placed into base templates. All
 library material is stored as immutable revisions:
 
-- `GET /api/library` returns the latest revision of each profile and template, plus the
-  bullets for the latest profile revision, and reports `pdfRendering: false`.
+- `GET /api/library` returns the latest revision of each profile and template (with its
+  target), the latest profile's bullets with their source and, per target, whether each may be
+  used and why not, a summary of usable and held-back counts, and `pdfRendering: false`.
 - `PUT /api/library/profile` stores a validated profile (`contact`, `summary`, confirmed
-  `facts`, unverified `suggestions`). Facts and suggestions are kept separate; a
-  suggestion is never rendered as a fact. Each profile revision owns its bullet set; a
+  `facts`, unverified `suggestions`). Only facts marked `verified: true` are printed;
+  a suggestion never is. Each profile revision owns its bullet set; a
   new revision carries the previous revision's current bullets forward unless the body
   sets `carryBullets: false` (which is how bullets are retired).
 - `PUT /api/library/bullets` stores bullet revisions (`bulletId`, `prose`, `tags`,
-  optional structured `filters`/`evidence`). Re-submitting a bullet id creates a new
-  revision rather than overwriting one.
+  `filters`, `evidence`). Re-submitting a bullet id creates a new revision rather than
+  overwriting one. `filters` carries eligibility: `kind` (`employment` with an `employer`, or
+  `project` with a `project`), `role`, `startDate`/`endDate` (YYYY-MM or null), `targets`
+  (which kinds of résumé may use it) and `interviewReadiness` (`ready`, `needs-refresh`,
+  `background-only`, `excluded`). Malformed metadata is refused; missing metadata is kept,
+  but the bullet is held back until classified. `evidence` (`source`, `details`,
+  `approximateMetrics`) is for review and the agents, never printed.
+  `POST /api/library/bullets/eligibility` changes one bullet's readiness or targets as a new
+  revision (the dashboard's Library page does this).
 - `PUT /api/library/template` stores a base template whose sections are `facts`,
   `tags` (the profile's confirmed `skill`/`skills` facts; bullet tags are matching
-  metadata and are never printed), or `bullets` with a slot `limit`. `GET /api/library/export` and
-  `POST /api/library/import` move the current library (latest profiles and templates and
-  each profile's current bullets) between databases and only ever append.
+  metadata and are never printed), or `bullets` with a slot `limit` (a maximum, never
+  filled with weak matches). A template's `target` (pega, software, ai…) says which bullets
+  it may use; without one it is read from its facts keys (`summary_ai`, `skills_ai` → `ai`).
+  `GET /api/library/export` and `POST /api/library/import` (`{payload}`) move the current
+  library between databases, only ever append, and import all or nothing; the import
+  returns a summary (per target, usable and held-back bullets; warnings).
 - `POST /api/resumes/render` (`jobSnapshotId`, optional profile/template revision)
-  selects bullets deterministically by whole-term tag overlap with the job, fills the template's
-  slots, stores the text in `resume_texts` and writes a `resume_versions` row referencing the exact
-  snapshot/profile/template revisions. Missing required facts and unfilled slots appear
-  in `missing` and as an explicit omissions line. An identical re-render reuses the
-  existing version; `GET /api/resumes/:id` reads one back.
+  selects eligible bullets deterministically by whole-term tag overlap with the job, fills the
+  template's slots, stores the text in `resume_texts` and writes a `resume_versions` row
+  referencing the exact snapshot/profile/template revisions. Missing required facts and
+  unfilled slots appear in `missing`, for you; they are never printed in the résumé. An
+  identical re-render reuses the existing version; `GET /api/resumes/:id` reads one back.
+- `POST /api/resumes/:id/revert` (`{bulletIds}`) puts rewritten bullets back to approved
+  prose as a new version, which takes the old one's place in review.
+
+**Eligibility** (`src/eligibility.ts`) is one policy applied everywhere a bullet can reach a
+résumé: the renderer, the assembly tools (`find_bullets` offers only eligible bullets,
+`select_bullet` refuses others by id), result validation, résumé approval and the send gate.
+A bullet is usable for a target only when it is `ready`, lists the target, and has a valid
+source. If you later withdraw a bullet (or clear it from the target), a résumé built from it
+keeps its history but cannot be approved, selected or sent (`resume_withdrawn`); tailor again.
+
+**Grouping.** Bullet sections are grouped under their employer or project, with a header from
+the source data (name, role, known dates: "Initech — Software Engineer | Sep
+2021–Apr 2024"). Employment is newest first, projects by relevance, and whichever kind is
+more relevant to the posting leads. A leading "Source —" label is dropped under its header;
+the stored prose is unchanged. Each line maps to its bullet revision (`items`), so edits,
+review and replay never depend on matching text. Projects without dates show none.
+
+**Target.** `GET /api/work/:id/targets` recommends a kind of résumé for the posting (how much
+of each target's usable material it touches, and which of that target's confirmed skills it
+names, and when the call is close). `POST /api/work/:id/tailor` needs `{target}` or a
+`templateRevisionId`: there is no silent default. The choice and its reason are pinned to the
+stage chain and shown in review.
 
 **There is no PDF output.** `/api/status` reports `pdf: false`. Rendering produces structured
 source plus exact text only, and the renderer accepts validated data — the model never writes
@@ -421,8 +454,15 @@ Results are validated against the stage's exact snapshot, profile and template r
 (`src/agent-result.ts` and `checkResult` in `src/stages.ts`):
 - the heading, facts and skills must be what the profile renders;
 - every bullet line must be the stored prose of a selected revision;
+- every selected bullet must be eligible for the pinned target, and used once;
 - the edit stage may change bullet prose only through a declared edit whose `before` is the
-  assembled line;
+  assembled line, and each rewrite is checked against its approved prose (`src/claims.ts`):
+  changed or added figures, a dropped qualifier ("approximately", "typical", "up to") or a
+  changed source label are refused; new named terms, more ownership ("led", "architected"),
+  a raised status ("production", "launched") or a new title are flagged for your review;
+- under an automatic résumé review, rewrites are set aside and the assembled résumé (approved
+  prose only) is used: unreviewed rewrites never go out unattended. A lazy pass will not
+  approve a résumé with flagged rewrites;
 - the saved version is rebuilt from stored data, never from the model's copy.
 
 ## Adapter contracts and swapping providers

@@ -146,6 +146,8 @@ async function runBulk(label, items, fn) {
 async function approveWaiting(item, reason, settingsRevision) {
   let any = false;
   for (const entry of item.waiting) {
+    // A résumé with flagged rewrites is never approved in bulk: it needs its own look.
+    if (entry.reviewId && reason === LAZY_REASON && entry.resume?.edits.some(edit => edit.flagged.length)) continue;
     if (entry.reviewId) {
       await api(`/api/reviews/${entry.reviewId}/decision`, { expectedVersion: entry.version, expectedSettingsRevision: settingsRevision, decision: 'approve', reason });
       any = true;
@@ -212,10 +214,27 @@ async function workPage(view) {
 
 // ---------- one application ----------
 
+/** A résumé under review: its kind, and each rewrite beside the approved prose, with the checks' findings and a way back. */
+function resumeReviewDetail(resume) {
+  return h('div', { class: 'card' },
+    h('p', {}, resume.target ? pill(`${resume.target} résumé`) : null, ' ', resume.detail),
+    resume.targetReason ? h('p', { class: 'muted' }, resume.targetReason) : null,
+    resume.edits.length ? table(['Approved wording', 'Rewrite', ''], resume.edits.map(edit => h('tr', {},
+      h('td', {}, edit.before, edit.evidence ? h('div', { class: 'muted' }, `Evidence: ${edit.evidence}`) : null),
+      h('td', {}, edit.after, edit.reason ? h('div', { class: 'muted' }, `Why: ${edit.reason}`) : null,
+        edit.flagged.map(finding => h('div', {}, pill('check', 'warn'), ' ', finding))),
+      h('td', {}, h('button', { onclick: () => void act('Rewrite reverted', () => api(`/api/resumes/${resume.resumeVersionId}/revert`, { bulletIds: [edit.bulletId] })) }, 'Use approved wording')))))
+      : h('p', { class: 'muted' }, 'No rewrites: approved wording only.'));
+}
+
 async function applicationPage(id) {
-  const [item, record, pkg, adapters, settings] = await Promise.all([
+  const [item, record, pkg, adapters, settings, advice] = await Promise.all([
     api(`/api/work/${id}`), api(`/api/applications/${id}/record`), api(`/api/applications/${id}/package`), api('/api/application-adapters'), api('/api/settings'),
+    api(`/api/work/${id}/targets`).catch(() => ({ options: [], recommended: null, ambiguous: true, reason: '' })),
   ]);
+  // Which kind of résumé to build: the recommendation is preselected, the choice is yours.
+  const targetSelect = h('select', {}, advice.options.map(option => h('option', { value: option.target, selected: option.target === advice.recommended || undefined },
+    `${option.target}${option.target === advice.recommended ? ' (recommended)' : ''} — ${option.matching}/${option.eligible} bullets match`)));
   const attempt = pkg.attempt;
   const open = !item.closed;
 
@@ -258,7 +277,9 @@ async function applicationPage(id) {
     h('div', { class: 'row' },
       h('label', { class: 'inline' }, 'Résumé review ', policySelect('resume')),
       h('label', { class: 'inline' }, 'Application review ', policySelect('application')),
-      open && !agent ? h('button', { onclick: () => void act('Tailoring started', () => api(`/api/work/${id}/tailor`, {})) }, item.selectedResumeId ? 'Tailor again' : 'Tailor résumé') : null,
+      open && !agent && advice.options.length ? h('label', { class: 'inline', title: advice.reason }, 'Résumé kind ', targetSelect) : null,
+      open && !agent ? h('button', { disabled: !advice.options.length || undefined, title: advice.options.length ? advice.reason : 'Import a career library with targeted templates first',
+        onclick: () => void act('Tailoring started', () => api(`/api/work/${id}/tailor`, { target: targetSelect.value })) }, item.selectedResumeId ? 'Tailor again' : 'Tailor résumé') : null,
       open ? h('button', { onclick: () => { const reason = prompt('Reason for skipping?'); if (reason !== null) void act('Skipped', () => skipItem(item, reason || 'Skipped')); } }, 'Skip') : null),
 
     item.waiting.length ? h('div', { class: 'card attention' }, h('h3', {}, 'Waiting on you'),
@@ -269,8 +290,9 @@ async function applicationPage(id) {
           h('button', { onclick: () => { if (confirm('Same job: skip this application in favour of the other one?')) void act('Skipped as the same job', () => api(`/api/work/${id}/duplicates/${entry.matchId}`, { same: true })); } }, 'Same job'),
           h('button', { onclick: () => void act('Kept as a different job', () => api(`/api/work/${id}/duplicates/${entry.matchId}`, { same: false })) }, 'Different jobs'),
         ] : entry.reviewId ? [
+          entry.resume ? resumeReviewDetail(entry.resume) : null,
           h('button', { class: 'primary', onclick: () => void act('Approved', () => api(`/api/reviews/${entry.reviewId}/decision`, { expectedVersion: entry.version, expectedSettingsRevision: settings.revision, decision: 'approve', reason: 'Approved individually' })) }, 'Approve'),
-          h('button', { class: 'lazy', onclick: () => void act('Approved (lazy pass)', () => api(`/api/reviews/${entry.reviewId}/decision`, { expectedVersion: entry.version, expectedSettingsRevision: settings.revision, decision: 'approve', reason: LAZY_REASON })) }, 'Lazy pass'),
+          entry.resume?.edits.some(edit => edit.flagged.length) ? null : h('button', { class: 'lazy', onclick: () => void act('Approved (lazy pass)', () => api(`/api/reviews/${entry.reviewId}/decision`, { expectedVersion: entry.version, expectedSettingsRevision: settings.revision, decision: 'approve', reason: LAZY_REASON })) }, 'Lazy pass'),
           h('button', { onclick: () => void act('Denied', () => api(`/api/reviews/${entry.reviewId}/decision`, { expectedVersion: entry.version, expectedSettingsRevision: settings.revision, decision: 'deny', reason: prompt('Why?') || 'Denied' })) }, 'Deny'),
         ] : entry.kind === 'application-approval' ? [
           h('button', { class: 'primary', onclick: () => void act('Approved', () => api(`/api/attempts/${entry.attemptId}/approve`, { expectedManifestHash: entry.manifestHash, reason: 'Approved individually' })) }, 'Approve'),
@@ -475,27 +497,76 @@ async function sourcesPage() {
 
 async function libraryPage() {
   const data = await api('/api/library');
-  const profile = data.profiles.at(-1), template = data.templates.at(-1);
+  const profile = data.profiles.at(-1);
+  const targets = data.summary.targets.filter(entry => entry.target).map(entry => entry.target);
+  const counts = data.summary.eligibility.find(entry => entry.profileId === profile?.profileId)?.byTarget ?? [];
   const editor = (value, rows = 12) => h('textarea', { rows, spellcheck: false }, JSON.stringify(value, null, 2));
-  const profileEditor = editor(profile?.data ?? { contact: { name: '', email: '' }, summary: '', facts: [], suggestions: [] });
-  const bulletsEditor = editor(data.bullets.map(b => ({ bulletId: b.bulletId, prose: b.prose, tags: b.tags })), 16);
-  const templateEditor = editor(template?.data ?? { name: 'Base', sections: [] });
   const parse = editorEl => { try { return JSON.parse(editorEl.value); } catch { throw new Error('That is not valid JSON'); } };
+  const profileEditor = editor(profile?.data ?? { contact: { name: '', email: '' }, summary: '', facts: [], suggestions: [] });
+  // The whole bullet, metadata and evidence included: saving never drops what makes it usable.
+  const bulletsEditor = editor(data.bullets.map(b => ({ bulletId: b.bulletId, prose: b.prose, tags: b.tags, filters: b.filters, evidence: b.evidence })), 16);
+  let editing = data.templates[0] ?? null;
+  const templateEditor = editor(editing?.data ?? { name: 'Base', target: 'software', sections: [] });
+  const templatePicker = h('select', { onchange: () => { editing = data.templates.find(t => t.templateId === templatePicker.value); templateEditor.value = JSON.stringify(editing.data, null, 2); } },
+    data.templates.map(t => h('option', { value: t.templateId }, `${t.data.name} (${t.templateId})`)));
+  const lastImport = JSON.parse(sessionStorage.getItem('jobs.lastImport') ?? 'null');
+  const setEligibility = (bullet, change) => act('Eligibility saved as a new revision', () =>
+    api('/api/library/bullets/eligibility', { profileRevisionId: profile.id, bulletId: bullet.bulletId, ...change }));
+
+  const bulletRow = bullet => {
+    const readiness = h('select', { onchange: () => void setEligibility(bullet, { interviewReadiness: readiness.value }) },
+      (bullet.filters.interviewReadiness && !data.readiness.includes(bullet.filters.interviewReadiness) ? [bullet.filters.interviewReadiness] : []).concat(bullet.filters.interviewReadiness ? [] : ['']).concat(data.readiness)
+        .map(value => h('option', { value, selected: (bullet.filters.interviewReadiness ?? '') === value }, value || '— not classified —')));
+    const chosen = Array.isArray(bullet.filters.targets) ? bullet.filters.targets : [];
+    const boxes = targets.map(target => {
+      const box = h('input', { type: 'checkbox', checked: chosen.includes(target), onchange: () => {
+        const next = targets.filter((t, i) => (t === target ? box.checked : chosen.includes(t)));
+        if (!next.length) { box.checked = true; return toast('A bullet needs at least one target; set it to excluded instead', true); }
+        void setEligibility(bullet, { targets: next });
+      } });
+      const reason = bullet.eligibility[target];
+      return h('label', { class: 'inline', title: reason ?? 'usable' }, box, target, reason ? '' : ' ✓');
+    });
+    const evidence = bullet.evidence?.details ? `Evidence: ${bullet.evidence.details}${bullet.evidence.approximateMetrics ? ' (figures approximate)' : ''}` : '';
+    return h('tr', {},
+      h('td', {}, bullet.bulletId, h('div', { class: 'muted' }, bullet.source ? `${bullet.source.name}${bullet.source.role ? ` — ${bullet.source.role}` : ''}` : 'no source')),
+      h('td', { title: evidence }, bullet.prose, evidence ? h('div', { class: 'muted' }, evidence) : null),
+      h('td', {}, readiness), h('td', {}, boxes));
+  };
+
   return [
     h('h1', {}, 'Library'),
-    h('p', { class: 'muted' }, `${data.profiles.length} profile revision(s), ${data.bullets.length} bullet(s), ${data.templates.length} template revision(s). Every save is a new revision; tailoring uses the latest.`),
+    h('p', { class: 'muted' }, `${data.profiles.length} profile(s), ${data.bullets.length} bullet(s), ${data.templates.length} template(s). Every change is a new revision; résumés already made keep the revisions they used.`),
+    lastImport ? h('div', { class: 'card' }, h('h3', {}, 'Last import'),
+      h('p', {}, `${lastImport.profiles} profile(s), ${lastImport.bullets} bullet(s), ${lastImport.templates} template(s) imported.`),
+      lastImport.warnings.length ? h('ul', {}, lastImport.warnings.map(w => h('li', {}, w))) : h('p', { class: 'muted' }, 'No warnings.'),
+      h('button', { onclick: () => { sessionStorage.removeItem('jobs.lastImport'); void render(); } }, 'Dismiss')) : null,
+    h('h2', {}, 'Résumé kinds'),
+    table(['Template', 'Target', 'Usable bullets', 'Held back'], data.summary.targets.map(entry => {
+      const count = counts.find(c => c.target === entry.target);
+      return h('tr', {}, h('td', {}, entry.name, h('div', { class: 'muted' }, entry.templateId)), h('td', {}, entry.target ?? pill('no target', 'bad')),
+        h('td', {}, count ? String(count.eligible) : '—'), h('td', {}, count ? String(count.withheld) : '—'));
+    })),
+    data.summary.warnings.length ? h('ul', {}, data.summary.warnings.map(w => h('li', { class: 'muted' }, w))) : null,
+    h('h2', {}, 'Bullets'),
+    h('p', { class: 'muted' }, 'Only "ready" bullets are used, and only in the kinds of résumé ticked. Changing either makes a new revision of the bullet; a résumé that used a bullet you withdraw can no longer be approved or sent.'),
+    table(['Bullet', 'Text', 'Readiness', 'Usable in'], data.bullets.map(bulletRow)),
     h('h2', {}, 'Profile'), profileEditor,
     h('div', { class: 'row' }, h('button', { class: 'primary', onclick: () => void act('Profile saved', () => api('/api/library/profile', { profileId: profile?.profileId ?? 'primary', data: parse(profileEditor), carryBullets: true }, 'PUT')) }, 'Save profile')),
-    h('h2', {}, 'Bullets'), bulletsEditor,
-    h('div', { class: 'row' }, h('button', { class: 'primary', disabled: !profile, onclick: () => void act('Bullets saved', () => api('/api/library/bullets', { profileRevisionId: data.profiles.at(-1).id, bullets: parse(bulletsEditor) }, 'PUT')) }, 'Save bullets')),
-    h('h2', {}, 'Template'), templateEditor,
-    h('div', { class: 'row' }, h('button', { class: 'primary', onclick: () => void act('Template saved', () => api('/api/library/template', { templateId: template?.templateId ?? 'base', data: parse(templateEditor) }, 'PUT')) }, 'Save template')),
+    h('h2', {}, 'Bullets (raw)'), bulletsEditor,
+    h('div', { class: 'row' }, h('button', { class: 'primary', disabled: !profile, onclick: () => void act('Bullets saved', () => api('/api/library/bullets', { profileRevisionId: profile.id, bullets: parse(bulletsEditor) }, 'PUT')) }, 'Save bullets')),
+    h('h2', {}, 'Templates'), h('div', { class: 'row' }, templatePicker), templateEditor,
+    h('div', { class: 'row' }, h('button', { class: 'primary', onclick: () => void act('Template saved', () => api('/api/library/template', { templateId: editing?.templateId ?? 'base', data: parse(templateEditor) }, 'PUT')) }, 'Save template')),
     h('h2', {}, 'Backup'),
     h('div', { class: 'row' },
       h('button', { onclick: async () => { const value = await api('/api/library/export'); const url = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2)], { type: 'application/json' })); h('a', { href: url, download: 'library.json' }).click(); } }, 'Export library'),
       h('label', { class: 'inline' }, 'Import ', h('input', { type: 'file', accept: 'application/json', onchange: event => {
         const file = event.target.files[0]; if (!file) return;
-        void act('Library imported', async () => api('/api/library/import', JSON.parse(await file.text())));
+        void act('Library imported', async () => {
+          const summary = await api('/api/library/import', { payload: JSON.parse(await file.text()) });
+          sessionStorage.setItem('jobs.lastImport', JSON.stringify(summary));
+          return summary;
+        });
       } }))),
   ];
 }

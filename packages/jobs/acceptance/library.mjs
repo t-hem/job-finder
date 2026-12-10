@@ -71,7 +71,8 @@ try{
  assert.match(rendered.text,/Ada Lovelace/);
  assert.match(rendered.text,/ada@example\.com/);
  assert.match(rendered.text,/EXPERIENCE/);
- assert.match(rendered.text,/Omissions: Education: education/,'omissions are visible, not invented');
+ assert.doesNotMatch(rendered.text,/Omissions/,'omissions are for the operator, never printed in the résumé');
+ assert.ok(rendered.structured.missing.some(entry=>/Education: education/.test(entry)),'omissions are reported, not invented');
  assert.doesNotMatch(rendered.text,/Rust/,'unverified suggestions are never rendered as facts');
  assert.equal(rendered.structured.sections.find(s=>s.id==='experience').lines.length,2);
  assert.ok(rendered.selectedBullets.some(b=>b.matched.length>0),'selection explains matched tags');
@@ -99,7 +100,8 @@ try{
  assert.equal(exported.body.profiles.length,1);
  const imported2=await api(second.url,'/api/library/import',{payload:exported.body});
  // The second profile revision carried b-support forward, so the current set is three bullets.
- assert.deepEqual(imported2.body,{profiles:1,bullets:3,templates:1});
+ assert.deepEqual([imported2.body.profiles,imported2.body.bullets,imported2.body.templates],[1,3,1]);
+ assert.ok(Array.isArray(imported2.body.warnings),"the import reports a summary with any warnings");
  const secondLibrary=await api(second.url,'/api/library');
  assert.equal(secondLibrary.body.profiles[0].data.contact.name,'Ada Lovelace');
  assert.equal(secondLibrary.body.bullets.length,3);
@@ -115,7 +117,8 @@ try{
   browser=await puppeteer.launch({headless:true,executablePath:process.env.JOBS_BROWSER_EXECUTABLE,args:['--disable-dev-shm-usage']});
   const page=await browser.newPage();const errors=[];page.on('pageerror',error=>errors.push(error.message));
   await connectUi(page,`${first.url}/#/library`,token);
-  await until(async()=>page.evaluate(()=>document.body.textContent.includes('profile revision(s)')),'library summary');
+  await until(async()=>page.evaluate(()=>document.body.textContent.includes('Résumé kinds')),'library summary');
+  assert.ok(await page.evaluate(()=>document.body.textContent.includes('bullet(s)')),'the library counts are shown');
   assert.ok(await page.evaluate(id=>[...document.querySelectorAll('textarea')].some(t=>t.value.includes('Ada Lovelace')),profile2.id),'the latest profile revision is in the editor');
   assert.deepEqual(errors,[]);
   console.log('PASS career-library revisions, deterministic render, preserved history and library page (Chromium)');

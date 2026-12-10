@@ -1,3 +1,4 @@
+import { withdrawnFromResume } from "./resume.js";
 import type { DatabaseSync } from "node:sqlite";
 import type { SettingsStore } from "./store.js";
 import { transaction } from "./database.js";
@@ -254,6 +255,8 @@ export class SubmissionService {
       WHERE a.id=? AND m.state IN('open','same') ORDER BY m.state='same' DESC LIMIT 1`).get(applicationId) as Record<string, unknown> | undefined;
     if (duplicate?.["state"] === "same") return { code: "duplicate_job", detail: "This was decided to be the same job as another application; nothing is sent" };
     if (duplicate) return { code: "possible_duplicate", detail: "This may be the same job as another application; decide on its page before sending" };
+    const withdrawn = application["selected_resume_id"] ? withdrawnFromResume(db, String(application["selected_resume_id"])) : [];
+    if (withdrawn.length) return { code: "resume_withdrawn", detail: `The résumé uses bullets since withdrawn from your library (${withdrawn.join(", ")}); tailor again` };
     if (application["selected_resume_id"] !== attempt["resume_id"])
       return { code: "resume_changed", detail: "The selected resume changed; prepare and review a new attempt before sending" };
     const settings = this.deps.store.current().value;

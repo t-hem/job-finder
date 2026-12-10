@@ -33,6 +33,12 @@ Pages (hash routes):
   agents at once, idle minutes, auto-resume, and the stage prompts in use).
 - A banner appears when a send hits a CAPTCHA you need to solve in the visible browser window.
 - An application's Agent card says when Switchboard has not started its stage yet, and why.
+- Library: per kind of résumé, how many bullets are usable and held back; each bullet's
+  readiness and which kinds may use it (a change is a new revision); the raw editors; import
+  shows its summary and warnings.
+- Tailoring asks which kind of résumé to build, with the recommendation preselected. A résumé
+  review shows each rewrite beside the approved wording, with the checks' findings and the
+  evidence, and **Use approved wording** reverts one; a flagged résumé has no lazy pass.
 - A possible duplicate (the same company and title elsewhere, with near-identical text) is
   listed under "waiting on you" with **Same job** and **Different jobs**; the lazy pass skips it.
 

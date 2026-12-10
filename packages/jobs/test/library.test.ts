@@ -109,7 +109,7 @@ test("a render produces structured source and a text artifact with no invented c
   const text = new ResumeTexts(store.db).read(rendered.textHash);
   assert.match(text, /Ada Lovelace/);
   assert.match(text, /EXPERIENCE/);
-  assert.match(text, /Omissions: Education: education/);
+  assert.doesNotMatch(text, /Omissions|Education/, "omissions are for the operator, never printed, and an empty section is left out");
   assert.equal(text, rendered.text);
   assert.equal(renderText(rendered.structured), text);
 
@@ -164,14 +164,15 @@ test("library export/import round-trips into a fresh database without rewriting 
   t.after(() => { store2.close(); fs.rmSync(dir2, { recursive: true, force: true }); });
   const library2 = new Library(store2.db, () => 1_800_000_000_000);
   const imported = library2.importAll(exported);
-  assert.deepEqual(imported, { profiles: 1, bullets: 3, templates: 1 });
+  assert.deepEqual([imported.profiles, imported.bullets, imported.templates], [1, 3, 1]);
   assert.equal(library2.profiles()[0]!.data.contact.name, "Ada Lovelace");
   assert.equal(library2.bullets(library2.profiles()[0]!.id).length, 3);
   assert.equal(library2.bullets(library2.profiles()[0]!.id).find(bullet => bullet.bulletId === "b-go")!.prose, "Built Go services, now with Kafka.");
   // An older export listing every revision imports only the highest revision of each bullet.
   const legacy = { ...exported, profiles: [{ ...exported.profiles[0]!, profileId: "legacy" }],
     bullets: [...exported.bullets, { ...exported.bullets.find(bullet => bullet.bulletId === "b-go")!, revision: 1, prose: "Old prose" }] };
-  assert.deepEqual(library2.importAll(legacy), { profiles: 1, bullets: 3, templates: 1 });
+  const again = library2.importAll(legacy);
+  assert.deepEqual([again.profiles, again.bullets, again.templates], [1, 3, 1]);
   assert.throws(() => library2.importAll({ schemaVersion: 99 }), /Unsupported library export version/);
   assert.equal(store.db.prepare("SELECT count(*) AS n FROM profile_revisions").get()!.n, 1);
 });

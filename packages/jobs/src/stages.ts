@@ -5,7 +5,8 @@ import { event } from "./events.js";
 import { transaction } from "./database.js";
 import type { Library } from "./library.js";
 import { renderText, type ResumeRenderer } from "./resume.js";
-import { validateAgentResult, type AgentResult } from "./agent-result.js";
+import { validateAgentResult, type AgentEdit, type AgentResult } from "./agent-result.js";
+import { templateTarget } from "./eligibility.js";
 import { AUTO_REASON, type Reviews } from "./reviews.js";
 import { resumeArtifact, enterStage, finishStage, passStage } from "./history.js";
 import { reviewPolicy, type Applications } from "./applications.js";
@@ -34,6 +35,8 @@ import { answerInstructions, storeAnswers, type AnswerResult, type AnswerTask } 
 export type StageName = "assemble" | "edit" | "answer";
 /** A résumé stage names its profile and template; an answering stage carries its questions. */
 export type StageInput = { applicationId: string; jobSnapshotId: string; profileRevisionId?: string; templateRevisionId?: string; parentResumeId?: string;
+  /** The kind of résumé, chosen before assembly and pinned for the chain; why it was chosen. */
+  target?: string; targetReason?: string;
   answering?: AnswerTask };
 /** A stage's prompt is the folder named after it in `stage-prompts/`. */
 export type StageDefinition = { name: StageName; label: string; finishTool: string; next: StageName | null;
@@ -87,8 +90,11 @@ export class StageEngine {
    * Starts tailoring for an application. Idempotent while work is in flight: an application
    * already being tailored returns its active stage instead of starting a second chain.
    */
-  tailor(input: Omit<StageInput, "parentResumeId" | "answering"> & { profileRevisionId: string; templateRevisionId: string }): { stageRunId: string; created: boolean } {
+  tailor(input: Omit<StageInput, "parentResumeId" | "answering"> & { profileRevisionId: string; templateRevisionId: string; target: string }): { stageRunId: string; created: boolean } {
     const { db } = this.deps;
+    const template = this.deps.library.template(input.templateRevisionId);
+    if (!template) throw new AppError("template_missing", "Template revision not found", 404);
+    if (templateTarget(template) !== input.target) throw new AppError("target_mismatch", `Template ${template.templateId} is not a ${input.target} template`, 409);
     return transaction(db, () => {
       if (!db.prepare("SELECT 1 FROM applications WHERE id=?").get(input.applicationId)) throw new AppError("application_missing", "Application not found", 404);
       const snapshot = db.prepare("SELECT s.id FROM job_snapshots s JOIN applications a ON a.job_id=s.job_id WHERE s.id=? AND a.id=?").get(input.jobSnapshotId, input.applicationId);
@@ -425,10 +431,22 @@ export class StageEngine {
     return { closed, ...stored };
   }
 
-  #review(run: Row, kind: "resume", persisted: { resumeVersionId: string; textHash: string; text: string }, edits: unknown[]): void {
+  #review(run: Row, kind: "resume", persisted: { resumeVersionId: string; textHash: string; text: string }, edits: AgentEdit[]): void {
     const applicationId = String(run["application_id"]);
     const { revision } = this.settings();
-    const context = { text: persisted.text, edits };
+    const input = this.input(run);
+    const context = { text: persisted.text, edits, target: input.target ?? null, targetReason: input.targetReason ?? null, parentResumeId: input.parentResumeId ?? null };
+    if (this.policy(applicationId, kind) === "auto" && edits.length && input.parentResumeId) {
+      // Rewrites are never sent unreviewed: unattended, the assembled résumé (approved prose
+      // only) is used, and the rewritten one stays in the history for a later look.
+      const assembled = this.deps.renderer.get(input.parentResumeId)!;
+      this.deps.reviews.approveAutomatically({ applicationId, subjectType: kind, subjectId: assembled.resumeVersionId, subjectVersion: assembled.textHash,
+        context: { text: assembled.text, edits: [], target: input.target ?? null, setAside: edits.length }, settingsRevision: revision });
+      passStage(this.deps.db, { applicationId, stage: "resume_review", by: String(run["stage"]), at: this.now() },
+        { producedBy: "auto", outcome: "approved", result: `${AUTO_REASON}; ${edits.length} rewrite(s) set aside, approved wording used`, artifacts: [resumeArtifact(assembled.textHash)] });
+      this.useResume(applicationId, assembled.resumeVersionId, "auto");
+      return;
+    }
     if (this.policy(applicationId, kind) === "auto") {
       this.deps.reviews.approveAutomatically({ applicationId, subjectType: kind, subjectId: persisted.resumeVersionId, subjectVersion: persisted.textHash, context, settingsRevision: revision });
       passStage(this.deps.db, { applicationId, stage: "resume_review", by: String(run["stage"]), at: this.now() },
@@ -439,7 +457,7 @@ export class StageEngine {
     enterStage(this.deps.db, { applicationId, stage: "resume_review", by: String(run["stage"]), detail: "Waiting for your review", at: this.now() });
     this.deps.reviews.open({ applicationId, stageRunId: String(run["id"]), subjectType: kind,
       subjectId: persisted.resumeVersionId, subjectVersion: persisted.textHash, title: "Review résumé",
-      detail: `The edit stage proposed ${edits.length} change(s). Approving uses this résumé for the application.`, context, settingsRevision: revision });
+      detail: `The edit stage proposed ${edits.length} rewrite(s)${edits.some(edit => edit.flagged?.length) ? `, ${edits.filter(edit => edit.flagged?.length).length} flagged by the checks` : ""}. Approving uses this résumé for the application.`, context, settingsRevision: revision });
   }
 
   /** Selects a résumé for its application when that is still allowed; otherwise notes why not. */
@@ -520,7 +538,7 @@ export function checkResult(deps: { db: DatabaseSync; library: Library; renderer
   const parent = input.parentResumeId ? renderer.get(input.parentResumeId) : null;
   if (stage === "edit" && !parent) throw new AppError("invalid_agent_output", "The edit stage has no assembled resume to compare against");
   return validateAgentResult(result, { stage, jobSnapshotId: input.jobSnapshotId, job: { title: String(job["title"]), descriptionText: String(job["description_text"]) },
-    profile, template, bullets: library.bullets(profile.id), ...(parent ? { parent: { structured: parent.structured, selectedBullets: parent.selectedBullets } } : {}) });
+    profile, template, bullets: library.bullets(profile.id), ...(input.target ? { target: input.target } : {}), ...(parent ? { parent: { structured: parent.structured, selectedBullets: parent.selectedBullets } } : {}) });
 }
 
 /** Minimal line diff for the assembly→edit comparison stored as edit evidence. */

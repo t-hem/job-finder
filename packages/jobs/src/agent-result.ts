@@ -1,8 +1,11 @@
 import { AppError } from "./errors.js";
 import type { BulletRevision, ProfileRevision, TemplateRevision } from "./library.js";
 import { buildStructured, rankBullets, type ResumeSection, type SelectedBullet, type StructuredResume } from "./resume.js";
+import { bulletMeta, templateTarget } from "./eligibility.js";
+import { checkRewrite } from "./claims.js";
 
-export type AgentEdit = { bulletId: string; before: string; after: string; reason?: string };
+/** `flagged` lists what the rewrite checks could not clear; a flagged edit needs the operator's review. */
+export type AgentEdit = { bulletId: string; before: string; after: string; reason?: string; revisionId?: string; flagged?: string[] };
 export type AgentResult = {
   structured: StructuredResume; selectedBullets: SelectedBullet[];
   toolCalls?: { toolId: string; request?: unknown; result?: unknown; state?: string }[];
@@ -14,6 +17,8 @@ export type AgentResultContext = {
   stage: "assemble" | "edit";
   jobSnapshotId: string; job: { title: string; descriptionText: string };
   profile: ProfileRevision; template: TemplateRevision; bullets: BulletRevision[];
+  /** The run's pinned target; defaults to the template's. */
+  target?: string | null;
   /** The assembled resume an edit pass works on; required for `edit`. */
   parent?: { structured: StructuredResume; selectedBullets: SelectedBullet[] };
 };
@@ -39,6 +44,8 @@ export function validateAgentResult(value: unknown, context: AgentResultContext)
       String(structured["templateRevisionId"]) !== context.template.id) {
     throw invalid("Agent changed the run's snapshot, profile or template revision");
   }
+  const target = context.target === undefined ? templateTarget(context.template) : context.target;
+  if (structured["target"] !== undefined && (structured["target"] ?? null) !== target) throw invalid("Agent changed the run's target");
   if (!isRecord(structured["heading"]) || !String((structured["heading"] as Record<string, unknown>)["name"] ?? "").trim()) {
     throw invalid("Agent result has no candidate name");
   }
@@ -69,7 +76,7 @@ export function validateAgentResult(value: unknown, context: AgentResultContext)
 
   const bulletSections = context.template.data.sections.filter(section => section.type === "bullets");
   const placement = new Map<string, BulletRevision[]>();
-  const lines = new Map<string, string[]>();
+  const overrides = new Map<string, string>();
   let edits: AgentEdit[] = [];
   if (context.stage === "assemble") {
     const unplaced = new Set(selected);
@@ -83,7 +90,6 @@ export function validateAgentResult(value: unknown, context: AgentResultContext)
       }
       if (chosen.length > section.limit) throw invalid(`Section ${section.id} has more than its ${section.limit} bullet slots`);
       placement.set(section.id, chosen);
-      lines.set(section.id, chosen.map(revision => revision.prose));
     }
     if (unplaced.size) throw invalid(`Selected bullets were never placed: ${[...unplaced].map(revision => revision.bulletId).join(", ")}`);
   } else {
@@ -99,11 +105,14 @@ export function validateAgentResult(value: unknown, context: AgentResultContext)
     edits = parseEdits(value["edits"]);
     const applied = new Set<AgentEdit>();
     for (const section of bulletSections) {
-      const before = parent.structured.sections.find(entry => entry.id === section.id)?.lines ?? [];
+      const parentSection = parent.structured.sections.find(entry => entry.id === section.id);
+      const before = parentSection?.lines ?? [];
       const after = byId.get(section.id)!.lines;
       if (after.length !== before.length) throw invalid(`The edit pass may not add or remove bullets in ${section.id}`);
-      const chosen = before.map(line => {
-        const revision = selected.find(candidate => candidate.prose === line);
+      // Lines map to revisions by id; only a résumé stored before that mapping existed is matched by its prose.
+      const chosen = before.map((line, index) => {
+        const mapped = parentSection?.items?.[index]?.revisionId;
+        const revision = mapped ? selected.find(candidate => candidate.id === mapped) : selected.find(candidate => candidate.prose === line);
         if (!revision) throw invalid(`The assembled resume line "${line.slice(0, 80)}" no longer matches a selected bullet`);
         return revision;
       });
@@ -112,10 +121,15 @@ export function validateAgentResult(value: unknown, context: AgentResultContext)
         const revision = chosen[index]!;
         const edit = edits.find(candidate => candidate.bulletId === revision.bulletId && candidate.before === before[index] && candidate.after === line);
         if (!edit) throw unsupported(`Changed line in ${section.id} has no declared edit of bullet ${revision.bulletId}`);
+        // A rewrite starts from approved prose; it may not change what the bullet claims.
+        const check = checkRewrite(revision.prose, line, bulletMeta(revision).source?.name ?? null);
+        if (check.refused.length) throw unsupported(`The rewrite of ${revision.bulletId} ${check.refused.join("; ")}. Keep its figures, qualifiers and source label, or leave the bullet unchanged.`);
+        edit.revisionId = revision.id;
+        if (check.flagged.length) edit.flagged = check.flagged;
         applied.add(edit);
+        overrides.set(revision.id, line);
       });
       placement.set(section.id, chosen);
-      lines.set(section.id, after);
     }
     const unapplied = edits.filter(edit => !applied.has(edit));
     if (unapplied.length) throw invalid(`Declared edits were not applied: ${unapplied.map(edit => edit.bulletId).join(", ")}`);
@@ -124,8 +138,9 @@ export function validateAgentResult(value: unknown, context: AgentResultContext)
   // Everything else is derived from the profile and template, never from the model.
   const baseline = buildStructured({
     jobSnapshotId: context.jobSnapshotId, profile: context.profile, template: context.template, bullets: context.bullets,
-    title: context.job.title, descriptionText: context.job.descriptionText, pick: section => placement.get(section.id) ?? [],
+    title: context.job.title, descriptionText: context.job.descriptionText, target, pick: section => placement.get(section.id) ?? [], overrides,
   });
+  const bulletIds = new Set(bulletSections.map(section => section.id));
   const heading = structured["heading"] as Record<string, unknown>;
   if (String(heading["name"]) !== baseline.structured.heading.name ||
       JSON.stringify(heading["contact"] ?? []) !== JSON.stringify(baseline.structured.heading.contact)) {
@@ -133,14 +148,14 @@ export function validateAgentResult(value: unknown, context: AgentResultContext)
   }
   const rebuilt: ResumeSection[] = sections.map(section => {
     const expected = baseline.structured.sections.find(entry => entry.id === section.id)!;
-    if (lines.has(section.id)) return { ...expected, lines: lines.get(section.id)! };
+    // Bullet sections are rebuilt from the placement (grouped and ordered by the server).
+    if (bulletIds.has(section.id)) return expected;
     if (JSON.stringify(section.lines) !== JSON.stringify(expected.lines)) throw unsupported(`Section ${section.id} must contain only the profile's own facts`);
     return expected;
   });
-  const chosen = bulletSections.flatMap(section => placement.get(section.id) ?? []);
   return {
     structured: { ...baseline.structured, sections: rebuilt },
-    selectedBullets: rankBullets(chosen, context.job),
+    selectedBullets: baseline.selectedBullets,
     edits,
     toolCalls: (Array.isArray(value["toolCalls"]) ? value["toolCalls"] : []).filter((call): call is NonNullable<AgentResult["toolCalls"]>[number] => isRecord(call) && typeof call["toolId"] === "string"),
     messages: (Array.isArray(value["messages"]) ? value["messages"] : []).filter((message): message is NonNullable<AgentResult["messages"]>[number] => isRecord(message) && typeof message["role"] === "string"),

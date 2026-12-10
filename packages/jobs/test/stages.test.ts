@@ -34,6 +34,9 @@ class RecordingSpawner implements AgentSpawner {
 }
 const tokenOf = (request: SpawnerCreateRequest) => request.mcpServers![0]!.headers!["Authorization"]!.replace(/^Bearer /, "");
 
+/** Bullets the operator cleared for software résumés. */
+const CLEARED = { kind: "employment", employer: "Acme", role: "Engineer", targets: ["software"], interviewReadiness: "ready" };
+
 function fixture(t: TestContext, options: { applications?: number; provider?: "fake" | "manual"; spawner?: Partial<Settings["spawner"]>; reviews?: Partial<Settings["reviews"]> } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jobs-stages-"));
   const store = new SettingsStore(path.join(dir, "jobs.sqlite"));
@@ -47,8 +50,8 @@ function fixture(t: TestContext, options: { applications?: number; provider?: "f
   const { library, postings } = services;
   const profile = library.addProfile({ profileId: "primary", data: { contact: { name: "Ada Lovelace", email: "ada@example.com" }, summary: "Platform engineer.", facts: [], suggestions: [] } });
   const bullets = library.addBullets({ profileRevisionId: profile.id, bullets: [
-    { bulletId: "b-go", prose: "Built Go services.", tags: ["go"] }, { bulletId: "b-db", prose: "Tuned PostgreSQL.", tags: ["postgresql"] }] });
-  const template = library.addTemplate({ templateId: "base", data: { name: "Base", sections: [
+    { bulletId: "b-go", prose: "Built Go services.", tags: ["go"], filters: CLEARED }, { bulletId: "b-db", prose: "Tuned PostgreSQL.", tags: ["postgresql"], filters: CLEARED }] });
+  const template = library.addTemplate({ templateId: "base", data: { name: "Base", target: "software", sections: [
     { id: "summary", title: "Summary", type: "facts", factKeys: ["summary"] }, { id: "experience", title: "Experience", type: "bullets", limit: 2 }] } });
   const applications: { applicationId: string; snapshotId: string }[] = [];
   for (let i = 0; i < (options.applications ?? 1); i++) {
@@ -75,7 +78,7 @@ function fixture(t: TestContext, options: { applications?: number; provider?: "f
     return response.body.result as { isError: boolean; structuredContent: Record<string, unknown>; content: { text: string }[] };
   };
   const tailor = async (index = 0) => {
-    const response = await api(`/api/work/${applications[index]!.applicationId}/tailor`, {});
+    const response = await api(`/api/work/${applications[index]!.applicationId}/tailor`, { target: "software" });
     assert.equal(response.status, 200, JSON.stringify(response.body));
     return String(response.body.stageRunId);
   };
@@ -124,8 +127,10 @@ test("a stage handed off by paste is worked entirely over MCP, and finishing it 
   assert.equal((await finishStage(f, editToken)).isError, false);
 
   // The résumé review defaults to auto: approved by policy and put to use, all on record.
+  // Unattended, a rewrite is never used: the assembled résumé (approved prose) is.
   const application = f.services.db.prepare("SELECT selected_resume_id FROM applications WHERE id=?").get(f.applications[0]!.applicationId)!;
-  assert.equal(application.selected_resume_id, f.stage(String(edit!.id)).resume_version_id);
+  assert.equal(application.selected_resume_id, f.stage(assembleId).resume_version_id);
+  assert.notEqual(f.stage(String(edit!.id)).resume_version_id, f.stage(assembleId).resume_version_id, "the rewritten version is kept in the history");
   assert.equal(f.services.db.prepare("SELECT reason FROM review_decisions WHERE subject_type='resume'").get()!.reason, AUTO_REASON);
   assert.equal(f.services.db.prepare("SELECT count(*) AS n FROM attention_items WHERE state='open'").get()!.n, 0, "nothing waits for you");
 
@@ -142,6 +147,7 @@ test("a stage handed off by paste is worked entirely over MCP, and finishing it 
   assert.equal(byStage["edit"]!.enteredBy, "previous stage");
   assert.equal(byStage["resume_review"]!.producedBy, "auto");
   assert.equal(byStage["resume_review"]!.outcome, "approved");
+  assert.match(String(byStage["resume_review"]!.result), /1 rewrite\(s\) set aside, approved wording used/);
   assert.equal(byStage["ready_to_prepare"]!.finishedAt, null, "the open row is where the application is now");
   assert.equal(item.stage.stage, "ready_to_prepare");
   assert.equal(item.needsYou, false);

@@ -6,6 +6,7 @@ import type { ResumeRenderer, StructuredResume } from "./resume.js";
 import { DraftState, TOOLS } from "./tools.js";
 import { checkResult, type StageEngine, type StageInput, type StageName } from "./stages.js";
 import { checkAnswers } from "./answering.js";
+import { bulletMeta } from "./eligibility.js";
 
 /**
  * The run bridge: every agent session gets its own bearer token, and through it a small set
@@ -147,7 +148,7 @@ export class RunBridge {
     let draft = this.drafts.get(runId);
     if (draft) return draft;
     if (!input.profileRevisionId || !input.templateRevisionId) throw new AppError("not_a_resume_stage", "This stage has no résumé draft");
-    draft = new DraftState(this.deps.library, input.jobSnapshotId, input.profileRevisionId, input.templateRevisionId);
+    draft = new DraftState(this.deps.library, input.jobSnapshotId, input.profileRevisionId, input.templateRevisionId, input.target ?? undefined);
     const replay = this.deps.db.prepare("SELECT tool_id,request_json FROM tool_events WHERE stage_run_id=? AND state='succeeded' AND tool_id IN('select_bullet','order_sections') ORDER BY sequence").all(runId);
     for (const row of replay) TOOLS[String(row["tool_id"])]!.run(draft, JSON.parse(String(row["request_json"])) as Record<string, unknown>);
     this.drafts.set(runId, draft);
@@ -157,11 +158,14 @@ export class RunBridge {
   private assembled(input: StageInput) {
     const parent = input.parentResumeId ? this.deps.renderer.get(input.parentResumeId) : null;
     if (!parent) throw new AppError("parent_missing", "This edit stage has no assembled resume");
-    const bullets = parent.structured.sections.flatMap(section => section.lines.flatMap(line => {
-      const bullet = parent.selectedBullets.find(entry => entry.prose === line);
-      return bullet ? [{ sectionId: section.id, bulletId: bullet.bulletId, prose: line }] : [];
-    }));
-    return { text: parent.text, sections: parent.structured.sections.map(section => ({ id: section.id, title: section.title, lines: section.lines })), bullets };
+    const bullets = lineBullets(parent).map(({ sectionId, index, bulletId, revisionId }) => {
+      const revision = this.deps.library.bullet(revisionId);
+      const meta = revision ? bulletMeta(revision) : null;
+      // Evidence and qualifiers are for keeping a rewrite honest; they never go in the résumé.
+      return { sectionId, bulletId, prose: parent.structured.sections.find(section => section.id === sectionId)!.lines[index]!,
+        source: meta?.source?.name ?? null, approximateFigures: meta?.approximateMetrics ?? false, evidence: meta?.evidence ?? null };
+    });
+    return { text: parent.text, target: parent.structured.target ?? null, sections: parent.structured.sections.map(section => ({ id: section.id, title: section.title, lines: section.lines })), bullets };
   }
 
   private submitEdits(caller: Caller, input: StageInput, args: Record<string, unknown>) {
@@ -174,12 +178,12 @@ export class RunBridge {
       if (!edit || typeof edit["bulletId"] !== "string" || typeof edit["after"] !== "string" || !edit["after"].trim()) {
         throw new AppError("invalid_tool_input", "Each edit needs a bulletId and non-empty after text");
       }
-      const bullet = parent.selectedBullets.find(candidate => candidate.bulletId === edit["bulletId"]);
-      if (!bullet) throw new AppError("unknown_bullet", `Bullet ${String(edit["bulletId"])} is not in the assembled resume`);
-      const section = structured.sections.find(candidate => candidate.lines.includes(bullet.prose));
-      if (!section) throw new AppError("unknown_bullet", `Bullet ${bullet.bulletId} has no line in the assembled resume`);
-      section.lines = section.lines.map(line => line === bullet.prose ? String(edit["after"]) : line);
-      return { bulletId: bullet.bulletId, before: bullet.prose, after: String(edit["after"]), ...(typeof edit["reason"] === "string" ? { reason: edit["reason"] } : {}) };
+      const placed = lineBullets(parent).find(candidate => candidate.bulletId === edit["bulletId"]);
+      if (!placed) throw new AppError("unknown_bullet", `Bullet ${String(edit["bulletId"])} is not in the assembled resume`);
+      const section = structured.sections.find(candidate => candidate.id === placed.sectionId)!;
+      const before = section.lines[placed.index]!;
+      section.lines[placed.index] = String(edit["after"]);
+      return { bulletId: placed.bulletId, before, after: String(edit["after"]), ...(typeof edit["reason"] === "string" ? { reason: edit["reason"] } : {}) };
     }).filter(edit => edit.before !== edit.after);
     this.submit(caller, { structured, selectedBullets: parent.selectedBullets, edits });
     return { submitted: true, done: true, edits: edits.length };
@@ -209,3 +213,12 @@ export class RunBridge {
 }
 
 const stageOf = (run: Row): StageName => String(run["stage"]) as StageName;
+
+/** Each bullet line of a stored résumé with its revision: by its item mapping, or (older résumés) by its prose. */
+function lineBullets(resume: { structured: StructuredResume; selectedBullets: { bulletId: string; revisionId: string; prose: string }[] }) {
+  return resume.structured.sections.flatMap(section => section.lines.flatMap((line, index) => {
+    const item = section.items?.[index];
+    const bullet = item ? { bulletId: item.bulletId, revisionId: item.revisionId } : resume.selectedBullets.find(entry => entry.prose === line);
+    return bullet ? [{ sectionId: section.id, index, bulletId: bullet.bulletId, revisionId: bullet.revisionId }] : [];
+  }));
+}

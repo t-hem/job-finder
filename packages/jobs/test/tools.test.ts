@@ -51,9 +51,8 @@ test("scoped tools only allow choosing among validated revisions and bounded lay
   const draft = new DraftState(library, snapshotId, profile.id, template.id);
   assert.deepEqual(toolIds(), ["finalize_resume", "find_bullets", "list_templates", "order_sections", "render_preview", "select_bullet"]);
 
-  const templates = runTool(draft, "list_templates") as { templateId: string }[];
-  assert.equal(templates.length, 1);
-  assert.equal(templates[0]!.templateId, "base");
+  const templates = runTool(draft, "list_templates") as { pinned: { templateId: string; target: string | null } };
+  assert.deepEqual([templates.pinned.templateId, templates.pinned.target], ["base", null], "a legacy template without a target");
   const found = runTool(draft, "find_bullets", { tags: ["go"] }) as { bulletId: string }[];
   assert.deepEqual(found.map(entry => entry.bulletId), ["b-go"]);
 
