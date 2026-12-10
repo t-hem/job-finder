@@ -446,6 +446,21 @@ async function statsPage() {
 
 // ---------- sources ----------
 
+/** A source's filters, schedule and limits as JSON; saving can re-screen what it already found. */
+function sourceConfigEditor(source) {
+  const area = h('textarea', { rows: 14, spellcheck: false }, JSON.stringify(source.config, null, 2));
+  const id = encodeURIComponent(source.id);
+  const save = () => { let config; try { config = JSON.parse(area.value); } catch { throw new Error('That is not valid JSON'); }
+    return api(`/api/sources/${id}`, { adapterId: source.adapterId, sourceKey: source.sourceKey, config }, 'PUT'); };
+  return h('details', {}, h('summary', {}, 'Filters and schedule'),
+    h('p', { class: 'muted' }, 'titleKeywords: one must be in the title. excludeTitleKeywords: any in the title excludes it. keywords: one must be in the title or description. locations and remote: where.'),
+    area,
+    h('div', { class: 'row' },
+      h('button', { class: 'primary', onclick: () => void act('Saved', save) }, 'Save'),
+      h('button', { onclick: () => void act('Saved and re-screened', async () => { await save(); const r = await api(`/api/sources/${id}/rescreen`, {});
+        toast(`${r.screened} re-screened: ${r.eligible} eligible, ${r.excluded} excluded, ${r.needsReview} to review`); }) }, 'Save and re-screen')));
+}
+
 async function sourcesPage() {
   const [sources, dashboard, policies, status] = await Promise.all([api('/api/sources'), api('/api/dashboard'), api('/api/policies'), api('/api/status')]);
   const field = (label, attrs = {}) => { const input = h('input', { required: true, ...attrs }); return [h('label', {}, label, ' ', input), input]; };
@@ -470,7 +485,8 @@ async function sourcesPage() {
       h('td', {}, source.enabled ? pill('on', 'good') : pill('off')),
       h('td', {}, h('div', { class: 'row' },
         h('button', { onclick: () => void act(source.enabled ? 'Disabled' : 'Enabled', () => api(`/api/sources/${encodeURIComponent(source.id)}`, { adapterId: source.adapterId, sourceKey: source.sourceKey, config: source.config, enabled: !source.enabled }, 'PUT')) }, source.enabled ? 'Disable' : 'Enable'),
-        h('button', { disabled: !source.enabled, onclick: () => void act('Discovery finished', () => api(`/api/sources/${encodeURIComponent(source.id)}/discover`, {})) }, 'Discover now')))))),
+        h('button', { disabled: !source.enabled, onclick: () => void act('Discovery finished', () => api(`/api/sources/${encodeURIComponent(source.id)}/discover`, {})) }, 'Discover now')),
+        sourceConfigEditor(source))))),
     h('details', { class: 'card' }, h('summary', {}, 'Add a source'),
       h('form', { onsubmit: event => { event.preventDefault(); void act('Source saved', () => api(`/api/sources/${encodeURIComponent(idInput.value)}`, {
         adapterId: adapter.value, sourceKey: keyInput.value, enabled: enabled.checked,

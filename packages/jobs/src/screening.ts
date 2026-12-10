@@ -1,3 +1,4 @@
+import { htmlToText } from "./html.js";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { transaction } from "./database.js";
@@ -64,11 +65,30 @@ export class Screening {
     const job = this.db.prepare(`SELECT j.title,j.location,j.normalized_json FROM jobs j WHERE j.id=?`).get(jobId) as Record<string, unknown> | undefined;
     if (!job) throw new AppError("job_missing", "Job not found", 404);
     const snapshot = this.db.prepare("SELECT description_text FROM job_snapshots WHERE job_id=? ORDER BY captured_at DESC LIMIT 1").get(jobId) as Record<string, unknown> | undefined;
-    const descriptionText = snapshot ? String(snapshot["description_text"]) : "";
+    // Without a capture, the description the source listed (as discovery screened it).
+    const listed = JSON.parse(String(job["normalized_json"] ?? "{}")) as { descriptionHtml?: string | null; descriptionText?: string | null };
+    const descriptionText = snapshot ? String(snapshot["description_text"]) : listed.descriptionHtml ? htmlToText(listed.descriptionHtml) : listed.descriptionText ?? "";
     const { sourceId, filters } = this.filtersFor(jobId, input.sourceId);
     const result = this.evaluate({ title: String(job["title"]), descriptionText, location: job["location"] === null ? null : String(job["location"]), filters });
     this.record({ jobId, sourceId, settingsRevision: input.settingsRevision, actor: input.actor ?? "filter", ...result });
     return result;
+  }
+
+  /**
+   * Screens a source's postings again under its current filters. Only verdicts the filter
+   * made are redone: a job you skipped yourself stays skipped, and nothing past screening
+   * moves.
+   */
+  rescreenSource(sourceId: string, settingsRevision: number): { screened: number; eligible: number; excluded: number; needsReview: number } {
+    const jobs = this.db.prepare(`SELECT DISTINCT a.job_id FROM job_aliases a WHERE a.source_id=? AND (SELECT actor FROM screening_decisions d
+      WHERE d.job_id=a.job_id ORDER BY d.created_at DESC, d.rowid DESC LIMIT 1) IS 'filter'`).all(sourceId) as Record<string, unknown>[];
+    const counts = { screened: 0, eligible: 0, excluded: 0, needsReview: 0 };
+    for (const row of jobs) {
+      const result = this.screenStored(String(row["job_id"]), { sourceId, settingsRevision });
+      counts.screened++;
+      if (result.decision === "eligible") counts.eligible++; else if (result.decision === "excluded") counts.excluded++; else counts.needsReview++;
+    }
+    return counts;
   }
 
   evaluate(input: { title: string; descriptionText: string; location: string | null; filters: Filters }): ScreeningResult {

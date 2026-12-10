@@ -149,12 +149,19 @@ run a crash left `running` is closed as `interrupted` (also resumable) the next 
 runs; a
 `Retry-After` from a source is honoured (capped at 30s) rather than inventing a delay.
 
-Screening is deterministic and explainable. A source's `filters`
-(`keywords`, `locations`, `remote`) are applied to each newly ingested posting:
+Screening is deterministic and explainable. A source's `filters` are applied to each newly
+ingested posting: `titleKeywords` (one must be in the title, so a description's boilerplate
+cannot let a role in), `excludeTitleKeywords` (any in the title excludes it), `keywords` (one
+in the title or description), `locations` and `remote`. The result is
 `eligible`, `excluded` on a **definite** mismatch, or `needs_review` when the posting does
 not state the field — never a mismatch for missing data. Salary is normalized in place and
 **currency is never converted** (two currencies, or no currency, is `known:false` with the
 raw text kept). Reasons are stored per decision in `screening_decisions`.
+
+`POST /api/sources/:id/rescreen` applies a source's current filters to what it already found
+(to its listed text when nothing was captured); only the filter's own verdicts are redone, so
+a job you skipped stays skipped. The Sources page edits a source's filters and schedule and
+can save and re-screen in one step.
 
 `GET /api/screening` lists decisions and counts; `POST /api/jobs/:id/skip` (requires a
 reason), `/requeue` and `/screen` are audited operator actions.

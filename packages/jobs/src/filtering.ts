@@ -90,7 +90,12 @@ export function classifyFamily(title: string, descriptionText: string): string |
   return null;
 }
 
-export type Filters = { keywords?: string[]; locations?: string[]; remote?: boolean | null };
+/**
+ * `keywords` match the title or description; `titleKeywords` must match the title itself (a
+ * description's boilerplate cannot let a role in); any `excludeTitleKeywords` in the title
+ * excludes it.
+ */
+export type Filters = { keywords?: string[]; titleKeywords?: string[]; excludeTitleKeywords?: string[]; locations?: string[]; remote?: boolean | null };
 
 /**
  * Score and explain. A configured filter that the posting satisfies adds score; a filter
@@ -104,6 +109,16 @@ export function screenJob(input: {
   const haystack = `${input.title}\n${input.descriptionText}`.toLowerCase();
   let score = 0;
   let excluded = false, unknown = false;
+
+  const titleText = input.title.toLowerCase();
+  const titleKeywords = (input.filters.titleKeywords ?? []).map(keyword => keyword.trim()).filter(Boolean);
+  if (titleKeywords.length) {
+    const matched = titleKeywords.filter(keyword => containsTerm(titleText, keyword));
+    if (matched.length) { score += matched.length * 3; reasons.push({ code: "title_matched", detail: `Title matched: ${matched.join(", ")}` }); }
+    else { excluded = true; reasons.push({ code: "title_mismatch", detail: `The title names none of: ${titleKeywords.join(", ")}` }); }
+  }
+  const excludedBy = (input.filters.excludeTitleKeywords ?? []).map(keyword => keyword.trim()).filter(keyword => keyword && containsTerm(titleText, keyword));
+  if (excludedBy.length) { excluded = true; reasons.push({ code: "title_excluded", detail: `The title names an excluded term: ${excludedBy.join(", ")}` }); }
 
   const keywords = (input.filters.keywords ?? []).map(keyword => keyword.trim()).filter(Boolean);
   if (keywords.length) {

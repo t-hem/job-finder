@@ -16,7 +16,7 @@ export type SourceConfig = {
   companyName: string;
   boardId: string;
   region?: "global" | "eu";
-  filters?: { keywords?: string[]; locations?: string[]; remote?: boolean | null };
+  filters?: { keywords?: string[]; titleKeywords?: string[]; excludeTitleKeywords?: string[]; locations?: string[]; remote?: boolean | null };
   requests?: { concurrency?: number; maxRetries?: number; maxPostingsPerRun?: number };
   schedule?: { intervalMinutes?: number };
   /** Only the deterministic fixture adapter reads this; real adapters ignore it. */

@@ -10,7 +10,7 @@ export type PostingsDeps = ServiceDeps;
  * (registered by the server's auth hook). An unavailable browser or disabled source is
  * reported as such; nothing falls back to an invisible or synthetic success.
  */
-export function postingsRoutes(app: FastifyInstance, { store, config, postings, sources, discovery, capture }: Services): void {
+export function postingsRoutes(app: FastifyInstance, { store, config, postings, sources, discovery, capture, screening }: Services): void {
   app.get("/api/sources", async () => ({
     adapters: sourceAdapterIds().map(id => { const adapter = createSourceAdapter(id); return { id, version: adapter.version, capabilities: adapter.capabilities }; }),
     sources: sources.list(),
@@ -26,6 +26,12 @@ export function postingsRoutes(app: FastifyInstance, { store, config, postings, 
   app.post<{ Params: { id: string }; Body: { cap?: number; maxRetries?: number } }>("/api/sources/:id/discover", {
     schema: { body: { type: "object", additionalProperties: false, properties: { cap: { type: "integer", minimum: 1, maximum: 5000 }, maxRetries: { type: "integer", minimum: 0, maximum: 5 } } } },
   }, async req => discovery.run(req.params.id, { settingsRevision: store.current().revision, cap: req.body?.cap, maxRetries: req.body?.maxRetries }));
+
+  /** Screens this source's postings again under its current filters (your own skips stay). */
+  app.post<{ Params: { id: string } }>("/api/sources/:id/rescreen", async req => {
+    if (!sources.get(req.params.id)) throw new AppError("source_missing", "Source not found", 404);
+    return screening.rescreenSource(req.params.id, store.current().revision);
+  });
 
   app.post<{ Body: { url: string; company: string; title?: string; location?: string; descriptionText: string; externalId?: string } }>("/api/import/manual", {
     schema: { body: { type: "object", additionalProperties: false, required: ["url", "company", "descriptionText"],
