@@ -98,7 +98,10 @@ export function classifyFamily(title: string, descriptionText: string): string |
 /** A description saying the role itself is remote, not merely using the word. */
 const REMOTE_ROLE = /\b(fully|100%) remote\b|\bremote[- ](first|eligible|friendly)\b|\b(this|the) (role|position|job) (is|can be) (fully |100% )?remote\b|\bremote (within|in|across) the (us|u\.s\.|united states)\b|\bopen to remote\b|\bwork (fully )?remotely from\b/i;
 
-export type Filters = { keywords?: string[]; titleKeywords?: string[]; excludeTitleKeywords?: string[]; locations?: string[]; remote?: boolean | null };
+export type Filters = { keywords?: string[]; titleKeywords?: string[]; excludeTitleKeywords?: string[];
+  /** Titles with any of `keywords` are excluded unless the posting mentions one of `unlessMentioned`. */
+  excludeTitleUnless?: { keywords: string[]; unlessMentioned: string[] };
+  locations?: string[]; remote?: boolean | null };
 
 /**
  * Score and explain. A configured filter that the posting satisfies adds score; a filter
@@ -122,6 +125,14 @@ export function screenJob(input: {
   }
   const excludedBy = (input.filters.excludeTitleKeywords ?? []).map(keyword => keyword.trim()).filter(keyword => keyword && containsTerm(titleText, keyword));
   if (excludedBy.length) { excluded = true; reasons.push({ code: "title_excluded", detail: `The title names an excluded term: ${excludedBy.join(", ")}` }); }
+  const unless = input.filters.excludeTitleUnless;
+  const conditional = (unless?.keywords ?? []).map(keyword => keyword.trim()).filter(keyword => keyword && containsTerm(titleText, keyword));
+  if (conditional.length) {
+    const everything = `${titleText}\n${input.descriptionText.toLowerCase()}`;
+    const saving = (unless?.unlessMentioned ?? []).filter(term => term.trim() && containsTerm(everything, term.trim()));
+    if (saving.length) reasons.push({ code: "title_kept", detail: `${conditional.join(", ")} kept: the posting mentions ${saving.join(", ")}` });
+    else { excluded = true; reasons.push({ code: "title_excluded", detail: `${conditional.join(", ")} roles are excluded unless the posting mentions ${(unless?.unlessMentioned ?? []).join(", ")}` }); }
+  }
 
   const keywords = (input.filters.keywords ?? []).map(keyword => keyword.trim()).filter(Boolean);
   if (keywords.length) {

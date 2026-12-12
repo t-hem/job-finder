@@ -179,6 +179,7 @@ CREATE TABLE applications (
  settings_revision INTEGER NOT NULL REFERENCES settings_revisions(revision),
  block_reason TEXT,
  review_overrides_json TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(review_overrides_json)),
+ priority INTEGER, priority_json TEXT CHECK(priority_json IS NULL OR json_valid(priority_json)),
  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
 CREATE TABLE application_attempts (

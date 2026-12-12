@@ -27,17 +27,21 @@ export function workRoutes(app: FastifyInstance, services: Services): void {
 
   app.get<{ Querystring: { view?: string; limit?: string } }>("/api/work", async req => {
     const view = req.query.view ?? "active";
-    if (!["active", "history", "all"].includes(view)) throw new AppError("invalid_request", "view must be active, history or all", 400);
+    if (!["active", "held", "history", "all"].includes(view)) throw new AppError("invalid_request", "view must be active, held, history or all", 400);
     const limit = req.query.limit === undefined ? 500 : Number(req.query.limit);
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 2000) throw new AppError("invalid_request", "limit must be 1–2000", 400);
     const placeholders = CLOSED_STATES.map(() => "?").join(",");
-    const filter = view === "active" ? `WHERE a.state NOT IN(${placeholders})` : view === "history" ? `WHERE a.state IN(${placeholders})` : "";
-    const rows = db.prepare(`SELECT a.id FROM applications a ${filter} ORDER BY a.updated_at DESC, a.rowid DESC LIMIT ?`)
-      .all(...(view === "all" ? [] : CLOSED_STATES), limit) as Row[];
+    // Active is what is queued or under way, best first; held waits behind the per-company limit.
+    const filter = view === "active" ? `WHERE a.state NOT IN(${placeholders}) AND a.state<>'held'` : view === "held" ? "WHERE a.state='held'"
+      : view === "history" ? `WHERE a.state IN(${placeholders})` : "";
+    const order = view === "active" || view === "held" ? "a.priority IS NULL, a.priority DESC, a.updated_at DESC" : "a.updated_at DESC";
+    const rows = db.prepare(`SELECT a.id FROM applications a ${filter} ORDER BY ${order}, a.rowid DESC LIMIT ?`)
+      .all(...(view === "active" || view === "history" ? CLOSED_STATES : []), limit) as Row[];
     const settings = store.current().value;
     const items = rows.map(row => summary(db, engine, settings, String(row["id"])));
-    const counts = Object.fromEntries(["active", "history"].map(name => [name, Number((db.prepare(`SELECT count(*) AS n FROM applications WHERE state ${name === "active" ? "NOT " : ""}IN(${placeholders})`)
+    const counts = Object.fromEntries(["active", "history"].map(name => [name, Number((db.prepare(`SELECT count(*) AS n FROM applications WHERE state ${name === "active" ? "NOT " : ""}IN(${placeholders})${name === "active" ? " AND state<>'held'" : ""}`)
       .get(...CLOSED_STATES) as Row)["n"])]));
+    counts["held"] = Number((db.prepare("SELECT count(*) AS n FROM applications WHERE state='held'").get() as Row)["n"]);
     return { view, counts, needsYou: items.filter(item => item.needsYou).length, items };
   });
 
@@ -272,7 +276,7 @@ function summary(db: DatabaseSync, engine: StageEngine, settings: Settings, id: 
   return { id, company: application["company"], title: application["title"], location: application["location"], url: application["canonical_url"],
     state, closed, needsYou, waiting, updatedAt: application["updated_at"], createdAt: application["created_at"], blockReason: application["block_reason"],
     stage, stages, agent: agent ? { id: agent.id, stage: agent.stage, state: agent.state, idle: agent.idle, toolCalls: agent.toolCalls, sessions: agent.sessions } : null, policies,
-    adapterTodo: todo };
+    adapterTodo: todo, priority: application["priority_json"] ? JSON.parse(String(application["priority_json"])) : null };
 }
 
 function detail(db: DatabaseSync, engine: StageEngine, settings: Settings, id: string) {

@@ -2,6 +2,7 @@ import { isReadOnly } from "./health.js";
 import type { SchedulerLease } from "./lease.js";
 import type { Services } from "./services.js";
 import { continueAfterAnswering } from "./answering.js";
+import { rebalanceNow } from "./priority.js";
 
 /**
  * The service's background loop. It holds the scheduler lease, and each tick it runs one
@@ -58,7 +59,10 @@ export class JobsWorker {
         .catch(error => console.error("[answering]", error)).finally(() => { this.continuing = null; });
       if (!this.discovery && this.now() - this.lastDiscovery >= this.discoveryMs) {
         this.lastDiscovery = this.now();
+        // Each cycle: what ended frees a place for a held job, then discovery adds new ones.
+        try { rebalanceNow(this.services); } catch (error) { console.error("[priority]", error); }
         this.discovery = this.services.scheduler.runOnce({ signal: this.stopping.signal })
+          .then(result => { rebalanceNow(this.services); return result; })
           .catch(error => console.error("[discovery]", error))
           .finally(() => { this.discovery = null; });
       }

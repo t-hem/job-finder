@@ -49,8 +49,9 @@ export class Screening {
     const state = decision === "eligible" ? "screened" : decision === "excluded" || decision === "skipped" ? "skipped" : null;
     const block = decision === "needs_review" ? (reasons.find(reason => reason.code.endsWith("unknown"))?.detail ?? "Needs review") : null;
     // `submitted`/`approved` applications are never reverted by a screening pass.
-    this.db.prepare(`UPDATE applications SET state=COALESCE(?,state), block_reason=?, updated_at=?
-      WHERE job_id=? AND state IN('discovered','captured','screened','skipped','needs_input')`).run(state, block, time, jobId);
+    // A new verdict clears the job's priority; the next rebalance ranks it again.
+    this.db.prepare(`UPDATE applications SET state=COALESCE(?,state), block_reason=?, priority=NULL, priority_json=NULL, updated_at=?
+      WHERE job_id=? AND state IN('discovered','captured','screened','held','skipped','needs_input')`).run(state, block, time, jobId);
     // Excluding or skipping a job is a stage of its own; an eligible verdict changes nothing.
     if (decision === "excluded" || decision === "skipped") {
       const application = this.db.prepare("SELECT id,state FROM applications WHERE job_id=?").get(jobId);

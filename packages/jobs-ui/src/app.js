@@ -75,7 +75,7 @@ const table = (headers, rows) => rows.length
 // ---------- router ----------
 
 const routes = [
-  [/^#?\/?$/, () => workPage('active')], [/^#\/history$/, () => workPage('history')], [/^#\/app\/(.+)$/, applicationPage],
+  [/^#?\/?$/, () => workPage('active')], [/^#\/history$/, () => workPage('history')], [/^#\/held$/, () => workPage('held')], [/^#\/app\/(.+)$/, applicationPage],
   [/^#\/stage\/(.+)$/, stagePage], [/^#\/stats$/, statsPage], [/^#\/sources$/, sourcesPage], [/^#\/library$/, libraryPage],
   [/^#\/activity$/, activityPage], [/^#\/answers$/, answersPage], [/^#\/settings$/, settingsPage],
 ];
@@ -188,7 +188,10 @@ async function workPage(view) {
   const waitingApprovals = items.filter(item => item.waiting.some(entry => entry.reviewId || entry.kind === 'application-approval'));
 
   return [
-    h('h1', {}, view === 'active' ? `Applications (${data.counts.active})` : `History (${data.counts.history})`),
+    h('h1', {}, view === 'active' ? `Applications (${data.counts.active})` : view === 'held' ? `Held (${data.counts.held})` : `History (${data.counts.history})`),
+    view === 'held' ? h('p', { class: 'muted' }, `Eligible jobs past the per-company limit (${settings.value.perCompany ?? 3}), best first. Each moves into Applications when one ahead of it at the same company is skipped, rejected or cancelled. Change the limit in Settings.`) : null,
+    view === 'active' && data.counts.held ? h('p', { class: 'muted' }, `Best first: Pega, then Python, Java or databases, then the rest; junior to senior ahead of staff and principal. `,
+      h('a', { href: '#/held' }, `${data.counts.held} more held`), ' behind the per-company limit.') : null,
     view === 'active' ? h('div', { class: 'row' },
       h('label', { class: 'inline' }, h('input', { type: 'checkbox', checked: onlyNeedsYou, onchange: e => { onlyNeedsYou = e.target.checked; sessionStorage.setItem('jobs.needsYou', onlyNeedsYou ? '1' : '0'); void render(); } }),
         `Only what needs me (${data.needsYou})`),
@@ -201,10 +204,12 @@ async function workPage(view) {
       bulk('Lazy pass', item => approveWaiting(item, LAZY_REASON, settings.revision), {
         class: 'lazy', all: true, text: () => `Lazy pass: approve all ${waitingApprovals.length} waiting`,
         confirm: () => `Approve everything waiting on ${waitingApprovals.length} application(s) without reviewing it? Each is recorded as a lazy pass.` })) : null,
-    table(view === 'active' ? ['', 'Company', 'Role', 'Stage', 'Waiting on', 'Updated'] : ['Company', 'Role', 'Ended as', 'Stages', 'Updated'], items.map(item => {
+    table(view === 'active' ? ['', 'Company', 'Role', 'Stage', 'Waiting on', 'Updated'] : view === 'held' ? ['Company', 'Role', 'Updated'] : ['Company', 'Role', 'Ended as', 'Stages', 'Updated'], items.map(item => {
       const box = h('input', { type: 'checkbox', 'data-app': item.id, onchange: () => box.checked ? selected.add(item.id) : selected.delete(item.id) });
-      const role = h('td', {}, h('a', { href: `#/app/${item.id}` }, item.title), item.location ? h('div', { class: 'muted' }, item.location) : null);
+      const role = h('td', {}, h('a', { href: `#/app/${item.id}` }, item.title), item.location ? h('div', { class: 'muted' }, item.location) : null,
+        item.priority ? h('div', { class: 'muted' }, item.priority.focus === 'pega' ? pill('Pega', 'good') : null, ' ', item.priority.reasons.join(' · ')) : null);
       const stage = h('td', {}, pill(stageName(item.stage?.stage), item.needsYou ? 'warn' : ''), item.stage ? h('div', { class: 'muted' }, `since ${when(item.stage.enteredAt)}`) : null);
+      if (view === 'held') return h('tr', {}, h('td', {}, item.company), role, h('td', { class: 'muted' }, when(item.updatedAt)));
       return view === 'active'
         ? h('tr', { class: item.needsYou ? 'needs-you' : '' }, h('td', { class: 'check' }, box), h('td', {}, item.company), role, stage, h('td', {}, waitingLine(item)), h('td', { class: 'muted' }, when(item.updatedAt)))
         : h('tr', {}, h('td', {}, item.company), role, stage, h('td', {}, item.stages), h('td', { class: 'muted' }, when(item.updatedAt)));
@@ -721,6 +726,8 @@ async function settingsPage() {
     h('h2', {}, 'Reviews'),
     h('p', { class: 'muted' }, 'Required: work stops until you approve (one by one, in bulk, or by lazy pass). Auto: approved and recorded as automatic. Each application can override these on its own page.'),
     h('div', { class: 'row' }, choice(value.reviews, 'resume', 'Résumé', ['required', 'auto']), choice(value.reviews, 'application', 'Application', ['required', 'auto'])),
+    h('h2', {}, 'Queue'),
+    text(value, 'perCompany', 'Applications per company (queued or under way; the rest are held, best first)', { type: 'number', min: 1, max: 100, placeholder: '3' }),
     h('h2', {}, 'Agents'),
     h('label', {}, 'Provider ', h('select', { onchange: e => { value.spawner.provider = e.target.value; } },
       ['switchboard', 'manual'].concat(value.spawner.provider && !['switchboard', 'manual'].includes(value.spawner.provider) ? [value.spawner.provider] : [])

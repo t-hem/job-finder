@@ -8,7 +8,7 @@ import { matchKey, postingKeys } from "./matching.js";
  * from the old task/agent-run model) are refused rather than migrated: start a fresh data
  * directory and re-import the library.
  */
-export const SCHEMA_VERSION = 14;
+export const SCHEMA_VERSION = 15;
 /**
  * Runs `action` atomically. Nested calls join the enclosing transaction, so composite
  * workflow steps (accept a result, open its review, queue the next stage) commit together.
@@ -31,7 +31,7 @@ export function openDatabase(file:string): DatabaseSync {
       // Re-read under the write lock: another process may have just created it.
       const lockedVersion=Number(db.prepare("PRAGMA user_version").get()!["user_version"]);
       if(lockedVersion===SCHEMA_VERSION)return;
-      if(lockedVersion>=9 && lockedVersion<=13){
+      if(lockedVersion>=9 && lockedVersion<SCHEMA_VERSION){
         // Two releases used version 10, one with questions and one with pending submissions.
         const tableExists=db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?");
         if(!tableExists.get("questions"))db.exec(questionsTable);
@@ -59,6 +59,9 @@ export function openDatabase(file:string): DatabaseSync {
             for(const key of new Set(urls.flatMap(postingKeys)))addKey.run(key,String(job["id"]),time);
           }
         }
+        // Version 15: each eligible job's priority, for the per-company limit.
+        if(!db.prepare("SELECT 1 FROM pragma_table_info('applications') WHERE name='priority'").get())
+          db.exec("ALTER TABLE applications ADD COLUMN priority INTEGER; ALTER TABLE applications ADD COLUMN priority_json TEXT CHECK(priority_json IS NULL OR json_valid(priority_json));");
         db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`);
         return;
       }

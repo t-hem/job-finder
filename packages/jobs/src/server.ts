@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { dashboardRoutes } from "./dashboard.js";
 import { postingsRoutes } from "./postings-api.js";
+import { rebalanceNow } from "./priority.js";
 import { createServices, type ServiceDeps, type Services } from "./services.js";
 import { libraryRoutes } from "./library-api.js";
 import { stagePromptsRoutes } from "./stage-prompts-api.js";
@@ -88,7 +89,10 @@ export function buildServer(config:ServiceConfig, store:SettingsStore, dir:strin
     // A provider is a registered adapter, not a free-form string: swapping it is a setting change.
     if (!spawnerProviderRegistered(req.body.value.spawner.provider))
       throw new AppError("unknown_provider","Spawner provider is not registered",400,[{path:"/spawner/provider",message:"No registered spawner provider by that id"}]);
-    return store.update(req.body.expectedRevision,req.body.value);
+    const saved = store.update(req.body.expectedRevision,req.body.value);
+    // A new per-company limit takes effect at once.
+    rebalanceNow(services);
+    return saved;
   });
   // The run bridge also needs each agent session's own token.
   mcpRoutes(app, () => {
