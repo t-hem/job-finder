@@ -180,7 +180,16 @@ queued as `screened`; work already under way or sent counts against the limit. T
 discovery, re-screening, skips and settings saves, and each worker discovery cycle;
 `POST /api/priority/rebalance` runs it now. `GET /api/work?view=held` lists what is held.
 A source's `excludeTitleUnless` (`{keywords, unlessMentioned}`) excludes titles like
-"architect" unless the posting mentions, say, Pega.
+"architect" unless the posting mentions, say, Pega. A Pega title outranks a passing mention of Pega in
+the description. Stored priorities carry a version, and are worked out again when the scoring
+changes.
+
+A source's `countries` (`["US", "CA"]`) keeps jobs in those countries, read from the
+location by `src/countries.ts`: country names, US states and Canadian provinces (by name, or
+by an uppercase code after a comma, so "or" is never Oregon) and larger cities. A place that
+names only an arrangement ("Remote", "Hybrid") is a review case; a recognisably foreign one is
+a mismatch. Greenhouse postings whose place is only "Hybrid" or "Distributed" get their
+offices added to it.
 
 `GET /api/screening` lists decisions and counts; `POST /api/jobs/:id/skip` (requires a
 reason), `/requeue` and `/screen` are audited operator actions.

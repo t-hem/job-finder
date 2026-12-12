@@ -1,4 +1,5 @@
 import { containsTerm } from "./terms.js";
+import { countriesIn, type Country } from "./countries.js";
 
 /**
  * Deterministic, explainable candidate screening. It never invents a value: a filter that
@@ -101,7 +102,10 @@ const REMOTE_ROLE = /\b(fully|100%) remote\b|\bremote[- ](first|eligible|friendl
 export type Filters = { keywords?: string[]; titleKeywords?: string[]; excludeTitleKeywords?: string[];
   /** Titles with any of `keywords` are excluded unless the posting mentions one of `unlessMentioned`. */
   excludeTitleUnless?: { keywords: string[]; unlessMentioned: string[] };
-  locations?: string[]; remote?: boolean | null };
+  locations?: string[];
+  /** The job must be in one of these countries, read from its location (US states, provinces, cities). */
+  countries?: Country[];
+  remote?: boolean | null };
 
 /**
  * Score and explain. A configured filter that the posting satisfies adds score; a filter
@@ -142,6 +146,20 @@ export function screenJob(input: {
       score += matched.length * 2;
       if (matched.length) reasons.push({ code: "keywords_matched", detail: `Matched: ${matched.join(", ")}` });
       else { excluded = true; reasons.push({ code: "keywords_mismatch", detail: `No configured keyword (${keywords.join(", ")}) appears` }); }
+    }
+  }
+
+  const countries = input.filters.countries ?? [];
+  if (countries.length) {
+    const location = normalizeLocation(input.location);
+    if (!location.known) { unknown = true; reasons.push({ code: "country_unknown", detail: "Location is not stated; not treated as a mismatch" }); }
+    else {
+      const named = countriesIn(location.value!);
+      const wanted = countries.filter(country => named.has(country));
+      if (wanted.length) { score += 2; reasons.push({ code: "country_matched", detail: `${location.value} (${wanted.join(", ")})` }); }
+      else if (!named.size && /^\W*(remote|anywhere|worldwide|global|home[- ]based|distributed|hybrid|on-?site|in[- ]office|flexible)\W*$/i.test(location.value!)) {
+        unknown = true; reasons.push({ code: "country_unknown", detail: `${location.value} names no country` });
+      } else { excluded = true; reasons.push({ code: "country_mismatch", detail: `${location.value} is not in ${countries.join(" or ")}` }); }
     }
   }
 

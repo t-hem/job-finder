@@ -170,3 +170,21 @@ test("remote is decided by the place; the description counts only when it says t
   assert.equal(screen(null, "Our remote teams collaborate."), "needs_review");
   assert.equal(screen(null, "Nothing about where."), "needs_review");
 });
+
+test("countries are read from how boards write places; an unknown country is a review, a foreign one a mismatch", () => {
+  const filters = { countries: ["US", "CA"] as ("US" | "CA")[] };
+  const screen = (location: string | null) => screenJob({ title: "Pega Developer", descriptionText: "Pega", location, filters }).decision;
+  for (const place of ["Washington, DC", "Austin, TX", "Annapolis Junction, Maryland", "Toronto, ON, CAN", "Remote - US", "Home Based - Americas", "Vancouver", "London / New York"])
+    assert.notEqual(screen(place), "excluded", place);
+  for (const place of ["London, United Kingdom", "Berlin", "Valencia, Spain", "Remote or hybrid in Lisbon"]) assert.equal(screen(place), "excluded", place);
+  assert.equal(screen("Remote"), "needs_review");
+  assert.equal(screen(null), "needs_review");
+});
+
+test("a Greenhouse place that only names the arrangement gets the posting's offices", async () => {
+  const { placeWithOffices } = await import("../src/adapters/greenhouse.js");
+  assert.equal(placeWithOffices("Hybrid", [{ name: "Austin, TX" }, { name: "Toronto, Canada" }]), "Hybrid: Austin, TX / Toronto, Canada");
+  assert.equal(placeWithOffices("Seattle, WA", [{ name: "Seattle" }]), "Seattle, WA");
+  assert.equal(placeWithOffices("Hybrid", []), "Hybrid");
+  assert.equal(screenJob({ title: "Software Engineer", descriptionText: "x", location: "Hybrid", filters: { countries: ["US"] } }).decision, "needs_review");
+});

@@ -18,6 +18,16 @@ export const greenhouseCapabilities: SourceCapabilities = {
 const text = (value: unknown): string | null => (typeof value === "string" && value.trim() ? value.trim() : null);
 const record = (value: unknown): Record<string, unknown> => (value && typeof value === "object" ? value as Record<string, unknown> : {});
 
+/**
+ * Some boards name only the arrangement ("Hybrid", "Distributed") and put the city in the
+ * posting's offices. Then the offices are added, so a place filter has a place to read.
+ */
+export function placeWithOffices(place: string | null, offices: unknown): string | null {
+  const names = Array.isArray(offices) ? offices.map(office => text(record(office)["name"])).filter((name): name is string => Boolean(name)) : [];
+  if (!names.length || (place && !/^\W*(hybrid|distributed|remote|on-?site|in[- ]office|flexible|multiple locations?)\W*$/i.test(place))) return place;
+  return [place, names.join(" / ")].filter(Boolean).join(": ");
+}
+
 export function normalizeGreenhouse(entry: unknown, config: SourceConfig): PostingInput {
   const job = record(entry);
   const id = job["id"];
@@ -35,7 +45,7 @@ export function normalizeGreenhouse(entry: unknown, config: SourceConfig): Posti
     canonicalUrl: absoluteUrl,
     company: config.companyName,
     title,
-    location: text(record(job["location"])["name"]),
+    location: placeWithOffices(text(record(job["location"])["name"]), job["offices"]),
     descriptionText: contentHtml ? htmlToText(contentHtml) : "",
     descriptionHtml: contentHtml || null,
     department: departments.length ? departments.join(", ") : null,

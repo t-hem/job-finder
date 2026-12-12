@@ -13,6 +13,8 @@ import { event } from "./events.js";
  * already under way, or sent, count against the company's limit.
  */
 export const DEFAULT_PER_COMPANY = 3;
+/** Bumped when the scoring changes, so stored priorities are worked out again. */
+export const PRIORITY_VERSION = 2;
 
 export type Priority = { score: number; focus: "pega" | "stack" | "other"; level: "junior" | "mid" | "senior" | "staff" | "principal"; reasons: string[] };
 
@@ -38,7 +40,9 @@ export function priorityOf(title: string, descriptionText: string): Priority {
   const reasons: string[] = [];
   let score = 0;
   let focus: Priority["focus"] = "other";
-  if (has(text, PEGA)) { focus = "pega"; score += 100; reasons.push(has(title, PEGA) ? "Pega role" : "Mentions Pega"); }
+  // A Pega title is the Pega role; a mention in the description may be one tool among several.
+  if (has(title, PEGA)) { focus = "pega"; score += 130; reasons.push("Pega role"); }
+  else if (has(text, PEGA)) { focus = "pega"; score += 100; reasons.push("Mentions Pega"); }
   const stack = STACK.filter(([, pattern]) => has(text, pattern)).map(([name]) => name);
   if (stack.length) {
     if (focus === "other") focus = "stack";
@@ -76,13 +80,13 @@ export function rebalanceNow(services: { db: DatabaseSync; store: { current(): {
  */
 export function rebalance(db: DatabaseSync, limit: number, now: () => number = Date.now): { queued: number; held: number; promoted: number; demoted: number } {
   const missing = db.prepare(`SELECT a.id,j.title,j.normalized_json,(SELECT description_text FROM job_snapshots s WHERE s.job_id=j.id ORDER BY captured_at DESC LIMIT 1) AS captured
-    FROM applications a JOIN jobs j ON j.id=a.job_id WHERE a.state IN('screened','held') AND a.priority IS NULL AND ${NOT_STARTED}`).all() as Row[];
+    FROM applications a JOIN jobs j ON j.id=a.job_id WHERE a.state IN('screened','held') AND (a.priority IS NULL OR json_extract(a.priority_json,'$.version') IS NOT ?) AND ${NOT_STARTED}`).all(PRIORITY_VERSION) as Row[];
   const store = db.prepare("UPDATE applications SET priority=?, priority_json=? WHERE id=?");
   for (const row of missing) {
     const listed = JSON.parse(String(row["normalized_json"] ?? "{}")) as { descriptionHtml?: string | null; descriptionText?: string | null };
     const text = row["captured"] ? String(row["captured"]) : listed.descriptionHtml ? htmlToText(listed.descriptionHtml) : listed.descriptionText ?? "";
     const priority = priorityOf(String(row["title"]), text);
-    store.run(priority.score, JSON.stringify(priority), String(row["id"]));
+    store.run(priority.score, JSON.stringify({ ...priority, version: PRIORITY_VERSION }), String(row["id"]));
   }
 
   const rows = db.prepare(`SELECT a.id,a.state,lower(trim(j.company)) AS company,j.company AS name,a.priority FROM applications a JOIN jobs j ON j.id=a.job_id

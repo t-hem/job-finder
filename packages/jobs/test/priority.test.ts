@@ -15,6 +15,7 @@ test("Pega first, then Python, Java or databases, then the rest; junior to senio
   const other = priorityOf("Software Engineer", "Build delightful things in Go.");
   const principal = priorityOf("Principal Software Engineer", "Python services on PostgreSQL.");
   assert.equal(pega.focus, "pega");
+  assert.ok(priorityOf("Pega Developer", "Pega.").score > priorityOf("App Developer", "Power Platform, Pega or ServiceNow.").score, "a Pega title outranks a passing mention");
   assert.notEqual(pega.level, "staff", "a Pega system architect title is the role, not a seniority step");
   assert.equal(stack.focus, "stack");
   assert.equal(other.focus, "other");
