@@ -168,10 +168,13 @@ export class LibraryFile {
         throw new AppError("invalid_library_file", `bullets[${index}] (${String(item["bulletId"] ?? "?")}) needs the profileId of a profile in the file`);
       bulletsByProfile.set(profileId, [...(bulletsByProfile.get(profileId) ?? []), item]);
     });
+    const seenTemplates = new Set<string>();
     const templates = list(value["templates"], "templates").map((entry, index) => {
       const item = record(entry, `templates[${index}]`);
       const templateId = typeof item["templateId"] === "string" ? item["templateId"].trim() : "";
       if (!templateId) throw new AppError("invalid_library_file", `templates[${index}] needs a templateId`);
+      if (seenTemplates.has(templateId)) throw new AppError("invalid_library_file", `Duplicate templateId ${templateId}`);
+      seenTemplates.add(templateId);
       return { templateId, data: validateTemplateData(item["data"]) };
     });
     const warnings: string[] = [];

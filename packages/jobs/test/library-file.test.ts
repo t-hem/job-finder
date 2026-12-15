@@ -95,6 +95,13 @@ test("a broken file changes nothing and says why; an export with ids is read too
   assert.equal(invalid.state, "error");
   assert.match(invalid.error!, /project bullet needs its project/);
   assert.equal(library.latestProfile("primary")!.id, profile, "nothing was recorded");
+  for (const [label, value] of [["bullet", { ...START, bullets: [START.bullets[0], START.bullets[0]] }], ["template", { ...START, templates: [START.templates[0], START.templates[0]] }]] as const) {
+    save(value);
+    const duplicate = file.sync();
+    assert.equal(duplicate.state, "error", `a repeated ${label} id is refused`);
+    assert.match(duplicate.error!, /Duplicate (bulletId orbit-cache|templateId ai)/);
+  }
+  assert.equal(library.templates()[0]!.revision, 1);
   // The original export format (ids, revisions, profileRevisionId) is accepted as it is.
   const exported = structuredClone(START);
   exported.bullets[1]!.prose = "Orbit — Built semantic memory with consolidation.";
