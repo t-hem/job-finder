@@ -16,7 +16,9 @@ export type SelectedBullet = { bulletId: string; revisionId: string; prose: stri
  * approved prose, or an accepted rewrite), and `items[i]` maps it to its revision and the
  * group it is shown under, with the source label the header already carries left out.
  */
-export type ResumeItem = { revisionId: string; bulletId: string; sourceId: string | null; header: string | null; text: string };
+export type ResumeItem = { revisionId: string; bulletId: string; sourceId: string | null; header: string | null; text: string;
+  /** A project's one-line description, printed under its header: from a confirmed `project_summary:<project>` fact. */
+  summary?: string | null };
 export type ResumeSection = { id: string; title: string; lines: string[]; items?: ResumeItem[] };
 export type StructuredResume = {
   jobSnapshotId: string; profileRevisionId: string; templateRevisionId: string;
@@ -125,6 +127,12 @@ export function buildStructured(input: {
   const used = new Set<string>();
   // Only facts the operator confirmed are printed; suggestions never are.
   const facts = input.profile.data.facts.filter(fact => fact.verified === true);
+  // `project_summary:<project>` facts describe a project once, under its header (the key's
+  // suffix is the project's name or its slug, as in the source id `project:<slug>`).
+  const projectSummaries = new Map<string, string>(facts.flatMap(fact => {
+    const match = /^project_summary:(.+)$/.exec(fact.key);
+    return match ? [[`project:${match[1]!.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}`, fact.value] as const] : [];
+  }));
   for (const section of input.template.data.sections) {
     if (section.type === "facts") {
       const lines: string[] = [];
@@ -163,7 +171,8 @@ export function buildStructured(input: {
       const lines = chosen.map(bullet => input.overrides?.get(bullet.id) ?? bullet.prose);
       const items = chosen.map((bullet, index): ResumeItem => {
         const source = bulletMeta(bullet).source;
-        return { revisionId: bullet.id, bulletId: bullet.bulletId, sourceId: source?.id ?? null, header: source ? sourceHeader(source) : null, text: withoutSourceLabel(lines[index]!, source) };
+        return { revisionId: bullet.id, bulletId: bullet.bulletId, sourceId: source?.id ?? null, header: source ? sourceHeader(source) : null, text: withoutSourceLabel(lines[index]!, source),
+          ...(source && projectSummaries.has(source.id) ? { summary: projectSummaries.get(source.id)! } : {}) };
       });
       sections.push({ id: section.id, title: section.title, lines, items });
     }
@@ -187,7 +196,7 @@ export function renderText(structured: StructuredResume): string {
     if (!section.items) { for (const line of section.lines) lines.push(`- ${line}`); continue; }
     let header: string | null = null;
     section.items.forEach((item, index) => {
-      if (item.header && item.header !== header) { if (index > 0) lines.push(""); lines.push(item.header); }
+      if (item.header && item.header !== header) { if (index > 0) lines.push(""); lines.push(item.header); if (item.summary) lines.push(item.summary); }
       header = item.header;
       lines.push(`- ${item.text}`);
     });

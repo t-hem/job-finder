@@ -52,6 +52,8 @@ export const LIBRARY = {
       { key: "employment", value: "Staffco — Associate Engineer | 2018–2021; contracted to Globex May 2018–Jan 2021", verified: true },
       { key: "education", value: "State University — B.S., Computer Science", verified: true },
       { key: "education", value: "Unconfirmed Master's degree", verified: false },
+      { key: "project_summary:Orbit", value: "A real-time agent platform with local inference.", verified: true },
+      { key: "project_summary:Relay", value: "Unconfirmed project description.", verified: false },
       ...facts("pega", "Pega developer with enterprise workflow experience.", "Pega, Java, SQL, business process automation"),
       ...facts("software", "Software engineer across enterprise and independent work.", "Python, Java, SQL, system design"),
       ...facts("ai", "Engineer building real-time LLM applications.", "Python, local LLM inference, prompt engineering, agent orchestration"),
@@ -159,14 +161,14 @@ test("only confirmed facts are printed, nothing is padded, and bullets are group
   const ai = posting(AI_POSTING, 1);
   const rendered = renderer.render({ jobSnapshotId: ai.snapshotId, profileRevisionId: profile.id, templateRevisionId: templateFor("ai").id });
   const text = rendered.text;
-  assert.doesNotMatch(text, /Unconfirmed Master|Kubernetes/, "an unverified fact, a suggestion and a skill the posting wants but the library lacks are all absent");
+  assert.doesNotMatch(text, /Unconfirmed Master|Unconfirmed project|Kubernetes/, "an unverified fact, a suggestion and a skill the posting wants but the library lacks are all absent");
   assert.match(text, /State University/);
   assert.match(text, /Python, local LLM inference, prompt engineering, agent orchestration/, "only the target's own skills");
   assert.doesNotMatch(text, /Pega developer|Software engineer across/, "other targets' summaries are not used");
   // Projects lead for an AI posting; each group has one header from source data, and the
   // labels the header carries are left out of its lines without touching the stored prose.
   const achievements = text.slice(text.indexOf("SELECTED EXPERIENCE"));
-  assert.match(achievements, /^SELECTED EXPERIENCE\nOrbit — Independent project\n- Reduced typical time to first token from 10–20 seconds to 2–4 seconds/m);
+  assert.match(achievements, /^SELECTED EXPERIENCE\nOrbit — Independent project\nA real-time agent platform with local inference\.\n- Reduced typical time to first token from 10–20 seconds to 2–4 seconds/m);
   assert.equal((achievements.match(/^Orbit — /gm) ?? []).length, 1);
   assert.doesNotMatch(achievements, /^- Orbit —/m);
   assert.equal(library.bullets(profile.id).find(entry => entry.bulletId === "orbit-cache")!.prose.startsWith("Orbit — "), true);
