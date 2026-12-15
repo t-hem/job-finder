@@ -569,6 +569,13 @@ async function libraryPage() {
         h('td', {}, count ? String(count.eligible) : '—'), h('td', {}, count ? String(count.withheld) : '—'));
     })),
     data.summary.warnings.length ? h('ul', {}, data.summary.warnings.map(w => h('li', { class: 'muted' }, w))) : null,
+    data.file ? h('div', {},
+      h('p', {}, 'Edit the library in ', h('code', {}, data.file.path), ' ',
+        data.file.state === 'error' ? pill('not applied', 'bad') : pill('in sync', 'good'),
+        ' — saved changes are picked up within a few seconds, and edits made here are written back to it.'),
+      data.file.error ? h('p', { class: 'muted' }, `The file has an error, so the library is unchanged: ${data.file.error}`) : null,
+      data.file.lastApplied ? h('p', { class: 'muted' }, `Last change from the file: ${data.file.lastApplied.bullets} bullet(s), ${data.file.lastApplied.profiles} profile revision(s), ${data.file.lastApplied.templates} template(s) · ${when(data.file.lastApplied.at)}`) : null,
+      data.file.warnings.length ? h('ul', {}, data.file.warnings.map(w => h('li', { class: 'muted' }, w))) : null) : null,
     h('h2', {}, 'Bullets'),
     h('p', { class: 'muted' }, 'Only "ready" bullets are used, and only in the kinds of résumé ticked. Changing either makes a new revision of the bullet; a résumé that used a bullet you withdraw can no longer be approved or sent.'),
     table(['Bullet', 'Text', 'Readiness', 'Usable in'], data.bullets.map(bulletRow)),

@@ -27,6 +27,10 @@ async function main(): Promise<void> {
 
   // The background worker: discovery on its interval and dispatch of pending agent stages.
   // Each pass re-reads enable/pause, so disabling jobs stops new work without a restart.
+  // The career library file: what it says wins at start, and later edits to it are picked up.
+  const library=services.libraryFile.sync();
+  if(library.state==="error")console.error(`Career library file has an error, library unchanged: ${library.error}`);
+  const unwatchLibrary=services.libraryFile.watch();
   const worker=new JobsWorker(services,{owner:`jobs-worker-${process.pid}`});
   const app=buildServer(config,store,dir,{services});
   try { await app.listen({host:"127.0.0.1",port:config.port}); }
@@ -41,6 +45,7 @@ async function main(): Promise<void> {
     // database is still open; the server then drains requests and closes the database; the
     // browser goes last because a draining request may still be using it.
     void (async()=>{
+      unwatchLibrary();
       try { await worker.stop(); await app.close(); }
       catch(error) { console.error("Jobs shutdown failed:",error instanceof Error?error.message:error); process.exitCode=1; }
       finally { await browser?.close().catch(()=>undefined); }

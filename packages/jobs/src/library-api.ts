@@ -11,7 +11,7 @@ import type { AgentEdit } from "./agent-result.js";
  * revisions of operator material; rendering produces a structured source plus a text
  * artifact. PDF output is deliberately deferred (a later stage may add it).
  */
-export function libraryRoutes(app: FastifyInstance, { library, renderer, reviews, db, store }: Services): void {
+export function libraryRoutes(app: FastifyInstance, { library, libraryFile, renderer, reviews, db, store }: Services): void {
   app.get("/api/library", async () => {
     const profiles = library.profiles(), templates = library.templates();
     const latest = profiles.length ? profiles[profiles.length - 1]! : null;
@@ -20,30 +20,35 @@ export function libraryRoutes(app: FastifyInstance, { library, renderer, reviews
     // Each bullet with its source and, per target, whether it may be used and why not.
     const bullets = (latest ? library.bullets(latest.id) : []).map(bullet => ({ ...bullet, source: bulletMeta(bullet).source,
       eligibility: Object.fromEntries(targets.map(target => { const verdict = eligibility(bullet, target); return [target, verdict.eligible ? null : verdict.reason]; })) }));
-    return { profiles, templates: templates.map(template => ({ ...template, target: templateTarget(template) })), bullets, summary, readiness: READINESS, pdfRendering: false };
+    return { profiles, templates: templates.map(template => ({ ...template, target: templateTarget(template) })), bullets, summary, readiness: READINESS, pdfRendering: false,
+      file: libraryFile.status() };
   });
+  /** Re-reads the career library file now (it is also watched). */
+  app.post("/api/library/file/sync", async () => libraryFile.sync({ force: true }));
+  // Every edit made here is written back to the file, so the file stays the place to edit.
+  const thenWrite = <T>(result: T): T => { libraryFile.write(); return result; };
   /** Your eligibility decision for one bullet, recorded as a new revision of it. */
   app.post<{ Body: { profileRevisionId: string; bulletId: string; interviewReadiness?: string; targets?: string[] } }>("/api/library/bullets/eligibility", {
     schema: { body: { type: "object", additionalProperties: false, required: ["profileRevisionId", "bulletId"], minProperties: 3, properties: {
       profileRevisionId: { type: "string", minLength: 1 }, bulletId: { type: "string", minLength: 1 }, interviewReadiness: { type: "string" },
       targets: { type: "array", minItems: 1, items: { type: "string", pattern: "^[a-z0-9-]+$" } } } } },
-  }, async req => library.setEligibility(req.body));
+  }, async req => thenWrite(library.setEligibility(req.body)));
   app.put<{ Body: { profileId: string; data: unknown; evidence?: unknown; carryBullets?: boolean } }>("/api/library/profile", {
     schema: { body: { type: "object", additionalProperties: false, required: ["profileId", "data"],
       properties: { profileId: { type: "string", minLength: 1, maxLength: 100 }, data: { type: "object" }, evidence: {}, carryBullets: { type: "boolean" } } } },
-  }, async req => library.addProfile(req.body));
+  }, async req => thenWrite(library.addProfile(req.body)));
   app.put<{ Body: { profileRevisionId: string; bullets: unknown } }>("/api/library/bullets", {
     schema: { body: { type: "object", additionalProperties: false, required: ["profileRevisionId", "bullets"],
       properties: { profileRevisionId: { type: "string", minLength: 1 }, bullets: { type: "array", minItems: 1 } } } },
-  }, async req => library.addBullets(req.body));
+  }, async req => thenWrite(library.addBullets(req.body)));
   app.put<{ Body: { templateId: string; data: unknown } }>("/api/library/template", {
     schema: { body: { type: "object", additionalProperties: false, required: ["templateId", "data"],
       properties: { templateId: { type: "string", minLength: 1, maxLength: 100 }, data: { type: "object" } } } },
-  }, async req => library.addTemplate(req.body));
+  }, async req => thenWrite(library.addTemplate(req.body)));
   app.get("/api/library/export", async () => library.exportAll());
   app.post<{ Body: { payload: unknown } }>("/api/library/import", {
     schema: { body: { type: "object", additionalProperties: false, required: ["payload"], properties: { payload: { type: "object" } } } },
-  }, async req => library.importAll(req.body.payload));
+  }, async req => thenWrite(library.importAll(req.body.payload)));
 
   app.post<{ Body: { jobSnapshotId: string; profileRevisionId?: string; templateRevisionId?: string } }>("/api/resumes/render", {
     schema: { body: { type: "object", additionalProperties: false, required: ["jobSnapshotId"],

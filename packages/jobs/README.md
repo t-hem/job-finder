@@ -402,7 +402,20 @@ Acceptance: `review`, `forms`, `submission`, `records`, `rollout` and one script
 ## Career library and résumé rendering
 
 Resumes are assembled from the operator's own bullets placed into base templates. All
-library material is stored as immutable revisions:
+library material is stored as immutable revisions.
+
+The place to edit it is `career-library.json` in the data directory (beside `jobs.sqlite`,
+so never in the repository): `schemaVersion: 1`, `profiles` (`profileId`, `data`), `bullets`
+(`bulletId`, `prose`, `tags`, `filters`, `evidence`, and `profileId` when there is more than
+one profile) and `templates` (`templateId`, `data`), with no ids, revisions or timestamps.
+An export with ids is read as well. The service writes the file when there is none, reads it
+at start (what it says wins) and watches it: whatever differs becomes new revisions (a changed
+bullet a new bullet revision; a changed profile, or a bullet left out, a new profile revision
+holding the file's whole bullet set; a changed template a new template revision). A file that
+is not valid JSON or does not validate changes nothing; `GET /api/library` reports it under
+`file`, and `POST /api/library/file/sync` re-reads it at once. Edits made through the API
+below are written back to the file. A confirmed `project_summary:<project>` fact is printed on
+the line under that project's header.
 
 - `GET /api/library` returns the latest revision of each profile and template (with its
   target), the latest profile's bullets with their source and, per target, whether each may be
@@ -410,7 +423,7 @@ library material is stored as immutable revisions:
 - `PUT /api/library/profile` stores a validated profile (`contact`, `summary`, confirmed
   `facts`, unverified `suggestions`). Only facts marked `verified: true` are printed;
   a suggestion never is. Each profile revision owns its bullet set; a
-  new revision carries the previous revision's current bullets forward unless the body
+  new revision carries the previous revision's current bullets forward (with their evidence) unless the body
   sets `carryBullets: false` (which is how bullets are retired).
 - `PUT /api/library/bullets` stores bullet revisions (`bulletId`, `prose`, `tags`,
   `filters`, `evidence`). Re-submitting a bullet id creates a new revision rather than

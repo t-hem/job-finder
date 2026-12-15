@@ -197,7 +197,7 @@ export class Library {
         .run(id, profileId, next, JSON.stringify(data), JSON.stringify(input.evidence ?? { source: "operator" }), new Date(this.now()).toISOString());
       const carried = previous && input.carryBullets !== false
         ? this.#insertBullets(id, this.bullets(previous.id).map(bullet => ({ bulletId: bullet.bulletId, prose: bullet.prose, tags: bullet.tags,
-          filters: bullet.filters, evidence: { carriedFrom: bullet.id } }))).length
+          filters: bullet.filters, evidence: bullet.evidence }))).length
         : 0;
       event(this.db, "library.profile", "profile", profileId, { revision: next, id, carriedBullets: carried }, this.now());
       return this.profile(id)!;

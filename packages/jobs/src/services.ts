@@ -35,6 +35,8 @@ import "./adapters/recruitee.js";
 import "./adapters/rippling.js";
 import "./adapters/smartrecruiters.js";
 import "./adapters/fixture.js";
+import { LibraryFile } from "./library-file.js";
+import { isReadOnly } from "./health.js";
 
 /** Test and wiring seams; anything absent is built from the service configuration. */
 export type ServiceDeps = { http?: HttpClient; capture?: CaptureService | null; now?: () => number; browser?: SupervisedBrowser; createSession?: () => FormSession;
@@ -60,6 +62,8 @@ export function createServices(config: ServiceConfig, store: SettingsStore, dir:
   const discovery = new Discovery(db, sources, postings, http, now);
   const lock = new SchedulerLock(db);
   const library = new Library(db, now);
+  // The career library's editable file; the process that serves the app syncs and watches it.
+  const libraryFile = new LibraryFile(library, dir, now, isReadOnly(dir));
   const reviews = new Reviews(db, now);
   const renderer = new ResumeRenderer(db, library, now);
   const applications = new Applications({ db, now });
@@ -86,7 +90,7 @@ export function createServices(config: ServiceConfig, store: SettingsStore, dir:
   const bridge = new RunBridge({ db, library, renderer, engine: () => engine, now });
   return {
     engine, bridge, spawner, lock, stagePromptsDir,
-    config, store, db, dir, now, browser, http, createSession, capture, postings, sources, discovery, library,
+    config, store, db, dir, now, browser, http, createSession, capture, postings, sources, discovery, library, libraryFile,
     reviews, renderer, applications,
     // Only a spawner that starts sessions can answer by itself; otherwise the questions come
     // straight to you rather than waiting on a stage nobody starts.
