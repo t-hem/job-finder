@@ -419,7 +419,13 @@ async function applicationPage(id) {
           h('button', { class: 'primary', onclick: () => void act('Approved', () => api(`/api/attempts/${entry.attemptId}/approve`, { expectedManifestHash: entry.manifestHash, reason: 'Approved individually' })) }, 'Approve'),
           h('button', { class: 'lazy', onclick: () => void act('Approved (lazy pass)', () => api(`/api/attempts/${entry.attemptId}/approve`, { expectedManifestHash: entry.manifestHash, reason: LAZY_REASON })) }, 'Lazy pass'),
         ] : entry.kind === 'send' ? h('button', { class: 'primary', onclick: () => {
-          if (confirm('Send this application to the employer now?')) void act('Sent', () => api(`/api/attempts/${entry.attemptId}/submit`, {}));
+          // A refused send (draft mode, site policy…) comes back as a result, not an error: say why, never "Sent".
+          if (confirm('Send this application to the employer now?')) void act(null, async () => {
+            const result = await api(`/api/attempts/${entry.attemptId}/submit`, {});
+            if (result.blocked) throw new Error(`Not sent: ${result.blocked.detail}`);
+            toast(result.outcome === 'submitted' ? 'Sent' : `Send finished: ${result.outcome ?? result.state}`, result.outcome !== 'submitted');
+            return result;
+          });
         } }, 'Send application') : entry.stageRunId ? h('a', { href: `#/stage/${entry.stageRunId}` }, 'Open stage') : null))) : null,
 
     agent ? h('div', { class: 'card' }, h('h3', {}, `Agent: ${agent.label}`),
