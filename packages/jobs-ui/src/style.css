@@ -55,3 +55,5 @@ tr.unanswered td:first-child { box-shadow: inset 3px 0 #c2410c; }
 .answers .scoped.unanswered { border-left-color: #c2410c; }
 .answers td:first-child select { margin-top: 4px; }
 td.nowrap { white-space: nowrap; }
+.form-shot img { width: 100%; max-width: 60rem; border: 1px solid #2c333e; border-radius: 5px; margin: 6px 0; display: block; }
+.required { color: #e0a04a; }

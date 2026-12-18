@@ -700,6 +700,16 @@ export class PuppeteerFormSession implements FormSession {
   async screenshot(): Promise<Uint8Array> {
     return (await webpScreenshot(this.requirePage())).image;
   }
+
+  /** The whole page in slices of at most `slice` CSS pixels, top to bottom (at most 12). */
+  async pageScreenshots(slice = 2400): Promise<Uint8Array[]> {
+    const page = this.requirePage();
+    const size = await page.evaluate("({ width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight })") as { width: number; height: number };
+    const width = Math.min(size.width, 2000), images: Uint8Array[] = [];
+    for (let y = 0; y < size.height && images.length < 12; y += slice)
+      images.push(new Uint8Array(await page.screenshot({ type: "webp", quality: 75, captureBeyondViewport: true, clip: { x: 0, y, width, height: Math.min(slice, size.height - y) } })));
+    return images;
+  }
   private requirePage(): import("puppeteer-core").Page {
     if (!this.page) throw new SourceError("session_closed", "The browser session is not open", false);
     return this.page;

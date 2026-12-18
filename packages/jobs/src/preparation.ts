@@ -1,3 +1,4 @@
+import { Screenshots } from "./screenshots.js";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { SettingsStore } from "./store.js";
@@ -38,6 +39,9 @@ export type PreparationOutcome = {
  * immutable attempt manifest. Anything missing or ambiguous blocks or asks for input; it
  * never submits.
  */
+/** Bumped when a prepared draft records more (2: screenshots of the filled page and answer sources). */
+const MANIFEST_VERSION = 2;
+
 export class PreparationService {
   private readonly now: () => number;
   constructor(private readonly deps: { store: SettingsStore; db: DatabaseSync; dir: string; http: HttpClient; now?: () => number;
@@ -159,7 +163,9 @@ export class PreparationService {
         settingsRevision: input.settingsRevision, adapterId: adapter.id, adapterVersion: adapter.version,
         formUrl: inspection.formUrl, finalUrl: inspection.finalUrl, fields: inspection.fields,
         // Everything given for this application, plus the bank's answers for the form's fields.
-        filled: prepared.filled, answers: { ...input.answers, ...resolved.answers },
+        filled: prepared.filled, answers: { ...input.answers, ...resolved.answers }, answerSources: resolved.sources,
+        // The filled page as it looked, stored as screenshots and referred to by hash.
+        formScreenshots: (prepared.screenshots ?? []).map(image => new Screenshots(db, this.now).put(image)),
         // What was uploaded, not where the temporary copy lived (it is deleted after the session).
         uploads: prepared.uploads.map(({ localPath: _localPath, ...upload }) => upload),
         preparedAt: new Date(this.now()).toISOString(), status: "draft",
@@ -223,7 +229,9 @@ export class PreparationService {
       answerBank: new QuestionBank(this.deps.db).revision(),
       adapterOptionsHash: digest(input.adapterOptions ?? null),
       // A new résumé layout (or PDF output being switched on) is a new file, so a new draft.
-      resumeLayout: this.deps.resumeFiles?.available ? RESUME_LAYOUT : "text" });
+      resumeLayout: this.deps.resumeFiles?.available ? RESUME_LAYOUT : "text",
+      // What a draft records: a draft made before it kept screenshots and answer sources is redone.
+      manifestVersion: MANIFEST_VERSION });
   }
 
   /** A handoff is a durable inbox item, not an alert: resume, answers and URL included. */

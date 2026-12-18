@@ -53,7 +53,9 @@ export type SiteProfile = {
 };
 export type QuestionLayout = { container: string; label: string; requiredMarker?: string };
 export type FileUpload = { field: string; /** SHA-256 of the bytes, as 64 hex characters. */ hash: string; filename: string; mimeType: string; /** Local file the browser must upload (a copy under data/uploads); absent for in-process adapters. */ localPath?: string };
-export type PreparedForm = { filled: { field: string; value: string }[]; uploads: FileUpload[]; missing: string[]; note?: string };
+export type PreparedForm = { filled: { field: string; value: string }[]; uploads: FileUpload[]; missing: string[]; note?: string;
+  /** The filled page, top to bottom, as WebP images (as many as its height needs). */
+  screenshots?: Uint8Array[] };
 
 /** What the page actually shows after filling: evidence, not the values the adapter intended. */
 export type UploadedFile = { field: string; fileName: string; sizeBytes: number };
@@ -83,6 +85,8 @@ export interface FormSession {
    */
   submitForm(options?: { challenge?: ChallengeHandoff }): Promise<SubmitConfirmation>;
   screenshot(): Promise<Uint8Array>;
+  /** The whole page, top to bottom, in as many WebP images as its height needs. */
+  pageScreenshots?(): Promise<Uint8Array[]>;
   close(): Promise<void>;
 }
 /**
@@ -249,7 +253,9 @@ export class BrowserFormAdapter implements ApplicationAdapter {
     if (intended.missing.length) return intended;
     const observed = await session.observe(); // report what the page shows, not what we typed
     await session.clickPreview();             // the site's own validation control, never submit
-    return { filled: observed.filled, uploads: intended.uploads, missing: [] };
+    // What you approve is what the page showed: the filled form, every part of it.
+    const screenshots = session.pageScreenshots ? await session.pageScreenshots().catch(() => []) : [];
+    return { filled: observed.filled, uploads: intended.uploads, missing: [], ...(screenshots.length ? { screenshots } : {}) };
   }
   /** The only code path that presses submit, and only the submission service calls it. */
   async submit(input: { attemptId: string; formUrl: string; idempotencyKey: string; answers: Record<string, string>; resume: FileUpload }, context: ApplicationContext): Promise<SubmitOutcome> {

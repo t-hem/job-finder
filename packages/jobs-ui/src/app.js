@@ -259,6 +259,47 @@ async function approveResume(entry, keep, reason, settingsRevision) {
   return api(`/api/reviews/${review.id}/decision`, { expectedVersion: review.version, expectedSettingsRevision: settingsRevision, decision: 'approve', reason });
 }
 
+/** "agent pi/openrouter/deepseek/deepseek-v4.1-flash (session 1)" → "agent · deepseek-v4.1-flash". */
+const producer = by => { const agent = /^agent \S*?([^/\s]+)(?: \(session \d+\))?$/.exec(by ?? ''); return agent ? `agent · ${agent[1]}` : by === 'lazy pass' ? by : by ?? '—'; };
+
+/**
+ * An application's stage history, readable after many repeats: rows are grouped into rounds
+ * (finding and screening the job, then one round per tailoring, which starts with assembling a
+ * résumé); a round replaced by a later tailoring is folded away; identical repeated rows show
+ * once with a count; "left" reads as "moved on" (or "replaced" when tailoring again ended it).
+ */
+function historyView(rows) {
+  const rounds = [[]];
+  for (const row of rows) {
+    if (row.stage === 'assemble' && rounds.at(-1).length) rounds.push([]);
+    const last = rounds.at(-1).at(-1);
+    if (last && last.stage === row.stage && last.detail === row.detail && last.outcome === row.outcome && last.result === row.result) { last.repeats = (last.repeats ?? 1) + 1; last.finishedAt = row.finishedAt; continue; }
+    rounds.at(-1).push({ ...row });
+  }
+  if (!rounds[0].length) rounds.shift();
+  const outcome = (row, replaced) => row.finishedAt === null || row.finishedAt === undefined ? pill('in progress', 'warn')
+    : row.outcome === 'left' ? pill(replaced && /^Moved on to assemble/.test(row.result ?? '') ? 'replaced' : 'moved on')
+    : row.outcome ? pill(row.outcome, outcomeKind(row.outcome)) : '—';
+  const body = (round, replaced) => table(['Stage', 'Started', 'Took', 'Outcome', 'By', 'Result', 'Files'], round.map(row => h('tr', { class: row.finishedAt ? '' : 'current' },
+    h('td', {}, row.stageRunId ? h('a', { href: `#/stage/${row.stageRunId}` }, stageName(row.stage)) : stageName(row.stage), row.repeats ? h('span', { class: 'muted' }, ` ×${row.repeats}`) : null,
+      row.detail ? h('div', { class: 'muted' }, row.detail) : null),
+    h('td', { class: 'muted' }, when(row.enteredAt), row.enteredBy ? h('div', {}, `by ${producer(row.enteredBy)}`) : null),
+    h('td', {}, duration(row.durationMs ?? (Date.now() - Date.parse(row.enteredAt)))),
+    h('td', {}, outcome(row, replaced)),
+    h('td', {}, row.producedBy === 'lazy pass' ? pill('lazy pass', 'lazy') : producer(row.producedBy)),
+    h('td', {}, row.result ?? '', row.resultData ? h('details', {}, h('summary', {}, 'data'), json(row.resultData)) : null),
+    h('td', {}, (row.artifacts ?? []).map(a => h('div', {}, h('a', { href: '#', onclick: e => { e.preventDefault(); void download(a.hash, `${a.kind}-${short(a.hash)}${a.kind === 'screenshot' ? '.webp' : '.txt'}`, a.kind); } }, a.kind)))))));
+  let tailoring = 0;
+  return rounds.map((round, index) => {
+    const latest = index === rounds.length - 1;
+    const isTailoring = round[0].stage === 'assemble';
+    if (isTailoring) tailoring++;
+    const title = isTailoring ? `Résumé round ${tailoring} · started ${when(round[0].enteredAt)} by ${producer(round[0].enteredBy)}` : `Found and screened · ${when(round[0].enteredAt)}`;
+    const replaced = !latest && isTailoring;
+    return h('details', { class: 'card', open: latest || undefined }, h('summary', {}, title, replaced ? h('span', { class: 'muted' }, ' · replaced by a later tailoring') : null), body(round, replaced));
+  });
+}
+
 async function applicationPage(id) {
   const [item, record, pkg, adapters, settings, advice] = await Promise.all([
     api(`/api/work/${id}`), api(`/api/applications/${id}/record`), api(`/api/applications/${id}/package`), api('/api/application-adapters'), api('/api/settings'),
@@ -275,14 +316,7 @@ async function applicationPage(id) {
     h('option', { value: 'default', selected: item.policies.overrides[kind] === undefined || undefined }, `default (${item.policies.global[kind]})`),
     ['required', 'auto'].map(value => h('option', { value, selected: item.policies.overrides[kind] === value || undefined }, value)));
 
-  const history = table(['Stage', 'Entered', 'By', 'Finished', 'Took', 'Outcome', 'Produced by', 'Result', 'Artifacts'], item.history.map(row => h('tr', { class: row.finishedAt ? '' : 'current' },
-    h('td', {}, row.stageRunId ? h('a', { href: `#/stage/${row.stageRunId}` }, stageName(row.stage)) : stageName(row.stage), row.detail ? h('div', { class: 'muted' }, row.detail) : null),
-    h('td', { class: 'muted' }, when(row.enteredAt)), h('td', {}, row.enteredBy),
-    h('td', { class: 'muted' }, row.finishedAt ? when(row.finishedAt) : 'now'), h('td', {}, duration(row.durationMs ?? (Date.now() - Date.parse(row.enteredAt)))),
-    h('td', {}, row.outcome ? pill(row.outcome, outcomeKind(row.outcome)) : pill('in progress', 'warn')),
-    h('td', {}, row.producedBy === 'lazy pass' ? pill('lazy pass', 'lazy') : row.producedBy ?? '—'),
-    h('td', {}, row.result ?? '', row.resultData ? h('details', {}, h('summary', {}, 'data'), json(row.resultData)) : null),
-    h('td', {}, row.artifacts.map(a => h('div', {}, h('a', { href: '#', onclick: e => { e.preventDefault(); void download(a.hash, `${a.kind}-${short(a.hash)}${a.kind === 'screenshot' ? '.webp' : '.txt'}`, a.kind); } }, a.kind), ' ', h('code', { class: 'muted' }, a.path)))))));
+  const history = historyView(item.history);
 
   const agent = item.agent;
   const resumes = record.resumes.slice().reverse().map(resume => h('details', { class: 'card', open: resume.id === item.selectedResumeId || undefined },
@@ -340,6 +374,7 @@ async function applicationPage(id) {
             ];
           })(),
         ] : entry.kind === 'application-approval' ? [
+          attempt?.id === entry.attemptId && attempt.manifest ? filledApplication(attempt.manifest, attempt.resume_id ?? attempt.manifest.resumeVersionId) : null,
           h('button', { class: 'primary', onclick: () => void act('Approved', () => api(`/api/attempts/${entry.attemptId}/approve`, { expectedManifestHash: entry.manifestHash, reason: 'Approved individually' })) }, 'Approve'),
           h('button', { class: 'lazy', onclick: () => void act('Approved (lazy pass)', () => api(`/api/attempts/${entry.attemptId}/approve`, { expectedManifestHash: entry.manifestHash, reason: LAZY_REASON })) }, 'Lazy pass'),
         ] : entry.kind === 'send' ? h('button', { class: 'primary', onclick: () => {
@@ -361,7 +396,8 @@ async function applicationPage(id) {
     attempt ? h('div', { class: 'card' },
       h('div', { class: 'row' }, 'Latest attempt: ', pill(attempt.state, attempt.state === 'submitted' ? 'good' : attempt.state === 'unknown' ? 'bad' : ''), h('span', { class: 'muted' }, when(attempt.created_at))),
       pkg.changesSinceReview ? h('details', {}, h('summary', {}, 'Changes since last approval'), json(pkg.changesSinceReview)) : null,
-      h('details', {}, h('summary', {}, 'Filled fields, uploads and answers'), json(attempt.manifest)),
+      attempt.manifest && attempt.state !== 'draft' ? h('details', {}, h('summary', {}, 'The filled application'), filledApplication(attempt.manifest, attempt.resume_id ?? attempt.manifest.resumeVersionId))
+        : attempt.state === 'draft' ? h('p', { class: 'muted' }, 'Shown above, under Waiting on you.') : null,
       attempt.state === 'unknown' ? h('div', { class: 'row' }, reconcileControls(attempt.id)) : null)
       : h('p', { class: 'empty' }, 'Not prepared yet.'),
     pkg.handoff ? h('div', { class: 'card' }, h('h3', {}, 'Needs your input'), json(pkg.handoff),
@@ -403,6 +439,52 @@ function screenshotView(hash, name) {
   })();
   return [h('button', { onclick: () => void download(hash, name, 'screenshot') }, 'Download screenshot'), holder];
 }
+/** A stored screenshot shown full width (the filled form), loaded through a blob URL. */
+function formImage(hash, label) {
+  const holder = h('div', { class: 'form-shot' }, h('span', { class: 'muted' }, `Loading ${label}…`));
+  void (async () => {
+    const response = await fetch(`/api/screenshots/${hash}`);
+    if (!response.ok) { holder.textContent = `${label} unavailable.`; return; }
+    const src = URL.createObjectURL(await response.blob());
+    holder.replaceChildren(h('a', { href: src, target: '_blank', rel: 'noopener', title: 'Open full size' }, h('img', { src, alt: label })));
+  })();
+  return holder;
+}
+
+/** Who gave an answer, in words. */
+function answerSource(source) {
+  if (!source) return '';
+  if (source.kind === 'given') return 'given for this application';
+  const scope = { everywhere: 'answer bank', company: 'answer bank, this company', application: 'answer bank, this application' }[source.scope] ?? 'answer bank';
+  return source.answeredBy && source.answeredBy !== 'you' && source.scope !== 'everywhere' ? `${scope} (by ${source.answeredBy})` : scope;
+}
+
+/**
+ * The filled application as you approve it: the page as the browser left it (top to bottom),
+ * every question with the answer put in and where it came from, and the file uploaded.
+ */
+function filledApplication(manifest, resumeId) {
+  const values = new Map((manifest.filled ?? []).map(entry => [entry.field, entry.value]));
+  const uploads = manifest.uploads ?? [];
+  const rows = (manifest.fields ?? []).map(field => {
+    const value = field.type === 'file' ? (uploads.find(upload => upload.field === field.name)?.filename ?? manifest.resumeFile?.filename ?? values.get(field.name) ?? '') : (values.get(field.name) ?? '');
+    const empty = value === '';
+    return h('tr', { class: empty && field.required ? 'needs-you' : '' },
+      h('td', {}, field.label || field.name, field.required ? h('span', { class: 'required', title: 'Required' }, ' *') : null),
+      h('td', {}, empty ? h('span', { class: 'muted' }, field.required ? 'not filled' : '—') : value,
+        field.type === 'file' && resumeId && !empty ? [' ', h('a', { href: `/api/resumes/${resumeId}/pdf`, target: '_blank', rel: 'noopener' }, 'View PDF')] : null),
+      h('td', { class: 'muted' }, field.type === 'file' ? 'your selected résumé' : answerSource(manifest.answerSources?.[field.name])));
+  });
+  const shots = manifest.formScreenshots ?? [];
+  return h('div', { class: 'card' },
+    h('p', {}, h('a', { href: manifest.finalUrl || manifest.formUrl, target: '_blank', rel: 'noopener noreferrer' }, 'The form'), h('span', { class: 'muted' }, ` · filled ${when(manifest.preparedAt)} · ${rows.length} question(s)`)),
+    shots.length ? h('details', { open: true }, h('summary', {}, `The filled page (${shots.length} screenshot${shots.length === 1 ? '' : 's'}, top to bottom)`),
+      shots.map((hash, index) => formImage(hash, `Part ${index + 1} of ${shots.length}`)))
+      : h('p', { class: 'muted' }, 'No screenshot: this form was filled before screenshots were kept. Prepare again to get them.'),
+    table(['Question', 'Answer', 'From'], rows),
+    h('details', {}, h('summary', {}, 'Raw record'), json(manifest)));
+}
+
 function parseAnswers(text) {
   try { const value = JSON.parse(text || '{}'); if (value && typeof value === 'object' && !Array.isArray(value)) return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, String(v)])); }
   catch { /* fall through */ }

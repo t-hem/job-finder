@@ -43,7 +43,9 @@ export type Target = { applicationId: string; company: string; title?: string };
 export type Need = { questionId: number; field: string; question: string; required: boolean; scope: Scope; scopeKey: string | null;
   /** Why the answering agent would not answer it, when it tried. */
   declined: string | null };
-export type Resolution = { answers: Record<string, string>; unanswered: Need[]; added: number[] };
+/** Where each answer came from, by field: given for this application, or the bank (with its scope and who answered). */
+export type AnswerSource = { kind: "given" | "bank"; scope?: Scope; answeredBy?: string };
+export type Resolution = { answers: Record<string, string>; unanswered: Need[]; added: number[]; sources: Record<string, AnswerSource> };
 
 /** The key a company's answers are kept under: its name, case and spacing ignored. */
 export const companyKey = (company: string): string => company.trim().toLowerCase().replace(/\s+/g, " ") || "(unknown company)";
@@ -130,11 +132,11 @@ export class QuestionBank {
     return raw ? scopedRow(raw) : null;
   }
   /** This question's answer for one target, by its scope; null when there is none yet. */
-  answerFor(question: Question, target: Target): { answer: Answer | null; declined: string | null; scopeKey: string | null } {
+  answerFor(question: Question, target: Target): { answer: Answer | null; declined: string | null; scopeKey: string | null; answeredBy?: string } {
     const scopeKey = scopeKeyFor(question.scope, target);
     if (scopeKey === null) return { answer: question.answer, declined: null, scopeKey };
     const scoped = this.scopedAnswer(question.id, question.scope, scopeKey);
-    return { answer: scoped?.answer ?? null, declined: scoped?.answer === null ? scoped.declined : null, scopeKey };
+    return { answer: scoped?.answer ?? null, declined: scoped?.answer === null ? scoped.declined : null, scopeKey, ...(scoped ? { answeredBy: scoped.answeredBy } : {}) };
   }
   /** Whether a need recorded earlier (by question, scope and key) has an answer now. */
   isAnswered(need: { questionId: number; scope?: Scope; scopeKey?: string | null }): boolean {
@@ -251,9 +253,10 @@ export class QuestionBank {
     const answers: Record<string, string> = {};
     const unanswered: Resolution["unanswered"] = [];
     const added: number[] = [];
+    const sources: Record<string, AnswerSource> = {};
     for (const field of fields) {
       if (NOT_QUESTIONS.has(field.type)) continue;
-      if (explicit[field.name] !== undefined && explicit[field.name] !== "") { answers[field.name] = explicit[field.name]!; continue; }
+      if (explicit[field.name] !== undefined && explicit[field.name] !== "") { answers[field.name] = explicit[field.name]!; sources[field.name] = { kind: "given" }; continue; }
       const { question, created } = this.add({ question: field.label || field.name, answerType: field.type, options: field.options ?? [], seenIn: { ...seenIn, field: field.name } });
       if (created) added.push(question.id);
       const found = this.answerFor(question, target);
@@ -263,9 +266,12 @@ export class QuestionBank {
       }
       if (found.answer === null) unanswered.push({ questionId: question.id, field: field.name, question: question.question, required: field.required,
         scope: question.scope, scopeKey: found.scopeKey, declined: found.declined });
-      else answers[field.name] = fillText(question.answerType, found.answer);
+      else {
+        answers[field.name] = fillText(question.answerType, found.answer);
+        sources[field.name] = { kind: "bank", scope: question.scope, ...(found.answeredBy ? { answeredBy: found.answeredBy } : {}) };
+      }
     }
-    return { answers, unanswered, added };
+    return { answers, unanswered, added, sources };
   }
 }
 

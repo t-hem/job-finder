@@ -187,6 +187,7 @@ test("a browser session is opened for the browser adapter and always closed", as
         fields: [{ name: "name", label: "Name", type: "text", required: true }, { name: "resume", label: "Resume", type: "file", required: true }] }; },
       async fill() {}, async uploadFile() {}, async observe() { return { finalUrl: "u", filled: [], uploads: [] }; },
       async clickPreview() { return true; },
+      async pageScreenshots() { return [1, 2].map(n => Buffer.from(`RIFF\u0000\u0000\u0000\u0000WEBPpart${n}`)); },
       async close() { (session as unknown as { closed: boolean }).closed = true; },
     } as unknown as import("../src/adapters/application.js").FormSession;
     sessions.push(session as unknown as { closed: boolean });
@@ -196,6 +197,11 @@ test("a browser session is opened for the browser adapter and always closed", as
   assert.equal(outcome.state, "draft", outcome.detail);
   assert.equal(sessions.length, 1);
   assert.equal(sessions[0]!.closed, true, "the browser session never outlives one preparation");
+  // The filled page is kept, top to bottom, and each answer says where it came from.
+  const manifest = outcome.manifest as { formScreenshots: string[]; answerSources: Record<string, { kind: string }> };
+  assert.equal(manifest.formScreenshots.length, 2);
+  for (const hash of manifest.formScreenshots) assert.match(hash, /^[0-9a-f]{64}$/);
+  assert.equal(manifest.answerSources["name"]!.kind, "given");
 });
 
 test("CAPTCHA, forbidden automation and a manual adapter produce durable inbox handoffs", async (t) => {
