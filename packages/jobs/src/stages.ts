@@ -53,6 +53,8 @@ export const STAGES: Record<StageName, StageDefinition> = {
 export const isStage = (value: unknown): value is StageName => typeof value === "string" && Object.hasOwn(STAGES, value);
 export const ACTIVE_STATES = ["pending", "dispatched"];
 export const MAX_AUTO_RESUMES = 3;
+/** Receipt statuses for a task Switchboard accepted but never started (refused at its gate). */
+const REFUSED_RECEIPTS = new Set(["failed"]);
 /** The name the run bridge is given in an agent's MCP configuration. */
 export const BRIDGE_SERVER_NAME = "job-finder";
 export const hashToken = (token: string): string => createHash("sha256").update(token).digest("hex");
@@ -236,6 +238,23 @@ export class StageEngine {
     if(!active)this.stopSessions([{...session,external_id:taskId}]);
   }
 
+  /** A submission Switchboard refused: the session fails and the stage is pending again. */
+  #refused(session:Row,receipt:{id:string;status:string}){
+    const {db}=this.deps, id=String(session.id), stageRunId=String(session.stage_run_id);
+    const message=String(session.error ?? `Switchboard did not start the task (${receipt.status})`);
+    transaction(db,()=>{
+      if(!db.prepare("UPDATE agent_sessions SET state='failed',external_id=coalesce(external_id,?),error=?,closed_at=? WHERE id=? AND state='requested'").run(receipt.id,message,this.iso(),id).changes)return;
+      db.prepare("DELETE FROM stage_submissions WHERE session_id=?").run(id);
+      const run=this.get(stageRunId)!;
+      const failures=Number(run.dispatch_failures)+1;
+      // Switchboard's own delay was already waited out; repeated refusals back off.
+      const delay=failures>1?Math.min(30*60_000,30_000*2**(failures-2)):0;
+      db.prepare("UPDATE stage_runs SET state='pending',dispatch_failures=?,available_at=?,updated_at=? WHERE id=? AND state IN('pending','dispatched')")
+        .run(failures,this.now()+delay,this.iso(),stageRunId);
+      event(db,"stage.session_failed","application",String(run.application_id),{stageRunId,sessionId:id,externalId:receipt.id,error:message},this.now());
+    });
+  }
+
   async #recover(handle:SpawnerHandle){
     const {db}=this.deps, {spawner}=handle;
     if(!spawner.receipt || !spawner.create)return;
@@ -246,6 +265,9 @@ export class StageEngine {
       if(!db.prepare("UPDATE stage_submissions SET retry_at=? WHERE session_id=? AND retry_at<=?").run(this.now()+60000,id,this.now()).changes)continue;
       try{
         const receipt=await spawner.receipt(id);
+        // Switchboard records a task it refused (capacity, cooldown) as failed: nothing was
+        // started, and its key cannot be reused, so the stage goes back in line for a new session.
+        if(receipt && REFUSED_RECEIPTS.has(receipt.status)){this.#refused(session,receipt);continue;}
         if(receipt){this.#acknowledge(session,receipt.id);continue;}
         if(this.#session(id)?.state!=="requested")continue;
         if(!session.request_json)throw new Error("Legacy submission has no replay envelope; inspect before resuming");

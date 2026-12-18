@@ -401,6 +401,27 @@ test("a refused create waits for Switchboard's retry delay and shows why on the 
   assert.equal((await f.api(`/api/work/${f.stage(id).application_id}`)).body.agent.notStarted,null);
 });
 
+test("a refusal Switchboard records as a failed task starts a new session, not a phantom open one",async t=>{
+  const f=fixture(t);
+  const handle=f.engine.deps.spawner()!;
+  let refuse=true;
+  // Switchboard keeps the refused task under its key, with status failed.
+  const refused=new Set<string>();
+  Object.assign(handle.spawner,{receipt:async(key:string)=>refused.has(key)?{id:"ext-refused-"+key,status:"failed"}:null});
+  f.spawner.onCreate=request=>{const key=request.idempotencyKey!;
+    if(refuse){refused.add(key);throw new AppError("spawner_unavailable","Switchboard refused the request (429): Application cooldown is active",503,[],5000);}};
+  const id=await f.tailor();
+  await f.engine.dispatch();
+  assert.equal(f.spawner.created.length,1);
+  refuse=false;f.advance(6000);await f.engine.dispatch();
+  const sessions=f.store.db.prepare("SELECT state,external_id FROM agent_sessions WHERE stage_run_id=? ORDER BY sequence").all(id);
+  assert.equal(sessions[0]!.state,"failed","the refused task is not taken as running");
+  assert.equal(f.spawner.created.length,2,"a new session is sent once the refusal is known");
+  assert.notEqual(f.spawner.created[1]!.idempotencyKey,f.spawner.created[0]!.idempotencyKey,"under a new key");
+  assert.equal(sessions.length,2);assert.equal(sessions[1]!.state,"open");
+  assert.equal(f.stage(id).state,"dispatched");
+});
+
 test("line diff marks added and removed prose", () => {
   assert.deepEqual(lineDiff("a\nb", "a\nc"), [{ type: "same", text: "a" }, { type: "remove", text: "b" }, { type: "add", text: "c" }]);
 });

@@ -12,6 +12,7 @@ accepted task's id is kept as its stage session's `external_id`.
   - **202:** returns the task id.
   - **400:** names the problem, with a `missing` array for absent fields; the stage page shows it.
   - **Refused, no PTY created** (proposed, replacing a held 202 when Switchboard is at capacity or cooling down): any non-2xx such as 429 or 503 with `{error, reason}` and optionally `Retry-After` (seconds) or `retryAfterMs`. Job-finder keeps the stage in its own queue, shows the reason on the application's Agent card (not as "waiting on you"), and resends the identical request with the same key after Switchboard's delay (clamped to 5 s–30 min; 60 s when none is given).
+  - **Refused tasks keep their key:** Switchboard records a refused task under its idempotency key with receipt status `failed`. Recovery treats that receipt as refused, not running: the session fails and the stage is queued for a new session under a new key (an immediate retry, since Switchboard's delay was already waited out, then backing off).
   - **409 duplicate:** carries the original task in `detail.taskId`. Our key is unique per session, so it is this session's own earlier submission, and job-finder adopts that task instead of launching another.
 - **Other calls:** receipt lookups (`GET /task-receipts/{key}`) and stops (`DELETE /sessions/{taskId}`) send `X-Switchboard-Source: job-finder` with the same bearer.
 
