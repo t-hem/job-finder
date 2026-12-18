@@ -2,6 +2,7 @@ import { isReadOnly } from "./health.js";
 import type { SchedulerLease } from "./lease.js";
 import type { Services } from "./services.js";
 import { continueAfterAnswering } from "./answering.js";
+import { prepareSelected } from "./applications-api.js";
 import { rebalanceNow } from "./priority.js";
 
 /**
@@ -55,7 +56,8 @@ export class JobsWorker {
       await this.services.engine.dispatch();
       if (this.stopping.signal.aborted || !this.#holdLease()) return;
       // Applications whose answering stage finished are prepared again, one pass at a time.
-      if (!this.continuing) this.continuing = continueAfterAnswering(this.services)
+      // and applications whose résumé was just selected are prepared with it.
+      if (!this.continuing) this.continuing = continueAfterAnswering(this.services).then(() => prepareSelected(this.services, this.now))
         .catch(error => console.error("[answering]", error)).finally(() => { this.continuing = null; });
       if (!this.discovery && this.now() - this.lastDiscovery >= this.discoveryMs) {
         this.lastDiscovery = this.now();

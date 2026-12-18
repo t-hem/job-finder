@@ -199,3 +199,25 @@ test("with no spawner to start the agent, the scoped questions come straight to 
   assert.match(f.bank.scopedAnswer(f.id("Why do you want to work here?"), "company", "acme")!.declined!, /no agent spawner/);
   assert.equal(f.store.db.prepare("SELECT count(*) AS n FROM stage_runs").get()!.n, 0, "no stage is left waiting for a start that never comes");
 });
+
+test("an application whose résumé was selected is prepared by itself; a failure waits for you instead of repeating", async t => {
+  const f = fixture(t);
+  const applicationId = f.apply("Acme", "Engineer");
+  const { prepareSelected } = await import("../src/applications-api.js");
+  // Not yet at the stage: nothing happens.
+  assert.deepEqual(await prepareSelected(f.services), []);
+  f.store.db.prepare("UPDATE applications SET current_stage='ready_to_prepare' WHERE id=?").run(applicationId);
+  // Paused: nothing happens either.
+  const current = f.store.current();
+  f.store.update(current.revision, { ...current.value, paused: true });
+  assert.deepEqual(await prepareSelected(f.services), []);
+  f.store.update(f.store.current().revision, { ...f.store.current().value, paused: false });
+  // The posting's site has no form adapter: the reason is recorded once and not retried.
+  assert.deepEqual(await prepareSelected(f.services), []);
+  const blocked = String(f.store.db.prepare("SELECT block_reason FROM applications WHERE id=?").get(applicationId)!["block_reason"]);
+  assert.match(blocked, /^prepare_failed: No application adapter handles jobs\.example/);
+  const events = () => Number(f.store.db.prepare("SELECT count(*) AS n FROM events WHERE kind='application.prepare_failed'").get()!["n"]);
+  assert.equal(events(), 1);
+  await prepareSelected(f.services);
+  assert.equal(events(), 1, "not tried again by itself");
+});

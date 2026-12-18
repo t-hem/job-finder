@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { AppError } from "./errors.js";
+import { event } from "./events.js";
 import { createApplicationAdapter, applicationAdapterIds, applicationAdapterForUrl } from "./adapters/application.js";
 import type { Services } from "./services.js";
 
@@ -27,6 +28,57 @@ export async function continueHandoff(services: Services, applicationId: string,
   return { resolved: true, handoff, outcome };
 }
 
+/**
+ * Where an application's form is and which adapter fills it: the form URL given, else the
+ * posting's; the adapter named, else the one registered for that URL's site, else the adapter of
+ * a source the job came from when that source also applies (a Recruitee or Teamtailor career
+ * site on the employer's own domain).
+ */
+export function preparationTarget(db: Services["store"]["db"], applicationId: string, given: { adapterId?: string; formUrl?: string }): { adapterId: string; formUrl: string } {
+  const formUrl = given.formUrl ?? String((db.prepare("SELECT j.canonical_url FROM applications a JOIN jobs j ON j.id=a.job_id WHERE a.id=?")
+    .get(applicationId) ?? (() => { throw new AppError("application_missing", "Application not found", 404); })())["canonical_url"]);
+  const fromSource = () => {
+    const ids = new Set(applicationAdapterIds());
+    const rows = db.prepare("SELECT DISTINCT s.adapter_id FROM applications a JOIN job_aliases j ON j.job_id=a.job_id JOIN sources s ON s.id=j.source_id WHERE a.id=?")
+      .all(applicationId) as { adapter_id: string }[];
+    return rows.map(row => row.adapter_id).find(id => ids.has(id) && id !== "fixture") ?? null;
+  };
+  const adapterId = given.adapterId ?? applicationAdapterForUrl(formUrl) ?? fromSource();
+  if (!adapterId) throw new AppError("adapter_unknown", `No application adapter handles ${new URL(formUrl).hostname}; name one (manual hands it to you)`, 400);
+  return { adapterId, formUrl };
+}
+
+/** Applications that are no longer worked on. */
+const CLOSED = ["submitted", "rejected", "skipped", "cancelled", "terminal_failure"];
+
+/**
+ * Prepares every application whose résumé was just selected (approved by you or by policy): the
+ * form is filled with it and stops for application review, as preparing by hand would. Runs
+ * only while jobs are enabled and not paused, a few at a time. A failure is not retried by
+ * itself: the application shows why, and preparing by hand (or selecting a résumé) tries again.
+ */
+export async function prepareSelected(services: Pick<Services, "store" | "preparation" | "config">, now: () => number = Date.now): Promise<string[]> {
+  const { store, preparation, config } = services, db = store.db;
+  const settings = store.current().value;
+  if (!settings.enabled || settings.paused) return [];
+  const ready = db.prepare(`SELECT a.id FROM applications a WHERE a.current_stage='ready_to_prepare' AND a.selected_resume_id IS NOT NULL
+      AND a.state NOT IN(${CLOSED.map(() => "?").join(",")}) AND coalesce(a.block_reason,'') NOT LIKE 'prepare_failed:%'
+      AND NOT EXISTS (SELECT 1 FROM stage_runs o WHERE o.application_id=a.id AND o.state IN('pending','dispatched'))
+    ORDER BY a.updated_at LIMIT 3`).all(...CLOSED) as { id: string }[];
+  const prepared: string[] = [];
+  for (const { id } of ready) {
+    try {
+      await preparation.prepare({ applicationId: id, ...preparationTarget(db, id, {}), answers: {}, settingsRevision: store.current().revision, allowPrivate: config.allowPrivateImport === true });
+      prepared.push(id);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      db.prepare("UPDATE applications SET block_reason=?,updated_at=? WHERE id=?").run(`prepare_failed: ${message}`.slice(0, 500), new Date(now()).toISOString(), id);
+      event(db, "application.prepare_failed", "application", id, { error: message }, now());
+    }
+  }
+  return prepared;
+}
+
 export function applicationsRoutes(app: FastifyInstance, services: Services): void {
   const { applications, preparation, store, config, createSession } = services;
   app.get("/api/application-adapters", async () => ({
@@ -41,18 +93,7 @@ export function applicationsRoutes(app: FastifyInstance, services: Services): vo
       properties: { adapterId: { type: "string", minLength: 1, maxLength: 64 }, formUrl: { type: "string", minLength: 8, maxLength: 2048 },
         answers: { type: "object", additionalProperties: { type: "string", maxLength: 5000 } }, adapterOptions: { type: "object" } } } },
   }, async req => {
-    const formUrl = req.body.formUrl ?? String((store.db.prepare("SELECT j.canonical_url FROM applications a JOIN jobs j ON j.id=a.job_id WHERE a.id=?")
-      .get(req.params.id) ?? (() => { throw new AppError("application_missing", "Application not found", 404); })())["canonical_url"]);
-    // Named, else known from the URL, else the adapter of a source the job came from, when that
-    // source also applies (a Recruitee or Teamtailor career site on the employer's own domain).
-    const fromSource = () => {
-      const ids = new Set(applicationAdapterIds());
-      const rows = store.db.prepare("SELECT DISTINCT s.adapter_id FROM applications a JOIN job_aliases j ON j.job_id=a.job_id JOIN sources s ON s.id=j.source_id WHERE a.id=?")
-        .all(req.params.id) as { adapter_id: string }[];
-      return rows.map(row => row.adapter_id).find(id => ids.has(id) && id !== "fixture") ?? null;
-    };
-    const adapterId = req.body.adapterId ?? applicationAdapterForUrl(formUrl) ?? fromSource();
-    if (!adapterId) throw new AppError("adapter_unknown", `No application adapter handles ${new URL(formUrl).hostname}; name one (manual hands it to you)`, 400);
+    const { adapterId, formUrl } = preparationTarget(store.db, req.params.id, req.body);
     return preparation.prepare({
     applicationId: req.params.id, adapterId, formUrl,
     answers: req.body.answers ?? {}, adapterOptions: req.body.adapterOptions,

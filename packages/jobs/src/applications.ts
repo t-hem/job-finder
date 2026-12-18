@@ -100,6 +100,8 @@ export class Applications {
       }
       const changed = current["selected_resume_id"] !== resumeVersionId;
       db.prepare("UPDATE applications SET selected_resume_id=?, updated_at=? WHERE id=?").run(resumeVersionId, time, applicationId);
+      // A failed automatic preparation is tried again with the new selection.
+      if (changed) db.prepare("UPDATE applications SET block_reason=NULL WHERE id=? AND block_reason LIKE 'prepare_failed:%'").run(applicationId);
       event(db, "application.resume_selected", "application", applicationId, { resumeVersionId, by }, this.now());
       if (changed) enterStage(db, { applicationId, stage: "ready_to_prepare", by, detail: `Résumé ${resumeVersionId} selected`, at: this.now() });
     });
