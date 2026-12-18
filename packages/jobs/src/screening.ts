@@ -36,29 +36,39 @@ export class Screening {
     return transaction(this.db, () => {
       const job = this.db.prepare("SELECT id FROM jobs WHERE id=?").get(input.jobId);
       if (!job) throw new AppError("job_missing", "Job not found", 404);
+      // Your own decision (a skip, or putting a job back) stands: a later automatic pass is
+      // recorded for the history but does not overrule it.
+      const overruled = input.actor !== "operator" && this.db.prepare("SELECT 1 FROM screening_decisions WHERE job_id=? AND actor='operator' LIMIT 1").get(input.jobId) !== undefined;
       this.db.prepare(`INSERT INTO screening_decisions(id,job_id,source_id,settings_revision,decision,score,reasons_json,actor,created_at)
         VALUES(?,?,?,?,?,?,?,?,?)`).run(decisionId, input.jobId, input.sourceId ?? null, input.settingsRevision,
         input.decision, input.score, JSON.stringify(input.reasons), input.actor, time);
-      this.#applyState(input.jobId, input.decision, input.reasons, time);
+      if (!overruled) this.#applyState(input.jobId, input.decision, input.reasons, time, input.actor === "operator");
       event(this.db, "screening.decided", "job", input.jobId, { decision: input.decision, actor: input.actor, score: input.score }, this.now());
       return decisionId;
     });
   }
 
-  #applyState(jobId: string, decision: Decision, reasons: Reason[], time: string): void {
+  #applyState(jobId: string, decision: Decision, reasons: Reason[], time: string, byYou = false): void {
     const state = decision === "eligible" ? "screened" : decision === "excluded" || decision === "skipped" ? "skipped" : null;
     const block = decision === "needs_review" ? (reasons.find(reason => reason.code.endsWith("unknown"))?.detail ?? "Needs review") : null;
-    // `submitted`/`approved` applications are never reverted by a screening pass.
+    // An automatic pass only moves jobs not yet worked on; your own decision (a skip, or putting
+    // it back) applies at any point short of a send. Sent applications are never reverted.
+    const movable = byYou ? ["discovered", "captured", "screened", "held", "skipped", "needs_input", "preparing", "review_required", "approved", "cancelled", "terminal_failure"]
+      : ["discovered", "captured", "screened", "held", "skipped", "needs_input"];
+    const before = this.db.prepare("SELECT id,state,current_stage FROM applications WHERE job_id=?").get(jobId) as Record<string, unknown> | undefined;
     // A new verdict clears the job's priority; the next rebalance ranks it again.
     this.db.prepare(`UPDATE applications SET state=COALESCE(?,state), block_reason=?, priority=NULL, priority_json=NULL, updated_at=?
-      WHERE job_id=? AND state IN('discovered','captured','screened','held','skipped','needs_input')`).run(state, block, time, jobId);
-    // Excluding or skipping a job is a stage of its own; an eligible verdict changes nothing.
-    if (decision === "excluded" || decision === "skipped") {
-      const application = this.db.prepare("SELECT id,state FROM applications WHERE job_id=?").get(jobId);
-      if (application && application["state"] === "skipped")
-        enterStage(this.db, { applicationId: String(application["id"]), stage: decision, by: decision === "skipped" ? "you" : "screening",
-          detail: reasons.map(reason => reason.detail).join("; ").slice(0, 500), at: Date.parse(time) });
-    }
+      WHERE job_id=? AND state IN(${movable.map(() => "?").join(",")})`).run(state, block, time, jobId, ...movable);
+    const after = this.db.prepare("SELECT id,state FROM applications WHERE job_id=?").get(jobId) as Record<string, unknown> | undefined;
+    if (!after) return;
+    const detail = reasons.map(reason => reason.detail).join("; ").slice(0, 500);
+    // Excluding or skipping a job is a stage of its own.
+    if ((decision === "excluded" || decision === "skipped") && after["state"] === "skipped")
+      enterStage(this.db, { applicationId: String(after["id"]), stage: decision, by: byYou ? "you" : "screening", detail, at: Date.parse(time) });
+    // Back in the queue after being excluded or skipped: say so, so the page never shows a stale exclusion.
+    if (decision === "eligible" && after["state"] === "screened" && ["excluded", "skipped"].includes(String(before?.["current_stage"] ?? "")))
+      enterStage(this.db, { applicationId: String(after["id"]), stage: "screened", by: byYou ? "you" : "screening",
+        detail: byYou ? "Put back in the queue by you" : `Back in the queue: ${detail}`.slice(0, 500), at: Date.parse(time) });
   }
 
   /** Screen from stored data: latest snapshot text when present, else nothing invented. */
@@ -113,9 +123,10 @@ export class Screening {
     this.record({ jobId, settingsRevision, actor: "operator", decision: "skipped", score: 0, family: null,
       reasons: [{ code: "operator_skip", detail: reason.trim().slice(0, 2000) }] });
   }
+  /** Puts a job back in the queue, whatever ended it short of a send; it then stays in the queue past the per-company limit. */
   requeue(jobId: string, settingsRevision: number): void {
     this.record({ jobId, settingsRevision, actor: "operator", decision: "eligible", score: 0, family: null,
-      reasons: [{ code: "operator_requeue", detail: "Returned to the queue by the operator" }] });
+      reasons: [{ code: "operator_requeue", detail: "Put back in the queue by you" }] });
   }
 }
 

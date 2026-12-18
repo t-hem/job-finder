@@ -445,3 +445,74 @@ test("an uncertain task retries the identical envelope and a held task cannot au
   const sessions=f.store.db.prepare("SELECT external_id FROM agent_sessions WHERE stage_run_id=?").all(id);
   assert.equal(sessions.length,1);assert.equal(sessions[0]!.external_id,"ext-2");
 });
+
+test("skip works at any point short of a send, put back returns it to the queue, and an automatic pass never overrules either", async t => {
+  const f = fixture(t, { applications: 2 });
+  const { applicationId } = f.applications[0]!;
+  const db = f.services.db;
+  const jobId = String(db.prepare("SELECT job_id FROM applications WHERE id=?").get(applicationId)!["job_id"]);
+  // Far along: a filled form waiting for approval, and a review open.
+  db.prepare("UPDATE applications SET state='review_required' WHERE id=?").run(applicationId);
+  // A stand-in filled form: only its state matters here, so its references are placeholders.
+  db.exec("PRAGMA foreign_keys=OFF");
+  db.prepare(`INSERT INTO application_attempts(id,application_id,idempotency_key,adapter_id,state,snapshot_id,resume_id,settings_revision,policy_id,manifest_json,preflight_at,created_at)
+    VALUES('attempt-1',?,'key-1','fixture','draft',?,'resume-x',1,'policy-x','{}',?,?)`).run(applicationId, f.applications[0]!.snapshotId, new Date().toISOString(), new Date().toISOString());
+  db.exec("PRAGMA foreign_keys=ON");
+  f.services.reviews.open({ applicationId, subjectType: "resume", subjectId: "resume-x", subjectVersion: "v1", title: "Review résumé", detail: "", context: {}, settingsRevision: f.store.current().revision });
+
+  const skipped = await f.api(`/api/work/${applicationId}/skip`, { reason: "Not for me" });
+  assert.equal(skipped.status, 200, JSON.stringify(skipped.body));
+  assert.equal(skipped.body.cancelledAttempts, 1);
+  assert.equal(db.prepare("SELECT state FROM applications WHERE id=?").get(applicationId)!["state"], "skipped");
+  assert.equal(db.prepare("SELECT state FROM application_attempts WHERE id='attempt-1'").get()!["state"], "cancelled", "the unsent form cannot be sent any more");
+  assert.equal(db.prepare("SELECT count(*) AS n FROM attention_items WHERE application_id=? AND state='open'").get(applicationId)!["n"], 0, "nothing waits on you for it");
+
+  // An automatic pass that finds it eligible again does not bring it back.
+  f.services.screening.record({ jobId, settingsRevision: 1, actor: "filter", decision: "eligible", score: 1, family: null, reasons: [{ code: "country_matched", detail: "US" }] });
+  assert.equal(db.prepare("SELECT state FROM applications WHERE id=?").get(applicationId)!["state"], "skipped");
+
+  // Put back: in the queue again, saying so in its history; an automatic exclusion then changes nothing.
+  const back = await f.api(`/api/work/${applicationId}/put-back`, {});
+  assert.equal(back.body.putBack, true);
+  const row = db.prepare("SELECT state,current_stage FROM applications WHERE id=?").get(applicationId)!;
+  assert.deepEqual([row["state"], row["current_stage"]], ["screened", "screened"]);
+  const last = (await f.api(`/api/work/${applicationId}`)).body.history.at(-1);
+  assert.equal(last.detail, "Put back in the queue by you");
+  f.services.screening.record({ jobId, settingsRevision: 1, actor: "filter", decision: "excluded", score: 0, family: null, reasons: [{ code: "location_mismatch", detail: "No" }] });
+  assert.equal(db.prepare("SELECT state FROM applications WHERE id=?").get(applicationId)!["state"], "screened");
+
+  // A sent application can be neither skipped nor put back.
+  db.prepare("UPDATE applications SET state='submitted' WHERE id=?").run(applicationId);
+  assert.equal((await f.api(`/api/work/${applicationId}/skip`, { reason: "late" })).status, 409);
+  assert.equal((await f.api(`/api/work/${applicationId}/put-back`, {})).status, 409);
+});
+
+test("a job excluded by mistake and then found eligible says it is back in the queue", async t => {
+  const f = fixture(t, { applications: 1 });
+  const { applicationId } = f.applications[0]!;
+  const db = f.services.db;
+  const jobId = String(db.prepare("SELECT job_id FROM applications WHERE id=?").get(applicationId)!["job_id"]);
+  f.services.screening.record({ jobId, settingsRevision: 1, actor: "filter", decision: "excluded", score: 0, family: null, reasons: [{ code: "location_mismatch", detail: "Tampa, FL does not match United States" }] });
+  f.services.screening.record({ jobId, settingsRevision: 1, actor: "filter", decision: "eligible", score: 1, family: null, reasons: [{ code: "country_matched", detail: "Tampa, FL (US)" }] });
+  const row = db.prepare("SELECT state,current_stage FROM applications WHERE id=?").get(applicationId)!;
+  assert.deepEqual([row["state"], row["current_stage"]], ["screened", "screened"]);
+  assert.match(String((await f.api(`/api/work/${applicationId}`)).body.history.at(-1).detail), /^Back in the queue: Tampa, FL \(US\)/);
+});
+
+test("a held job you put back stays in the queue past its company's limit", async t => {
+  const f = fixture(t, { applications: 1 });
+  const db = f.services.db;
+  const { rebalance } = await import("../src/priority.js");
+  const ids = [0, 1, 2].map(n => {
+    const { jobId, applicationId } = f.services.postings.ingest({ adapterId: "fixture", company: "Same Co", title: `Engineer ${n}`, originalUrl: `https://same.example/${n}`, descriptionText: "Body", provenance: "browser" });
+    f.services.screening.record({ jobId, settingsRevision: 1, actor: "filter", decision: "eligible", score: 1, family: null, reasons: [] });
+    return { jobId, applicationId };
+  });
+  rebalance(db, 1);
+  const held = ids.filter(({ applicationId }) => db.prepare("SELECT state FROM applications WHERE id=?").get(applicationId)!["state"] === "held");
+  assert.equal(held.length, 2);
+  assert.equal((await f.api(`/api/work/${held[0]!.applicationId}/put-back`, {})).body.putBack, true);
+  rebalance(db, 1);
+  assert.equal(db.prepare("SELECT state FROM applications WHERE id=?").get(held[0]!.applicationId)!["state"], "screened");
+  assert.equal(db.prepare("SELECT state FROM applications WHERE id=?").get(held[1]!.applicationId)!["state"], "held");
+});

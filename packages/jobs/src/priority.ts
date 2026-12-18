@@ -100,7 +100,10 @@ export function rebalance(db: DatabaseSync, limit: number, now: () => number = D
     store.run(priority.score, JSON.stringify({ ...priority, version: PRIORITY_VERSION }), String(row["id"]));
   }
 
-  const rows = db.prepare(`SELECT a.id,a.state,lower(trim(j.company)) AS company,j.company AS name,a.priority FROM applications a JOIN jobs j ON j.id=a.job_id
+  // A job you put back stays in the queue past its company's limit (it still takes a place).
+  const rows = db.prepare(`SELECT a.id,a.state,lower(trim(j.company)) AS company,j.company AS name,a.priority,
+      (SELECT d.decision FROM screening_decisions d WHERE d.job_id=j.id AND d.actor='operator' ORDER BY d.created_at DESC, d.rowid DESC LIMIT 1)='eligible' AS pinned
+    FROM applications a JOIN jobs j ON j.id=a.job_id
     WHERE a.state IN('screened','held') AND ${NOT_STARTED} ORDER BY a.priority DESC, j.discovered_at DESC, a.rowid`).all() as Row[];
   const counted = new Map((db.prepare(`SELECT lower(trim(j.company)) AS company,count(*) AS n FROM applications a JOIN jobs j ON j.id=a.job_id
     WHERE ${STARTED} AND a.state NOT IN('skipped','cancelled','rejected','terminal_failure') GROUP BY 1`).all() as Row[]).map(row => [String(row["company"]), Number(row["n"])]));
@@ -115,7 +118,7 @@ export function rebalance(db: DatabaseSync, limit: number, now: () => number = D
     const company = String(row["company"]), id = String(row["id"]);
     const used = (counted.get(company) ?? 0) + (taken.get(company) ?? 0);
     const cap = staffing.has(company) ? staffingLimit : limit;
-    if (used < cap) {
+    if (used < cap || row["pinned"] === 1) {
       taken.set(company, (taken.get(company) ?? 0) + 1);
       outcome.queued++;
       if (row["state"] === "held" && Number(queue.run(time, id).changes)) { outcome.promoted++; event(db, "priority.queued", "application", id, { company: row["name"] }, now()); }

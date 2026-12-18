@@ -22,8 +22,19 @@ type Row = Record<string, unknown>;
 const CLOSED_STATES = ["submitted", "rejected", "skipped", "cancelled", "terminal_failure"];
 const decidedBy = (reason: unknown): "auto" | "lazy" | "you" => reason === AUTO_REASON ? "auto" : reason === LAZY_REASON ? "lazy" : "you";
 
+/** An application that was never sent, else a refusal: a sent one is never skipped or redone. */
+function notSentIn(db: DatabaseSync, id: string, verb: string): Row {
+  const application = db.prepare("SELECT id,job_id,state,current_stage FROM applications WHERE id=?").get(id) as Row | undefined;
+  if (!application) throw new AppError("application_missing", "Application not found", 404);
+  const sent = ["submitted", "rejected", "submitting", "unknown"].includes(String(application["state"]))
+    || db.prepare("SELECT 1 FROM application_attempts WHERE application_id=? AND state IN('submitted','submitting','unknown') LIMIT 1").get(id) !== undefined;
+  if (sent) throw new AppError("application_sent", `This application was sent (or its send is unconfirmed), so it cannot be ${verb}`, 409);
+  return application;
+}
+
 export function workRoutes(app: FastifyInstance, services: Services): void {
   const { db, store, engine, library, screening } = services;
+  const notSent = (id: string, verb: string) => notSentIn(db, id, verb);
 
   app.get<{ Querystring: { view?: string; limit?: string } }>("/api/work", async req => {
     const view = req.query.view ?? "active";
@@ -101,11 +112,31 @@ export function workRoutes(app: FastifyInstance, services: Services): void {
   app.post<{ Params: { id: string }; Body: { reason: string } }>("/api/work/:id/skip", {
     schema: { body: { type: "object", additionalProperties: false, required: ["reason"], properties: { reason: { type: "string", minLength: 1, maxLength: 2000 } } } },
   }, async req => {
-    const application = db.prepare("SELECT job_id FROM applications WHERE id=?").get(req.params.id) as Row | undefined;
-    if (!application) throw new AppError("application_missing", "Application not found", 404);
+    const application = notSent(req.params.id, "skipped");
+    // Skipping works at any point short of a send: agent work stops, a filled but unsent form is
+    // cancelled, and nothing is left waiting on you for it.
     const cancelled = engine.cancelForApplication(req.params.id, `Skipped: ${req.body.reason}`);
+    const time = new Date(engine.now()).toISOString();
+    const attempts = Number(db.prepare("UPDATE application_attempts SET state='cancelled' WHERE application_id=? AND state IN('draft','approved')").run(req.params.id).changes);
+    if (attempts) event(db, "application.approval_invalidated", "application", req.params.id, { reason: "skipped" }, engine.now());
+    for (const item of db.prepare("SELECT id FROM attention_items WHERE application_id=? AND state='open'").all(req.params.id) as Row[])
+      services.reviews.resolve(String(item["id"]), `Skipped: ${req.body.reason}`);
     screening.skip(String(application["job_id"]), req.body.reason, store.current().revision);
-    return { skipped: true, cancelledStages: cancelled };
+    db.prepare("UPDATE applications SET updated_at=? WHERE id=?").run(time, req.params.id);
+    return { skipped: true, cancelledStages: cancelled, cancelledAttempts: attempts };
+  });
+
+  /**
+   * Puts an application back in the queue: one skipped, excluded by screening, held behind its
+   * company's limit, cancelled or failed. It stays in the queue (past the company's limit) and
+   * starts again from tailoring. One that was sent cannot be put back.
+   */
+  app.post<{ Params: { id: string } }>("/api/work/:id/put-back", async req => {
+    const application = notSent(req.params.id, "put back");
+    if (String(application["state"]) === "screened" && !["excluded", "skipped"].includes(String(application["current_stage"] ?? "")))
+      return { putBack: false, detail: "Already in the queue" };
+    screening.requeue(String(application["job_id"]), store.current().revision);
+    return { putBack: true };
   });
 
   /**

@@ -159,6 +159,11 @@ async function approveWaiting(item, reason, settingsRevision) {
   return any;
 }
 const skipItem = (item, reason) => api(`/api/work/${item.id}/skip`, { reason });
+/** Back into the queue: anything skipped, excluded, held, cancelled or failed that was never sent. */
+const SENT = ['submitted', 'rejected', 'submitting', 'unknown'];
+const putBackButton = item => SENT.includes(item.state) ? h('span', { class: 'muted', title: 'Sent applications are not put back' }, 'sent')
+  : h('button', { title: 'Put it back in the queue; it starts again from tailoring and stays in the queue past its company\'s limit',
+    onclick: () => void act('Put back in the queue', () => api(`/api/work/${item.id}/put-back`, {})) }, 'Put back');
 const policyLabel = item => `résumé ${item.policies.resume} · application ${item.policies.application}`;
 
 function waitingLine(item) {
@@ -189,7 +194,7 @@ async function workPage(view) {
 
   return [
     h('h1', {}, view === 'active' ? `Applications (${data.counts.active})` : view === 'held' ? `Held (${data.counts.held})` : `History (${data.counts.history})`),
-    view === 'held' ? h('p', { class: 'muted' }, `Eligible jobs past the per-company limit (${settings.value.perCompany ?? 3}; ${settings.value.perStaffingFirm ?? 25} for staffing firms), best first. Each moves into Applications when one ahead of it at the same company is skipped, rejected or cancelled. Change the limit in Settings.`) : null,
+    view === 'held' ? h('p', { class: 'muted' }, `Eligible jobs past the per-company limit (${settings.value.perCompany ?? 3}; ${settings.value.perStaffingFirm ?? 25} for staffing firms), best first. Each moves into Applications when one ahead of it at the same company is skipped, rejected or cancelled, or now with Put back. Change the limit in Settings.`) : null,
     view === 'active' && data.counts.held ? h('p', { class: 'muted' }, `Best first: Pega, then Python, Java or databases, then the rest; junior to senior ahead of staff and principal. `,
       h('a', { href: '#/held' }, `${data.counts.held} more held`), ' behind the per-company limit.') : null,
     view === 'active' ? h('div', { class: 'row' },
@@ -204,17 +209,17 @@ async function workPage(view) {
       bulk('Lazy pass', item => approveWaiting(item, LAZY_REASON, settings.revision), {
         class: 'lazy', all: true, text: () => `Lazy pass: approve all ${waitingApprovals.length} waiting`,
         confirm: () => `Approve everything waiting on ${waitingApprovals.length} application(s) without reviewing it? Each is recorded as a lazy pass.` })) : null,
-    table(view === 'active' ? ['', 'Company', 'Role', 'Stage', 'Waiting on', 'Updated'] : view === 'held' ? ['Company', 'Role', 'Updated'] : ['Company', 'Role', 'Ended as', 'Stages', 'Updated'], items.map(item => {
+    table(view === 'active' ? ['', 'Company', 'Role', 'Stage', 'Waiting on', 'Updated'] : view === 'held' ? ['Company', 'Role', 'Updated', ''] : ['Company', 'Role', 'Ended as', 'Stages', 'Updated', ''], items.map(item => {
       const box = h('input', { type: 'checkbox', 'data-app': item.id, onchange: () => box.checked ? selected.add(item.id) : selected.delete(item.id) });
       const role = h('td', {}, h('a', { href: `#/app/${item.id}` }, item.title), item.location ? h('div', { class: 'muted' }, item.location) : null,
         item.priority ? h('div', { class: 'muted' }, item.priority.focus === 'pega' ? pill('Pega', 'good') : null, ' ',
           item.priority.employment ? h('span', { title: item.priority.employment.reason }, pill(item.priority.employment.kind === 'contract-to-hire' ? 'contract-to-hire' : 'contract/temporary', 'warn')) : null, ' ',
           item.priority.reasons.join(' · ')) : null);
       const stage = h('td', {}, pill(stageName(item.stage?.stage), item.needsYou ? 'warn' : ''), item.stage ? h('div', { class: 'muted' }, `since ${when(item.stage.enteredAt)}`) : null);
-      if (view === 'held') return h('tr', {}, h('td', {}, item.company), role, h('td', { class: 'muted' }, when(item.updatedAt)));
+      if (view === 'held') return h('tr', {}, h('td', {}, item.company), role, h('td', { class: 'muted' }, when(item.updatedAt)), h('td', {}, putBackButton(item)));
       return view === 'active'
         ? h('tr', { class: item.needsYou ? 'needs-you' : '' }, h('td', { class: 'check' }, box), h('td', {}, item.company), role, stage, h('td', {}, waitingLine(item)), h('td', { class: 'muted' }, when(item.updatedAt)))
-        : h('tr', {}, h('td', {}, item.company), role, stage, h('td', {}, item.stages), h('td', { class: 'muted' }, when(item.updatedAt)));
+        : h('tr', {}, h('td', {}, item.company), role, stage, h('td', {}, item.stages), h('td', { class: 'muted' }, when(item.updatedAt)), h('td', {}, putBackButton(item)));
     })),
   ];
 }
@@ -385,7 +390,9 @@ async function applicationPage(id) {
       open && !agent && advice.options.length ? h('label', { class: 'inline', title: advice.reason }, 'Résumé kind ', targetSelect) : null,
       open && !agent ? h('button', { disabled: !advice.options.length || undefined, title: advice.options.length ? advice.reason : 'Import a career library with targeted templates first',
         onclick: () => void act('Tailoring started', () => api(`/api/work/${id}/tailor`, { target: targetSelect.value })) }, item.selectedResumeId ? 'Tailor again' : 'Tailor résumé') : null,
-      open ? h('button', { onclick: () => { const reason = prompt('Reason for skipping?'); if (reason !== null) void act('Skipped', () => skipItem(item, reason || 'Skipped')); } }, 'Skip') : null),
+      open && item.state !== 'held' && !SENT.includes(item.state) ? h('button', { title: 'Don\'t apply: stops any work, cancels an unsent filled form and moves it to History (Put back undoes it)',
+        onclick: () => { const reason = prompt('Reason for skipping?'); if (reason !== null) void act('Skipped', () => skipItem(item, reason || 'Skipped')); } }, 'Skip') : null,
+      !open || item.state === 'held' ? putBackButton(item) : null),
 
     item.waiting.length ? h('div', { class: 'card attention' }, h('h3', {}, 'Waiting on you'),
       item.waiting.map(entry => h('div', { class: 'row' }, pill(entry.kind.replace('-', ' '), 'warn'), entry.detail,
