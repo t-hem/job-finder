@@ -201,6 +201,7 @@ test("5b. a résumé long enough for two pages keeps each heading with its posit
         positions: [{ title: "Engineer", dates: "Jan 2020–Jan 2021" }], items: items.slice(group * 10, group * 10 + 10).map((_, index) => group * 10 + index) })) }] });
   // Each group: a block that may not break (heading, positions, context, first bullet), then the rest.
   assert.equal((html.match(/<div class="keep">/g) ?? []).length, 4);
+  assert.match(html, /<div class="keep"><h2>Professional Experience<\/h2><div class="org"><strong>Employer 0<\/strong>/, "the section heading stays with the first engagement");
   assert.match(html, /<div class="keep"><div class="org"><strong>Employer 1<\/strong><\/div><div class="entry position">.*?<\/div><\/div><p class="note">Context line\.<\/p><ul><li>Accomplishment number 10 /);
   assert.match(html, /\.keep \{ break-inside: avoid; page-break-inside: avoid; \}/);
   assert.equal((html.match(/<li>/g) ?? []).length, 40);

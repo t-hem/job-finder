@@ -529,9 +529,9 @@ layout version and kept in `resume_files` (keyed by the SHA-256 of its bytes); t
 manifest records it as `resumeFile`, and the send uploads those exact bytes. Without a configured
 browser the plain text is uploaded, as before. `GET /api/resumes/:id/pdf` shows it (the "View PDF"
 link on an application), and `/api/status` reports `pdf: true` when a browser is configured.
-Each engagement's or project's heading, positions, context and first bullet are kept on one page;
+Each engagement's or project's heading, positions, context and first bullet are kept on one page, and a section heading is kept with what follows it;
 the rest of its bullets may continue on the next. Changing the layout bumps `RESUME_LAYOUT`
-(now `pdf-4`), so a new PDF is made rather than an older cached one reused.
+(now `pdf-5`), so a new PDF is made rather than an older cached one reused.
 
 ## Stage prompts and agent stages
 

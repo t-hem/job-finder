@@ -14,7 +14,7 @@ import { linkText, type ExperienceGroup, type StructuredResume } from "./resume.
  * A PDF is made once per résumé text and layout version and stored in `resume_files`, keyed
  * by the SHA-256 of its bytes, so a send uploads exactly the file the review was made with.
  */
-export const RESUME_LAYOUT = "pdf-4";
+export const RESUME_LAYOUT = "pdf-5";
 export const PDF_MIME = "application/pdf";
 
 const escape = (text: string): string => text.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
@@ -40,7 +40,7 @@ function entry(line: string): string {
  * development") and its public link on the right, then its summary and technologies. The
  * heading and the first bullet are kept together on a page; the rest may flow on.
  */
-function group(entryGroup: ExperienceGroup, items: string[]): string {
+function group(entryGroup: ExperienceGroup, items: string[], lead = ""): string {
   const head: string[] = [];
   const [only] = entryGroup.positions;
   if (entryGroup.kind === "project") {
@@ -59,7 +59,7 @@ function group(entryGroup: ExperienceGroup, items: string[]): string {
   if (entryGroup.summary) head.push(`<p class="summary">${escape(entryGroup.summary)}</p>`);
   if (entryGroup.technologies?.length) head.push(`<p class="tech">Technologies: ${escape(entryGroup.technologies.join(", "))}</p>`);
   const [first, ...rest] = items;
-  const kept = `<div class="keep">${head.join("")}${first !== undefined ? `<ul><li>${escape(first)}</li></ul>` : ""}</div>`;
+  const kept = `<div class="keep">${lead}${head.join("")}${first !== undefined ? `<ul><li>${escape(first)}</li></ul>` : ""}</div>`;
   return `<div class="group">${kept}${rest.length ? `<ul class="more">${rest.map(text => `<li>${escape(text)}</li>`).join("")}</ul>` : ""}</div>`;
 }
 
@@ -74,10 +74,14 @@ export function resumeHtml(resume: StructuredResume): string {
   body.push("</header>");
   for (const section of resume.sections) {
     if (!section.lines.length && !section.groups?.length) continue;
-    body.push(`<section><h2>${escape(section.title)}</h2>`);
+    // A section heading never ends a page: it is kept with the section's first block.
+    const title = `<h2>${escape(section.title)}</h2>`;
+    const blocks: string[] = [];
+    body.push("<section>");
     if (section.groups) {
-      for (const entryGroup of section.groups) body.push(group(entryGroup, entryGroup.items.map(index => section.items![index]!.text)));
+      section.groups.forEach((entryGroup, index) => body.push(group(entryGroup, entryGroup.items.map(item => section.items![item]!.text), index === 0 ? title : "")));
     } else if (section.items?.length) {
+      body.push(title);
       let header: string | null | undefined;
       let open = false;
       section.items.forEach(item => {
@@ -93,16 +97,17 @@ export function resumeHtml(resume: StructuredResume): string {
       });
       if (open) body.push("</ul>");
     } else if (section.lines.length === 1 && !section.lines[0]!.includes(" | ")) {
-      body.push(`<p>${escape(section.lines[0]!)}</p>`);
+      blocks.push(`<p>${escape(section.lines[0]!)}</p>`);
     } else if (section.lines.every(line => line.includes(" | ") || DATE.test(line))) {
       // Employment, education, certifications: one entry per line.
-      for (const line of section.lines) body.push(entry(line));
+      for (const line of section.lines) blocks.push(entry(line));
     } else if (section.lines.every(line => line.length <= 40)) {
       // Short values (skills listed one by one) read as one line, not a long list.
-      body.push(`<p>${section.lines.map(escape).join(" · ")}</p>`);
+      blocks.push(`<p>${section.lines.map(escape).join(" · ")}</p>`);
     } else {
-      body.push(`<ul>${section.lines.map(line => `<li>${escape(line)}</li>`).join("")}</ul>`);
+      blocks.push(`<ul>${section.lines.map(line => `<li>${escape(line)}</li>`).join("")}</ul>`);
     }
+    if (blocks.length) body.push(`<div class="keep">${title}${blocks[0]}</div>`, ...blocks.slice(1));
     body.push("</section>");
   }
   return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>${escape(resume.heading.name)} — Résumé</title><style>
