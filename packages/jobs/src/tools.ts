@@ -1,6 +1,6 @@
 import { AppError } from "./errors.js";
 import { Library, type BulletRevision, type ProfileRevision, type TemplateRevision, type TemplateSection } from "./library.js";
-import { autoPick, buildStructured, rankBullets, renderText, type ResumeSection, type SelectedBullet, type StructuredResume } from "./resume.js";
+import { autoPick, autoPlan, buildStructured, destinationOf, rankBullets, renderText, templateBudget, type ResumeSection, type SelectedBullet, type StructuredResume } from "./resume.js";
 import { bulletMeta, eligibility, eligibleFor, templateTarget } from "./eligibility.js";
 
 type BulletSection = Extract<TemplateSection, { type: "bullets" }>;
@@ -57,7 +57,21 @@ export class DraftState {
     if (!ids) return [];
     return ids.map(id => this.bullets.find(bullet => bullet.id === id)!);
   }
-  select(sectionId: string, bulletId: string): BulletRevision[] {
+  /** Whether the template routes bullets by source (Professional Experience, Independent Engineering Projects). */
+  routed(): boolean { return this.bulletSections().some(section => section.layout); }
+  /** The section a bullet goes in. */
+  destination(bullet: BulletRevision): string | null { return destinationOf(this.template, bullet); }
+  /** Bullets still allowed under the template's shared budget. */
+  remaining(): number { return templateBudget(this.template) - [...this.selection.values()].reduce((sum, ids) => sum + ids.length, 0); }
+  select(sectionId: string | undefined, bulletId: string): BulletRevision[] {
+    const found = this.bullets.find(entry => entry.bulletId === bulletId);
+    // With routed sections the bullet's source decides its section; naming another is refused.
+    if (sectionId === undefined) {
+      if (!found) throw new AppError("unknown_bullet", `Bullet ${bulletId} is not part of this profile revision`);
+      const destination = this.destination(found);
+      if (!destination) throw new AppError("wrong_section", `Bullet ${bulletId} has no section in this template`);
+      sectionId = destination;
+    }
     const section = this.section(sectionId);
     if (section.type !== "bullets") throw new AppError("unknown_section", `Section ${sectionId} does not accept bullets`);
     const bullet = this.bullets.find(entry => entry.bulletId === bulletId);
@@ -70,7 +84,10 @@ export class DraftState {
     if (ids.includes(bullet.id)) throw new AppError("duplicate_bullet", `Bullet ${bulletId} is already selected in ${sectionId}`);
     const elsewhere = [...this.selection].find(([other, chosen]) => other !== sectionId && chosen.includes(bullet.id));
     if (elsewhere) throw new AppError("duplicate_bullet", `Bullet ${bulletId} is already selected in ${elsewhere[0]}; a bullet appears once per résumé`);
+    if (section.layout && this.destination(bullet) !== sectionId)
+      throw new AppError("wrong_section", `Bullet ${bulletId} belongs in ${this.destination(bullet) ?? "no section of this template"}, not ${sectionId}`);
     if (ids.length >= section.limit) throw new AppError("slot_limit", `Section ${sectionId} already has its ${section.limit} bullets`);
+    if (this.remaining() <= 0) throw new AppError("slot_limit", `The résumé already has its ${templateBudget(this.template)} bullets`);
     this.selection.set(sectionId, [...ids, bullet.id]);
     return this.selectionFor(sectionId);
   }
@@ -87,6 +104,9 @@ export class DraftState {
   private pick(section: BulletSection, used: Set<string>): BulletRevision[] {
     const chosen = this.selection.get(section.id);
     if (chosen) return chosen.map(id => this.bullets.find(bullet => bullet.id === id)!);
+    // Routed sections: once anything is chosen the choice is the agent's, and an untouched
+    // section stays empty; with nothing chosen, the whole template is planned automatically.
+    if (this.routed()) return this.selection.size ? [] : autoPlan(this.bullets, { title: this.jobTitle, descriptionText: this.descriptionText }, this.template, this.target).get(section.id) ?? [];
     const explicit = new Set([...this.selection.values()].flat().map(id => this.bullets.find(bullet => bullet.id === id)!.bulletId));
     return autoPick(this.bullets, { title: this.jobTitle, descriptionText: this.descriptionText }, section.limit, this.target, new Set([...used, ...explicit]));
   }
@@ -122,7 +142,7 @@ export const TOOLS: Record<string, ScopedTool> = {
     },
   },
   find_bullets: {
-    id: "find_bullets", version: "2", description: "Find the bullets eligible for this run's target, most relevant first, with each one's source, role, dates, evidence and whether its figures are approximate. Optionally filtered by tags.",
+    id: "find_bullets", version: "2", description: "Find the bullets eligible for this run's target, most relevant first, with each one's source, role, dates, evidence, whether its figures are approximate, the section it goes in and whether it is already selected; for a template with a shared budget, also how many bullets remain. Optionally filtered by tags.",
     run(draft, args) {
       const tags = list(args["tags"], "tags").map(tag => tag.toLowerCase());
       const limit = args["limit"] === undefined ? 20 : Number(args["limit"]);
@@ -131,18 +151,24 @@ export const TOOLS: Record<string, ScopedTool> = {
         .filter(entry => tags.length === 0 || entry.tags.some(tag => tags.includes(tag.toLowerCase())))
         .sort((a, b) => b.score - a.score || a.bulletId.localeCompare(b.bulletId));
       const byId = new Map(draft.pool().map(bullet => [bullet.id, bullet]));
-      return ranked.slice(0, limit).map(entry => {
+      const found = ranked.slice(0, limit).map(entry => {
         const meta = bulletMeta(byId.get(entry.revisionId)!);
-        return { ...entry, source: meta.source, approximateFigures: meta.approximateMetrics, evidence: meta.evidence };
+        return { ...entry, source: meta.source, approximateFigures: meta.approximateMetrics, evidence: meta.evidence,
+          section: draft.destination(byId.get(entry.revisionId)!), selected: draft.bulletSections().some(section => draft.selectionFor(section.id).some(bullet => bullet.id === entry.revisionId)) };
       });
+      // Routed templates also say how many bullets are left to place.
+      return draft.routed() ? { bullets: found, remaining: draft.remaining() } : found;
     },
   },
   select_bullet: {
-    id: "select_bullet", version: "1", description: "Place one existing bullet revision into a template bullet section.",
+    id: "select_bullet", version: "2", description: "Place one existing bullet into the résumé, after those already chosen for its group. Bullets print in the order you select them, so select each group's strongest first. sectionId may be left out: the bullet's source decides its section (employment in Professional Experience, projects in Independent Engineering Projects).",
     run(draft, args) {
       const sectionId = args["sectionId"], bulletId = args["bulletId"];
-      if (typeof sectionId !== "string" || typeof bulletId !== "string") throw new AppError("invalid_tool_input", "sectionId and bulletId are required");
-      return { sectionId, bullets: draft.select(sectionId, bulletId).map(bullet => ({ bulletId: bullet.bulletId, revisionId: bullet.id, prose: bullet.prose })) };
+      if ((sectionId !== undefined && typeof sectionId !== "string") || typeof bulletId !== "string") throw new AppError("invalid_tool_input", "bulletId is required; sectionId, when given, is a section id");
+      const bullets = draft.select(sectionId as string | undefined, bulletId);
+      const placed = sectionId as string | undefined ?? draft.bulletSections().find(section => draft.selectionFor(section.id).some(bullet => bullet.bulletId === bulletId))!.id;
+      return { sectionId: placed, bullets: bullets.map(bullet => ({ bulletId: bullet.bulletId, revisionId: bullet.id, prose: bullet.prose })),
+        ...(draft.routed() ? { remaining: draft.remaining() } : {}) };
     },
   },
   order_sections: {

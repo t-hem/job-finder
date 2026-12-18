@@ -177,7 +177,7 @@ test("only confirmed facts are printed, nothing is padded, and bullets are group
   const sparse = posting({ title: "Office Manager", text: "Manage the office calendar and supplies." }, 2);
   const thin = renderer.render({ jobSnapshotId: sparse.snapshotId, profileRevisionId: profile.id, templateRevisionId: templateFor("software").id });
   assert.equal(thin.selectedBullets.length, 0);
-  assert.ok(thin.structured.missing.some(entry => /5 of 5 bullet slots unfilled/.test(entry)), "the shortfall is reported to the operator");
+  assert.ok(!thin.structured.missing.some(entry => /bullet slots/.test(entry)), "a limit is a ceiling: unused capacity is not reported as missing");
   assert.doesNotMatch(thin.text, /SELECTED EXPERIENCE/);
   // Employment groups keep their real roles and dates, newest first.
   const pega = posting(PEGA_POSTING, 3);

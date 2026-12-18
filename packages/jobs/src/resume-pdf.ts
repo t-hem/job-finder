@@ -4,7 +4,7 @@ import puppeteer from "puppeteer-core";
 import { AppError } from "./errors.js";
 import { CHROME_ARGS } from "./browser.js";
 import { hashKey } from "./texts.js";
-import type { ExperienceGroup, StructuredResume } from "./resume.js";
+import { linkText, type ExperienceGroup, type StructuredResume } from "./resume.js";
 
 /**
  * The résumé as a document: the structured résumé laid out as a one-column page (name and
@@ -14,7 +14,7 @@ import type { ExperienceGroup, StructuredResume } from "./resume.js";
  * A PDF is made once per résumé text and layout version and stored in `resume_files`, keyed
  * by the SHA-256 of its bytes, so a send uploads exactly the file the review was made with.
  */
-export const RESUME_LAYOUT = "pdf-3";
+export const RESUME_LAYOUT = "pdf-4";
 export const PDF_MIME = "application/pdf";
 
 const escape = (text: string): string => text.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
@@ -35,28 +35,36 @@ function entry(line: string): string {
 }
 
 /**
- * An employer or project in the experience section: the name (and place) as a heading, one row
- * per position with its dates on the right, then a note or a project's summary. A project with
- * a single undated role ("Independent project") reads as one line.
+ * An engagement or project. An engagement: the name and place, one row per position with its
+ * dates on the right, then its context. A project: the name (with a status such as "in
+ * development") and its public link on the right, then its summary and technologies. The
+ * heading and the first bullet are kept together on a page; the rest may flow on.
  */
 function group(entryGroup: ExperienceGroup, items: string[]): string {
-  const out: string[] = [];
+  const head: string[] = [];
   const [only] = entryGroup.positions;
-  if (!entryGroup.location && entryGroup.positions.length === 1 && !only!.dates) {
-    out.push(`<div class="org"><strong>${escape(entryGroup.name)}</strong> <span class="role">— ${escape(only!.title)}</span></div>`);
+  if (entryGroup.kind === "project") {
+    const status = entryGroup.status ? ` <span class="role">(${escape(entryGroup.status)})</span>` : "";
+    const link = entryGroup.link ? `<div class="when link">${escape(linkText(entryGroup.link))}</div>` : "";
+    head.push(`<div class="entry org"><div class="what"><strong>${escape(entryGroup.name)}</strong>${status}</div>${link}</div>`);
+  } else if (!entryGroup.location && entryGroup.positions.length === 1 && !only!.dates) {
+    // A legacy project group: one undated role reads as one line.
+    head.push(`<div class="org"><strong>${escape(entryGroup.name)}</strong> <span class="role">— ${escape(only!.title)}</span></div>`);
   } else {
-    if (entryGroup.name) out.push(`<div class="org"><strong>${escape(entryGroup.name)}</strong>${entryGroup.location ? ` <span class="place">— ${escape(entryGroup.location)}</span>` : ""}</div>`);
+    if (entryGroup.name) head.push(`<div class="org"><strong>${escape(entryGroup.name)}</strong>${entryGroup.location ? ` <span class="place">— ${escape(entryGroup.location)}</span>` : ""}</div>`);
     for (const position of entryGroup.positions)
-      out.push(`<div class="entry position"><div class="what">${escape(position.title)}</div>${position.dates ? `<div class="when">${escape(position.dates)}</div>` : ""}</div>`);
+      head.push(`<div class="entry position"><div class="what">${escape(position.title)}</div>${position.dates ? `<div class="when">${escape(position.dates)}</div>` : ""}</div>`);
   }
-  if (entryGroup.note) out.push(`<p class="note">${escape(entryGroup.note)}</p>`);
-  if (entryGroup.summary) out.push(`<p class="summary">${escape(entryGroup.summary)}</p>`);
-  if (items.length) out.push(`<ul>${items.map(text => `<li>${escape(text)}</li>`).join("")}</ul>`);
-  return `<div class="group">${out.join("")}</div>`;
+  if (entryGroup.note) head.push(`<p class="note">${escape(entryGroup.note)}</p>`);
+  if (entryGroup.summary) head.push(`<p class="summary">${escape(entryGroup.summary)}</p>`);
+  if (entryGroup.technologies?.length) head.push(`<p class="tech">Technologies: ${escape(entryGroup.technologies.join(", "))}</p>`);
+  const [first, ...rest] = items;
+  const kept = `<div class="keep">${head.join("")}${first !== undefined ? `<ul><li>${escape(first)}</li></ul>` : ""}</div>`;
+  return `<div class="group">${kept}${rest.length ? `<ul class="more">${rest.map(text => `<li>${escape(text)}</li>`).join("")}</ul>` : ""}</div>`;
 }
 
 /** A contact value as shown: links without their scheme or "www.". */
-const contactText = (value: string): string => value.replace(/^https?:\/\//i, "").replace(/^www\./i, "").replace(/\/$/, "");
+const contactText = linkText;
 
 /** The résumé as a self-contained HTML page (no scripts, no external resources). */
 export function resumeHtml(resume: StructuredResume): string {
@@ -120,6 +128,12 @@ p { margin: 0 0 3pt; }
 .entry.position { margin-top: 1pt; }
 .entry.position .what { font-style: italic; }
 .note { color: #444; font-size: 9.5pt; margin: 1pt 0 1pt; }
+.tech { color: #333; font-size: 9.5pt; margin: 1pt 0 1pt; }
+.entry.org { margin-top: 0; }
+.when.link { font-size: 9pt; color: #1f3a5f; }
+.keep { break-inside: avoid; page-break-inside: avoid; }
+.keep ul { margin-bottom: 0; }
+ul.more { margin-top: 0; }
 ul { margin: 2pt 0 2pt; padding-left: 14pt; }
 li { margin: 0 0 2pt; break-inside: avoid; page-break-inside: avoid; }
 </style></head><body>${body.join("\n")}</body></html>`;

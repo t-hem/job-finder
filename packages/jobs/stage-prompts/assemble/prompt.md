@@ -25,14 +25,24 @@ bullet you name that is not eligible is refused.
 
 Procedure:
 0. Call `get_task` to read the posting and the rules for this run.
-1. Call `list_templates` to see the pinned template, its target and its sections.
+1. Call `list_templates` to see the pinned template, its target, its sections and their order.
+   Employment bullets go in Professional Experience and project bullets in Independent
+   Engineering Projects; the sections share one bullet budget (`bulletBudget`).
 2. Call `find_bullets` (optionally with tags drawn from the posting). Each result carries its
-   source, role, dates, whether its figures are approximate, and the operator's evidence.
-3. Call `select_bullet` for the bullets that genuinely fit the posting. A section's limit is
-   a maximum, not a quota: leave slots empty rather than use weak or irrelevant bullets.
-   A bullet appears once per résumé.
-4. Call `order_sections` only if the template's order is clearly wrong for this posting.
-5. Call `render_preview` to check the result. The server groups bullets under their employer
-   or project and orders them; missing facts stay missing and are reported to the operator.
+   source, role, dates, whether its figures are approximate, the operator's evidence, the
+   section it goes in and whether it is already selected; the reply says how many bullets
+   remain under the budget.
+3. Call `select_bullet` for the bullets that genuinely fit the posting. Its section follows
+   from its source, so `sectionId` may be left out. The budget is a ceiling, not a quota:
+   there is no minimum per employer or project, and an unused slot is better than a weak or
+   irrelevant bullet. A bullet appears once per résumé.
+   Bullets print in the order you select them within their employer or project: select each
+   group's bullet that best explains its relevance to the posting first, then the specific
+   contributions and results. Employers are listed newest first and projects by relevance;
+   you do not need to order those.
+4. Leave the section order as the template sets it. Call `order_sections` only if the order
+   is clearly wrong for this posting.
+5. Call `render_preview` to check the result. Every employer is listed with its positions and
+   dates whether or not you chose a bullet for it; a project appears only with a bullet.
 6. Call `finalize_resume`. It submits the draft as the run's result; if it reports a
    problem, fix the draft and call it again.

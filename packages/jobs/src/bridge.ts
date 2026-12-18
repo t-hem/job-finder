@@ -39,7 +39,7 @@ export const STAGE_TOOLS: Record<BridgeStage, BridgeTool[]> = {
     { name: "find_bullets", description: TOOLS["find_bullets"]!.description,
       inputSchema: obj({ tags: { ...strings, description: "Only bullets carrying one of these tags" }, limit: { type: "integer", minimum: 1, maximum: 50 } }) },
     { name: "select_bullet", description: TOOLS["select_bullet"]!.description,
-      inputSchema: obj({ sectionId: { type: "string" }, bulletId: { type: "string" } }, ["sectionId", "bulletId"]) },
+      inputSchema: obj({ sectionId: { type: "string", description: "Optional: the bullet's source decides its section" }, bulletId: { type: "string" } }, ["bulletId"]) },
     { name: "order_sections", description: TOOLS["order_sections"]!.description,
       inputSchema: obj({ order: { ...strings, description: "Every template section id exactly once" } }, ["order"]) },
     { name: "render_preview", description: TOOLS["render_preview"]!.description, inputSchema: obj() },

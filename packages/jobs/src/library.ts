@@ -18,15 +18,19 @@ export type ProfileData = {
   facts: Fact[];
   suggestions: Fact[];
   /**
-   * Where you worked, for a résumé's experience section: each employer once, with its
-   * positions and dates (a contract that became employment is two positions under one
-   * employer) and an optional note. `matches` names the employers bullets use for it
-   * ("JPMorgan Chase", a staffing firm placed there…); the employer's own name always matches.
+   * Your work engagements, for a résumé's Professional Experience: each employer or client
+   * once, with a stable `id`, its positions and dates (a contract that became employment is
+   * two positions under one engagement) and optional verified `context`, printed once under
+   * the positions. Employment bullets name their engagement in `filters.engagement`; `matches`
+   * lists employer names an older bullet without one may use.
    */
   experience?: ExperienceEntry[];
+  /** Independent projects' public details: the approved name, a short description, technologies, a public link, a status. */
+  projects?: ProjectEntry[];
 };
 export type ExperiencePosition = { title: string; start: string | null; end: string | null };
-export type ExperienceEntry = { employer: string; location: string | null; matches: string[]; positions: ExperiencePosition[]; note: string | null };
+export type ExperienceEntry = { id: string; employer: string; location: string | null; matches: string[]; positions: ExperiencePosition[]; context: string | null };
+export type ProjectEntry = { id: string; name: string; summary: string | null; technologies: string[]; link: string | null; status: string | null };
 export type BulletInput = {
   bulletId: string; prose: string; tags: string[];
   /** Structured, non-prose context (employer, role, dates) used for ordering/evidence. */
@@ -36,10 +40,16 @@ export type TemplateSection =
   | { id: string; title: string; type: "facts"; factKeys: string[]; optional?: boolean }
   | { id: string; title: string; type: "tags" }
   | { id: string; title: string; type: "bullets"; limit: number; order?: "most-relevant" | "as-listed";
-      /** "experience": every employer in the profile's experience with its positions, the bullets picked for it underneath, then projects. */
-      layout?: "experience" };
-/** `target` names the kind of résumé (pega, software, ai…) whose bullets the template may use. */
-export type TemplateData = { name: string; target?: string; sections: TemplateSection[] };
+      /**
+       * "experience": employment bullets only, under every engagement in the profile with its
+       * positions. "projects": project bullets only, under each selected project.
+       */
+      layout?: "experience" | "projects" };
+/**
+ * `target` names the kind of résumé (pega, software, ai…) whose bullets the template may use.
+ * `bulletBudget` is one ceiling shared by all its bullet sections (each may still set its own).
+ */
+export type TemplateData = { name: string; target?: string; bulletBudget?: number; sections: TemplateSection[] };
 
 export type ProfileRevision = { id: string; profileId: string; revision: number; data: ProfileData; evidence: unknown; createdAt: string };
 export type BulletRevision = { id: string; bulletId: string; revision: number; profileRevisionId: string; prose: string; tags: string[]; filters: Record<string, unknown>; evidence: unknown; createdAt: string };
@@ -67,6 +77,7 @@ export function validateProfileData(input: unknown): ProfileData {
     });
   };
   const experience = validateExperience(value["experience"]);
+  const projects = validateProjects(value["projects"]);
   return {
     contact: { name, email: clean(contact["email"], 320), phone: clean(contact["phone"], 64), location: clean(contact["location"], 200), links },
     summary: clean(value["summary"], 4000),
@@ -74,13 +85,39 @@ export function validateProfileData(input: unknown): ProfileData {
     suggestions: facts(value["suggestions"], "suggestions", false),
     // Left out when absent, so a profile without it reads exactly as before.
     ...(experience ? { experience } : {}),
+    ...(projects ? { projects } : {}),
   };
+}
+
+export const slugOf = (name: string): string => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+const ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+function validateProjects(input: unknown): ProjectEntry[] | null {
+  if (input === undefined || input === null) return null;
+  if (!Array.isArray(input)) throw new AppError("invalid_profile", "projects must be an array");
+  const seen = new Set<string>();
+  return input.map((entry, index): ProjectEntry => {
+    const value = asRecord(entry), at = `projects[${index}]`;
+    const name = clean(value["name"], 200);
+    if (!name) throw new AppError("invalid_profile", `${at} needs a name`);
+    const id = value["id"] === undefined ? slugOf(name) : clean(value["id"], 64);
+    if (!id || !ID.test(id)) throw new AppError("invalid_profile", `${at}.id must be a lowercase slug`);
+    if (seen.has(id)) throw new AppError("invalid_profile", `Project id ${id} is used twice`);
+    seen.add(id);
+    const link = clean(value["link"], 500);
+    if (link && !/^https:\/\/[^\s]+$/.test(link)) throw new AppError("invalid_profile", `${at}.link must be an https address`);
+    const technologies = value["technologies"] === undefined ? [] : Array.isArray(value["technologies"])
+      ? value["technologies"].map(item => clean(item, 80)).filter((item): item is string => Boolean(item))
+      : (() => { throw new AppError("invalid_profile", `${at}.technologies must be a list`); })();
+    return { id, name, summary: clean(value["summary"], 1000), technologies, link, status: clean(value["status"], 80) };
+  });
 }
 
 const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
 function validateExperience(input: unknown): ExperienceEntry[] | null {
   if (input === undefined || input === null) return null;
   if (!Array.isArray(input)) throw new AppError("invalid_profile", "experience must be an array");
+  const seen = new Set<string>();
   return input.map((entry, index): ExperienceEntry => {
     const value = asRecord(entry), at = `experience[${index}]`;
     const employer = clean(value["employer"], 200);
@@ -100,8 +137,19 @@ function validateExperience(input: unknown): ExperienceEntry[] | null {
       if (!title) throw new AppError("invalid_profile", `${field} needs a title`);
       return { title, start: month(position["start"], `${field}.start`), end: month(position["end"], `${field}.end`) };
     });
-    return { employer, location: clean(value["location"], 200), matches, positions, note: clean(value["note"], 500) };
+    const id = value["id"] === undefined ? slugOf(employer) : clean(value["id"], 64);
+    if (!id || !ID.test(id)) throw new AppError("invalid_profile", `${at}.id must be a lowercase slug`);
+    if (seen.has(id)) throw new AppError("invalid_profile", `Engagement id ${id} is used twice`);
+    seen.add(id);
+    // `note` was this field's first name.
+    return { id, employer, location: clean(value["location"], 200), matches, positions, context: clean(value["context"] ?? value["note"], 500) };
   });
+}
+
+/** An engagement as stored, filling what a profile saved before ids and context existed. */
+export function engagementOf(entry: Partial<ExperienceEntry> & { employer: string; note?: string | null }): ExperienceEntry {
+  return { id: entry.id ?? slugOf(entry.employer), employer: entry.employer, location: entry.location ?? null, matches: entry.matches ?? [],
+    positions: entry.positions ?? [], context: entry.context ?? entry.note ?? null };
 }
 
 export function validateTemplateData(input: unknown): TemplateData {
@@ -111,6 +159,8 @@ export function validateTemplateData(input: unknown): TemplateData {
   if (!name) throw new AppError("invalid_template", "Template name is required");
   if (!Array.isArray(sections) || sections.length === 0) throw new AppError("invalid_template", "Template needs at least one section");
   const target = value["target"] === undefined || value["target"] === null ? undefined : clean(value["target"], 40);
+  const budget = value["bulletBudget"] === undefined || value["bulletBudget"] === null ? undefined : Number(value["bulletBudget"]);
+  if (budget !== undefined && (!Number.isSafeInteger(budget) || budget < 1 || budget > 50)) throw new AppError("invalid_template", "bulletBudget must be 1–50");
   if (target === null || (target !== undefined && !/^[a-z0-9-]+$/.test(target))) throw new AppError("invalid_template", "target must be a lowercase slug such as pega, software or ai");
   const seen = new Set<string>();
   const validated: TemplateSection[] = sections.map((entry, index): TemplateSection => {
@@ -126,16 +176,20 @@ export function validateTemplateData(input: unknown): TemplateData {
     }
     if (type === "tags") return { id, title, type: "tags" };
     if (type === "bullets") {
-      const limit = Number(section["limit"] ?? 0);
+      // With a shared budget a section's own limit is optional (it defaults to the budget).
+      const limit = Number(section["limit"] ?? budget ?? 0);
       if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50) throw new AppError("invalid_template", `sections[${index}].limit must be 1–50`);
-      if (section["layout"] !== undefined && section["layout"] !== null && section["layout"] !== "experience")
-        throw new AppError("invalid_template", `sections[${index}].layout must be "experience" when given`);
+      const layout = section["layout"];
+      if (layout !== undefined && layout !== null && layout !== "experience" && layout !== "projects")
+        throw new AppError("invalid_template", `sections[${index}].layout must be "experience" or "projects" when given`);
       return { id, title, type: "bullets", limit, order: section["order"] === "as-listed" ? "as-listed" : "most-relevant",
-        ...(section["layout"] === "experience" ? { layout: "experience" as const } : {}) };
+        ...(layout === "experience" || layout === "projects" ? { layout } : {}) };
     }
     throw new AppError("invalid_template", `sections[${index}].type must be facts, tags or bullets`);
   });
-  return target ? { name, target, sections: validated } : { name, sections: validated };
+  for (const kind of ["experience", "projects"] as const)
+    if (validated.filter(section => section.type === "bullets" && section.layout === kind).length > 1) throw new AppError("invalid_template", `Only one ${kind} section per template`);
+  return { name, ...(target ? { target } : {}), ...(budget !== undefined ? { bulletBudget: budget } : {}), sections: validated };
 }
 
 export function validateBullets(input: unknown): BulletInput[] {
@@ -345,6 +399,7 @@ export class Library {
     });
     for (const profile of eligibility) if (profile.unclassified.length)
       warnings.push(`${profile.unclassified.length} bullet(s) of ${profile.profileId} have no targets or readiness and are held back: ${profile.unclassified.slice(0, 10).join(", ")}`);
+    for (const profile of this.profiles()) warnings.push(...groupingWarnings(profile, this.bullets(profile.id)));
     return { targets, eligibility, warnings };
   }
 
@@ -371,3 +426,28 @@ export type ImportSummary = {
   eligibility: { profileId: string; bullets: number; byTarget: { target: string; eligible: number; withheld: number }[]; unclassified: string[] }[];
   warnings: string[];
 };
+
+/**
+ * Employment bullets whose engagement cannot be told for certain, for the Library page: one
+ * naming an engagement the profile does not list, or one without `filters.engagement` whose
+ * employer name matches no engagement or several. Such a bullet still prints, under a heading
+ * of its own, until it is linked.
+ */
+export function groupingWarnings(profile: ProfileRevision, bullets: BulletRevision[]): string[] {
+  const entries = (profile.data.experience ?? []).map(entry => engagementOf(entry));
+  if (!entries.length) return [];
+  const unknown: string[] = [], unlinked: string[] = [], ambiguous: string[] = [];
+  for (const bullet of bullets) {
+    if (bullet.filters["kind"] !== "employment") continue;
+    const named = bullet.filters["engagement"];
+    if (typeof named === "string" && named) { if (!entries.some(entry => entry.id === named)) unknown.push(`${bullet.bulletId} (${named})`); continue; }
+    const employer = typeof bullet.filters["employer"] === "string" ? bullet.filters["employer"] as string : "";
+    const found = entries.filter(entry => [entry.employer, ...entry.matches].some(candidate => slugOf(candidate) === slugOf(employer)));
+    (found.length === 1 ? unlinked : found.length ? ambiguous : unknown).push(bullet.bulletId);
+  }
+  const warnings: string[] = [];
+  if (unknown.length) warnings.push(`${unknown.length} employment bullet(s) of ${profile.profileId} name no listed engagement and print under their own heading: ${unknown.slice(0, 10).join(", ")}`);
+  if (ambiguous.length) warnings.push(`${ambiguous.length} employment bullet(s) of ${profile.profileId} match several engagements; set filters.engagement: ${ambiguous.slice(0, 10).join(", ")}`);
+  if (unlinked.length) warnings.push(`${unlinked.length} employment bullet(s) of ${profile.profileId} are matched to an engagement by employer name only; set filters.engagement to be explicit: ${unlinked.slice(0, 10).join(", ")}`);
+  return warnings;
+}

@@ -5,7 +5,9 @@ import { event } from "./events.js";
 import { AppError } from "./errors.js";
 import { hashKey, ResumeTexts } from "./texts.js";
 import { containsTerm } from "./terms.js";
-import { Library, type BulletRevision, type ProfileRevision, type TemplateRevision, type ExperienceEntry } from "./library.js";
+import { Library, engagementOf, slugOf, type BulletRevision, type ExperienceEntry, type ExperiencePosition, type ProfileRevision, type ProjectEntry, type TemplateRevision, type TemplateSection } from "./library.js";
+
+type BulletSection = Extract<TemplateSection, { type: "bullets" }>;
 import { bulletMeta, eligibility, templateTarget, withdrawnBullets, type BulletSource } from "./eligibility.js";
 
 /** Deterministic, explainable bullet selection. Model-driven tailoring is a later stage. */
@@ -20,12 +22,15 @@ export type ResumeItem = { revisionId: string; bulletId: string; sourceId: strin
   /** A project's one-line description, printed under its header: from a confirmed `project_summary:<project>` fact. */
   summary?: string | null };
 /**
- * One employer or project in an experience section: its heading (name, location, each
- * position with its dates, a note, a project's summary) and the indexes into `items` of the
- * bullets printed under it. An employer is listed even when no bullet was picked for it.
+ * One engagement or project in a Professional Experience or Independent Engineering Projects
+ * section: its heading (name, location, each position with its dates, verified context — kept
+ * as `note` — or a project's summary, technologies, link and status) and the indexes into
+ * `items` of the bullets printed under it. An engagement is listed even when no bullet was
+ * picked for it; a project only when one was.
  */
-export type ExperienceGroup = { sourceId: string | null; name: string; location: string | null;
-  positions: { title: string; dates: string | null }[]; note: string | null; summary: string | null; items: number[] };
+export type ExperienceGroup = { kind?: "engagement" | "project"; sourceId: string | null; name: string; location: string | null;
+  positions: { title: string; dates: string | null }[]; note: string | null; summary: string | null;
+  link?: string | null; technologies?: string[]; status?: string | null; items: number[] };
 export type ResumeSection = { id: string; title: string; lines: string[]; items?: ResumeItem[]; groups?: ExperienceGroup[] };
 export type StructuredResume = {
   jobSnapshotId: string; profileRevisionId: string; templateRevisionId: string;
@@ -132,6 +137,9 @@ export function buildStructured(input: {
   const sections: ResumeSection[] = [];
   const selectedBullets: SelectedBullet[] = [];
   const used = new Set<string>();
+  // One ceiling across all bullet sections when the template sets one.
+  const budget = templateBudget(input.template);
+  let spent = 0;
   // Only facts the operator confirmed are printed; suggestions never are.
   const facts = input.profile.data.facts.filter(fact => fact.verified === true);
   // `project_summary:<project>` facts describe a project once, under its header (the key's
@@ -169,20 +177,25 @@ export function buildStructured(input: {
           if (!verdict.eligible) throw new AppError("ineligible_bullet", `Bullet ${bullet.bulletId} cannot be used in a ${target} résumé: ${verdict.reason}`);
         }
         if (used.has(bullet.bulletId)) throw new AppError("duplicate_bullet", `Bullet ${bullet.bulletId} is used twice in this résumé`);
+        const destination = destinationOf(input.template, bullet);
+        if (section.layout && destination !== section.id)
+          throw new AppError("wrong_section", `Bullet ${bullet.bulletId} belongs in ${destination ?? "no section of this template"}, not ${section.id}`);
         used.add(bullet.bulletId);
       }
-      const arranged = arrange(picked, job);
-      const experience = section.layout === "experience" ? experienceGroups(arranged, input.profile.data.experience ?? [], projectSummaries) : null;
-      const chosen = experience?.chosen ?? arranged;
+      if ((spent += picked.length) > budget) throw new AppError("slot_limit", `The template's bullet sections share ${budget} bullets; this résumé has ${spent}`);
+      // A layout section keeps the chosen order (the agent's, or relevance when chosen automatically).
+      const layout = section.layout === "experience" ? engagementGroups(picked, input.profile.data.experience ?? [])
+        : section.layout === "projects" ? projectGroups(picked, job, input.profile.data.projects ?? [], projectSummaries) : null;
+      const chosen = layout?.chosen ?? arrange(picked, job);
       const ranked = new Map(rankBullets(chosen, job).map(entry => [entry.revisionId, entry]));
       selectedBullets.push(...chosen.map(bullet => ranked.get(bullet.id)!));
-      if (chosen.length < section.limit) missing.push(`${section.title}: ${section.limit - chosen.length} of ${section.limit} bullet slots unfilled`);
       const lines = chosen.map(bullet => input.overrides?.get(bullet.id) ?? bullet.prose);
       const items = chosen.map((bullet, index): ResumeItem => {
         const source = bulletMeta(bullet).source;
         return { revisionId: bullet.id, bulletId: bullet.bulletId, sourceId: source?.id ?? null, header: source ? sourceHeader(source) : null, text: withoutSourceLabel(lines[index]!, source),
           ...(source && projectSummaries.has(source.id) ? { summary: projectSummaries.get(source.id)! } : {}) };
       });
+      const experience = layout;
       sections.push({ id: section.id, title: section.title, lines, items, ...(experience ? { groups: experience.groups } : {}) });
     }
   }
@@ -199,56 +212,146 @@ export function dateRange(start: string | null, end: string | null): string | nu
   return end ? month(end) : null;
 }
 
-const slugOf = (name: string): string => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-
-/**
- * The experience layout: every employer from the profile's experience (in the order listed
- * there), each with the bullets picked for it; employment bullets whose employer is not
- * listed get a group of their own; then projects by relevance. Projects come first when the
- * arrangement put them first (they were the more relevant). Returns the bullets reordered
- * to match the groups.
- */
-function experienceGroups(arranged: BulletRevision[], experience: ExperienceEntry[], summaries: Map<string, string>): { chosen: BulletRevision[]; groups: ExperienceGroup[] } {
-  type Group = { heading: Omit<ExperienceGroup, "items">; bullets: BulletRevision[] };
-  const employers: Group[] = experience.map(entry => ({ bullets: [], heading: { sourceId: null, name: entry.employer, location: entry.location,
-    positions: entry.positions.map(position => ({ title: position.title, dates: dateRange(position.start, position.end) })), note: entry.note, summary: null } }));
-  const entryOf = (name: string) => experience.findIndex(entry => [entry.employer, ...entry.matches].some(candidate => slugOf(candidate) === slugOf(name)));
-  const unlisted = new Map<string, Group>(), projects = new Map<string, Group>(), loose: Group = { bullets: [], heading: { sourceId: null, name: "", location: null, positions: [], note: null, summary: null } };
-  let projectsFirst: boolean | null = null;
-  for (const bullet of arranged) {
-    const source = bulletMeta(bullet).source;
-    if (!source) { loose.bullets.push(bullet); continue; }
-    projectsFirst ??= source.kind === "project";
-    const sourceHeading = (summary: string | null): Group => ({ bullets: [], heading: { sourceId: source.id, name: source.name, location: null,
-      positions: source.role ? [{ title: source.role, dates: dateRange(source.startDate, source.endDate) }] : [], note: null, summary } });
-    if (source.kind === "employment") {
-      const index = entryOf(source.name);
-      if (index >= 0) { employers[index]!.bullets.push(bullet); employers[index]!.heading.sourceId ??= source.id; continue; }
-      if (!unlisted.has(source.id)) unlisted.set(source.id, sourceHeading(null));
-      unlisted.get(source.id)!.bullets.push(bullet);
-    } else {
-      if (!projects.has(source.id)) projects.set(source.id, sourceHeading(summaries.get(source.id) ?? null));
-      projects.get(source.id)!.bullets.push(bullet);
-    }
-  }
-  const employment = [...employers, ...unlisted.values()], project = [...projects.values()];
-  const ordered = [...(projectsFirst ? [...project, ...employment] : [...employment, ...project]), ...(loose.bullets.length ? [loose] : [])];
-  const chosen: BulletRevision[] = [];
-  const groups = ordered.map(group => {
-    const items = group.bullets.map(bullet => chosen.push(bullet) - 1);
-    return { ...group.heading, items };
-  });
-  return { chosen, groups };
+/** The ceiling shared by a template's bullet sections: its budget, else the sum of their limits. */
+export function templateBudget(template: TemplateRevision): number {
+  const sections = template.data.sections.filter((section): section is BulletSection => section.type === "bullets");
+  return template.data.bulletBudget ?? sections.reduce((sum, section) => sum + section.limit, 0);
 }
 
-/** An experience group's heading as text lines: "Name — Place", each "Title | Dates", the note and summary. */
+/**
+ * Where a bullet goes in a template with layout sections: employment to its experience
+ * section, a project to its projects section. Null when the template has no section for it;
+ * for a template without layout sections, its first bullet section.
+ */
+export function destinationOf(template: TemplateRevision, bullet: Pick<BulletRevision, "filters" | "evidence">): string | null {
+  const sections = template.data.sections.filter((section): section is BulletSection => section.type === "bullets");
+  if (!sections.some(section => section.layout)) return sections[0]?.id ?? null;
+  const kind = bulletMeta(bullet).source?.kind;
+  const wanted = kind === "employment" ? "experience" : kind === "project" ? "projects" : null;
+  return sections.find(section => section.layout === wanted)?.id ?? sections.find(section => !section.layout)?.id ?? null;
+}
+
+/**
+ * The automatic choice for a whole template: eligible bullets that match the posting, most
+ * relevant first, each routed to its section, within each section's limit and the shared
+ * budget. Nothing that matches nothing is used. A template without layout sections fills its
+ * sections one by one, as before.
+ */
+export function autoPlan(bullets: BulletRevision[], job: { title: string; descriptionText: string }, template: TemplateRevision, target: string | null, used: Set<string> = new Set()): Map<string, BulletRevision[]> {
+  const sections = template.data.sections.filter((section): section is BulletSection => section.type === "bullets");
+  const plan = new Map<string, BulletRevision[]>(sections.map(section => [section.id, []]));
+  if (!sections.some(section => section.layout)) {
+    const taken = new Set(used);
+    for (const section of sections) {
+      const picked = autoPick(bullets, job, section.limit, target, taken);
+      for (const bullet of picked) taken.add(bullet.bulletId);
+      plan.set(section.id, picked);
+    }
+    return plan;
+  }
+  let left = templateBudget(template);
+  for (const bullet of autoPick(bullets, job, bullets.length, target, used)) {
+    if (left <= 0) break;
+    const destination = destinationOf(template, bullet);
+    const section = sections.find(entry => entry.id === destination);
+    if (!section || plan.get(section.id)!.length >= section.limit) continue;
+    plan.get(section.id)!.push(bullet);
+    left--;
+  }
+  return plan;
+}
+
+/** "Software Engineer" → "Software Engineer"; "Independent project (in development)" → status "in development". */
+const statusOf = (role: string | null): string | null => role?.match(/\(([^)]+)\)\s*$/)?.[1]?.trim() ?? null;
+const latest = (positions: ExperiencePosition[]): string => positions.reduce((best, position) => {
+  const key = `${position.end ?? "9999-99"}|${position.start ?? ""}`;
+  return key > best ? key : best;
+}, "");
+
+/**
+ * Professional Experience: every engagement in the profile, newest first by its most recent
+ * position, its positions newest first, its verified context, then the bullets picked for it
+ * in the order chosen. A bullet joins its engagement by `filters.engagement`, else by employer
+ * name; one that names no listed engagement gets a heading of its own from its source.
+ */
+function engagementGroups(picked: BulletRevision[], experience: ExperienceEntry[]): { chosen: BulletRevision[]; groups: ExperienceGroup[] } {
+  type Group = { heading: Omit<ExperienceGroup, "items">; bullets: BulletRevision[]; order: string };
+  const entries = experience.map(entry => engagementOf(entry));
+  const groups: Group[] = entries.map(entry => {
+    const positions = [...entry.positions].sort((a, b) => latest([b]).localeCompare(latest([a])));
+    return { order: latest(entry.positions), bullets: [], heading: { kind: "engagement", sourceId: entry.id, name: entry.employer, location: entry.location,
+      positions: positions.map(position => ({ title: position.title, dates: dateRange(position.start, position.end) })), note: entry.context, summary: null } };
+  });
+  const unlisted = new Map<string, Group>();
+  for (const bullet of picked) {
+    const index = engagementIndex(entries, bullet);
+    if (index >= 0) { groups[index]!.bullets.push(bullet); continue; }
+    const source = bulletMeta(bullet).source!;
+    if (!unlisted.has(source.id)) unlisted.set(source.id, { order: `${source.endDate ?? "9999-99"}|${source.startDate ?? ""}`, bullets: [], heading: { kind: "engagement", sourceId: source.id,
+      name: source.name, location: null, positions: source.role ? [{ title: source.role, dates: dateRange(source.startDate, source.endDate) }] : [], note: null, summary: null } });
+    unlisted.get(source.id)!.bullets.push(bullet);
+  }
+  const ordered = [...groups, ...unlisted.values()].sort((a, b) => b.order.localeCompare(a.order));
+  return flatten(ordered);
+}
+
+/** The engagement a bullet belongs to: named in `filters.engagement`, else the one its employer name matches; -1 when none. */
+export function engagementIndex(entries: ExperienceEntry[], bullet: Pick<BulletRevision, "filters" | "evidence">): number {
+  const named = bullet.filters?.["engagement"];
+  if (typeof named === "string" && named) return entries.findIndex(entry => entry.id === named);
+  const name = bulletMeta(bullet).source?.name;
+  if (!name) return -1;
+  const found = entries.flatMap((entry, index) => [entry.employer, ...entry.matches].some(candidate => slugOf(candidate) === slugOf(name)) ? [index] : []);
+  return found.length === 1 ? found[0]! : -1;
+}
+
+/**
+ * Independent Engineering Projects: each project with a bullet picked for it, most relevant to
+ * the posting first (ties by first appearance), with its public details from the profile (or a
+ * verified project summary), then its bullets in the order chosen.
+ */
+function projectGroups(picked: BulletRevision[], job: { title: string; descriptionText: string }, projects: ProjectEntry[], summaries: Map<string, string>): { chosen: BulletRevision[]; groups: ExperienceGroup[] } {
+  type Group = { heading: Omit<ExperienceGroup, "items">; bullets: BulletRevision[]; score: number; first: number };
+  const score = new Map(rankBullets(picked, job).map(entry => [entry.revisionId, entry.score]));
+  const groups = new Map<string, Group>();
+  picked.forEach((bullet, position) => {
+    const source = bulletMeta(bullet).source!;
+    const entry = projects.find(project => project.id === slugOf(source.name) || slugOf(project.name) === slugOf(source.name));
+    const key = entry?.id ?? source.id;
+    if (!groups.has(key)) groups.set(key, { score: 0, first: position, bullets: [], heading: { kind: "project", sourceId: source.id, name: entry?.name ?? source.name, location: null,
+      positions: [], note: null, summary: entry?.summary ?? summaries.get(source.id) ?? null, link: entry?.link ?? null, technologies: entry?.technologies ?? [],
+      status: entry?.status ?? statusOf(source.role) } });
+    const group = groups.get(key)!;
+    group.bullets.push(bullet); group.score += score.get(bullet.id) ?? 0;
+  });
+  return flatten([...groups.values()].sort((a, b) => b.score - a.score || a.first - b.first));
+}
+
+function flatten(groups: { heading: Omit<ExperienceGroup, "items">; bullets: BulletRevision[] }[]): { chosen: BulletRevision[]; groups: ExperienceGroup[] } {
+  const chosen: BulletRevision[] = [];
+  return { chosen, groups: groups.map(group => ({ ...group.heading, items: group.bullets.map(bullet => chosen.push(bullet) - 1) })) };
+}
+
+/**
+ * A group's heading as text lines. An engagement: "Name — Place", each "Title | Dates", its
+ * context. A project: "Name (status) | link", its summary, "Technologies: …".
+ */
 export function groupHeading(group: ExperienceGroup): string[] {
+  if (group.kind === "project") {
+    const lines = [[group.status ? `${group.name} (${group.status})` : group.name, group.link ? linkText(group.link) : null].filter(Boolean).join(" | ")];
+    if (group.summary) lines.push(group.summary);
+    if (group.technologies?.length) lines.push(`Technologies: ${group.technologies.join(", ")}`);
+    return lines;
+  }
   const lines = group.name ? [group.location ? `${group.name} — ${group.location}` : group.name] : [];
   for (const position of group.positions) lines.push(position.dates ? `${position.title} | ${position.dates}` : position.title);
   if (group.note) lines.push(group.note);
   if (group.summary) lines.push(group.summary);
   return lines;
 }
+
+/** A link as printed: without its scheme, "www." or a trailing slash. */
+export const linkText = (value: string): string => value.replace(/^https?:\/\//i, "").replace(/^www\./i, "").replace(/\/$/, "");
 
 export function renderText(structured: StructuredResume): string {
   const lines: string[] = [structured.heading.name];
@@ -308,7 +411,11 @@ export class ResumeRenderer {
     const target = templateTarget(template);
     return buildStructured({
       jobSnapshotId: input.jobSnapshotId, profile, template, bullets, title, descriptionText, target,
-      pick: (section, used) => input.selection?.get(section.id) ?? autoPick(bullets, { title, descriptionText }, section.limit, target, used),
+      pick: (() => {
+        // An explicit selection is used as given; otherwise the whole template is planned at once.
+        const plan = input.selection ?? autoPlan(bullets, { title, descriptionText }, template, target);
+        return (section: BulletSection) => plan.get(section.id) ?? [];
+      })(),
     });
   }
 

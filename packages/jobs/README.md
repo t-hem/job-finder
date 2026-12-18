@@ -434,15 +434,33 @@ is not valid JSON or does not validate changes nothing; `GET /api/library` repor
 below are written back to the file. A confirmed `project_summary:<project>` fact is printed on
 the line under that project's header.
 
-**Professional experience.** A profile's optional `experience` lists each employer once:
-`{employer, location, matches, positions: [{title, start, end}], note}` (dates `YYYY-MM`, no
-`end` for a current role). A contract that became employment is two positions under one
-employer, with the note saying so; `matches` names the employers its bullets use ("JPMorgan
-Chase", the staffing firm that placed you there). A bullets section with `"layout":
-"experience"` prints every listed employer, in the order listed, with its positions and dates
-and the bullets picked for it underneath; bullets of an unlisted employer get their own heading,
-and projects follow (or lead, when they are the more relevant). It replaces a separate
-employment-history facts section.
+**Professional experience.** A profile's optional `experience` lists each engagement once:
+`{id, employer, location, matches, positions: [{title, start, end}], context}` (dates
+`YYYY-MM`, no `end` for a current role; `id` defaults to a slug of the employer; a legacy `note`
+is read as `context`). A contract that became employment is two positions under one engagement,
+with the verified context saying so; the employer-of-record timeline stays an `employment` fact.
+An employment bullet names its engagement in `filters.engagement`; without it, `matches` (the
+names its bullets use, such as the staffing firm) links it by employer name. A bullets section
+with `"layout": "experience"` prints every engagement, newest first by its latest position, its
+positions newest first, its context once, then the bullets chosen for it in the order chosen.
+An engagement with no bullet keeps its heading and positions. The Library page warns about an
+employment bullet that names no listed engagement, matches several, or is linked by name only.
+
+**Independent engineering projects.** A profile's optional `projects` lists
+`{id, name, summary, technologies, link, status}` (an `https` link; `status` such as "in
+development"). A section with `"layout": "projects"` prints each project that has a chosen
+bullet, most relevant first (ties by first appearance), with its link, summary (or confirmed
+`project_summary:` fact) and technologies; a project with no bullet is left out, and an empty
+section is not printed. Project bullets never appear under Professional Experience.
+
+**Bullet budget.** A template's `bulletBudget` is one ceiling shared by its bullet sections (a
+section's `limit` defaults to it). With layout sections, a bullet's source decides its section:
+the assemble agent's `select_bullet` needs no section id, `find_bullets` reports each bullet's
+section and the bullets remaining, and the order bullets are selected in is the order printed
+through preview, edit and PDF. Limits are ceilings: no filler, and unused slots are not
+reported. Automatic assembly ranks all eligible bullets once and routes them within the budget.
+The edit pass may reword bullets only; it cannot move, add or remove them or touch context.
+Section order is the template's (for example projects first on AI résumés).
 
 - `GET /api/library` returns the latest revision of each profile and template (with its
   target), the latest profile's bullets with their source and, per target, whether each may be
@@ -511,6 +529,9 @@ layout version and kept in `resume_files` (keyed by the SHA-256 of its bytes); t
 manifest records it as `resumeFile`, and the send uploads those exact bytes. Without a configured
 browser the plain text is uploaded, as before. `GET /api/resumes/:id/pdf` shows it (the "View PDF"
 link on an application), and `/api/status` reports `pdf: true` when a browser is configured.
+Each engagement's or project's heading, positions, context and first bullet are kept on one page;
+the rest of its bullets may continue on the next. Changing the layout bumps `RESUME_LAYOUT`
+(now `pdf-4`), so a new PDF is made rather than an older cached one reused.
 
 ## Stage prompts and agent stages
 
