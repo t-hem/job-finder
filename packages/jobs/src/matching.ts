@@ -21,6 +21,8 @@ const RULES: Rule[] = [
   { host: /^jobs\.ashbyhq\.com$/, path: new RegExp(`^/[^/]+/(${UUID})`, "i"), key: (_h, p) => `ashby:${p![1]!.toLowerCase()}` },
   { host: /^apply\.workable\.com$/, path: /^\/[^/]+\/j\/([0-9a-z]{6,})/i, key: (_h, p) => `workable:${p![1]!.toUpperCase()}` },
   { host: /^(?:jobs|careers)\.smartrecruiters\.com$/, path: /^\/[^/]+\/(\d{6,})/, key: (_h, p) => `smartrecruiters:${p![1]}` },
+  { host: /^careers\.teksystems\.com$/, path: /^\/[a-z]{2}\/[a-z]{2}\/job\/(JP-\d+)/i, key: (_h, p) => `teksystems:${p![1]!.toUpperCase()}` },
+  { host: /^(?:www\.)?apexsystems\.com$/, path: /^\/job\/(\d+)_/, key: (_h, p) => `apex:${p![1]}` },
   { host: /^ats\.rippling\.com$/, path: new RegExp(`^/[^/]+/jobs/(${UUID})`, "i"), key: (_h, p) => `rippling:${p![1]!.toLowerCase()}` },
   // These ids are only unique within one company's site, so the site is part of the key.
   { host: /^([a-z0-9-]+)\.breezy\.hr$/, path: /^\/p\/([0-9a-f]{8,})/i, key: (h, p) => `breezy:${h[1]}:${p![1]!.toLowerCase()}` },

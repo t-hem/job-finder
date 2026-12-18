@@ -207,7 +207,9 @@ async function workPage(view) {
     table(view === 'active' ? ['', 'Company', 'Role', 'Stage', 'Waiting on', 'Updated'] : view === 'held' ? ['Company', 'Role', 'Updated'] : ['Company', 'Role', 'Ended as', 'Stages', 'Updated'], items.map(item => {
       const box = h('input', { type: 'checkbox', 'data-app': item.id, onchange: () => box.checked ? selected.add(item.id) : selected.delete(item.id) });
       const role = h('td', {}, h('a', { href: `#/app/${item.id}` }, item.title), item.location ? h('div', { class: 'muted' }, item.location) : null,
-        item.priority ? h('div', { class: 'muted' }, item.priority.focus === 'pega' ? pill('Pega', 'good') : null, ' ', item.priority.reasons.join(' · ')) : null);
+        item.priority ? h('div', { class: 'muted' }, item.priority.focus === 'pega' ? pill('Pega', 'good') : null, ' ',
+          item.priority.employment ? h('span', { title: item.priority.employment.reason }, pill(item.priority.employment.kind === 'contract-to-hire' ? 'contract-to-hire' : 'contract/temporary', 'warn')) : null, ' ',
+          item.priority.reasons.join(' · ')) : null);
       const stage = h('td', {}, pill(stageName(item.stage?.stage), item.needsYou ? 'warn' : ''), item.stage ? h('div', { class: 'muted' }, `since ${when(item.stage.enteredAt)}`) : null);
       if (view === 'held') return h('tr', {}, h('td', {}, item.company), role, h('td', { class: 'muted' }, when(item.updatedAt)));
       return view === 'active'

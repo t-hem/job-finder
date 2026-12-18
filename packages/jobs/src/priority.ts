@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { htmlToText } from "./html.js";
 import { event } from "./events.js";
+import { employmentOf, type Employment } from "./employment.js";
 
 /**
  * Which eligible jobs get worked first, and how many per company.
@@ -14,9 +15,11 @@ import { event } from "./events.js";
  */
 export const DEFAULT_PER_COMPANY = 3;
 /** Bumped when the scoring changes, so stored priorities are worked out again. */
-export const PRIORITY_VERSION = 2;
+export const PRIORITY_VERSION = 3;
 
-export type Priority = { score: number; focus: "pega" | "stack" | "other"; level: "junior" | "mid" | "senior" | "staff" | "principal"; reasons: string[] };
+export type Priority = { score: number; focus: "pega" | "stack" | "other"; level: "junior" | "mid" | "senior" | "staff" | "principal"; reasons: string[];
+  /** Contract or temporary work, shown as a label; it does not change the score. */
+  employment: Employment | null };
 
 const has = (text: string, pattern: RegExp) => pattern.test(text);
 const PEGA = /\bpega\b|\bprpc\b|\bpega ?systems\b|\bcssa\b|\bclsa\b|\bpega (csa|lsa|ssa)\b/i;
@@ -35,7 +38,7 @@ const LEVELS: [Priority["level"], RegExp][] = [
 const LEVEL_POINTS: Record<Priority["level"], number> = { junior: 20, mid: 20, senior: 20, staff: 6, principal: 0 };
 
 /** The priority of one job from its title and posting text. Deterministic and explained. */
-export function priorityOf(title: string, descriptionText: string): Priority {
+export function priorityOf(title: string, descriptionText: string, employmentType: string | null = null): Priority {
   const text = `${title}\n${descriptionText}`;
   const reasons: string[] = [];
   let score = 0;
@@ -56,7 +59,7 @@ export function priorityOf(title: string, descriptionText: string): Priority {
   const level = LEVELS.find(([, pattern]) => has(titleForLevel, pattern))?.[0] ?? "mid";
   score += LEVEL_POINTS[level];
   reasons.push(level === "mid" ? "No seniority in the title" : `${level[0]!.toUpperCase()}${level.slice(1)} level`);
-  return { score, focus, level, reasons };
+  return { score, focus, level, reasons, employment: employmentOf({ title, descriptionText, employmentType }) };
 }
 
 /** States that hold no place in a company's limit: not started, set aside, or ended without sending. */
@@ -79,13 +82,15 @@ export function rebalanceNow(services: { db: DatabaseSync; store: { current(): {
  * application, so a pass over the queue is cheap.
  */
 export function rebalance(db: DatabaseSync, limit: number, now: () => number = Date.now): { queued: number; held: number; promoted: number; demoted: number } {
+  // Eligible jobs waiting in the queue get a priority; work already under way keeps its place but
+  // has its priority (and so its labels) brought up to date when the scoring changes.
   const missing = db.prepare(`SELECT a.id,j.title,j.normalized_json,(SELECT description_text FROM job_snapshots s WHERE s.job_id=j.id ORDER BY captured_at DESC LIMIT 1) AS captured
-    FROM applications a JOIN jobs j ON j.id=a.job_id WHERE a.state IN('screened','held') AND (a.priority IS NULL OR json_extract(a.priority_json,'$.version') IS NOT ?) AND ${NOT_STARTED}`).all(PRIORITY_VERSION) as Row[];
+    FROM applications a JOIN jobs j ON j.id=a.job_id WHERE ((a.state IN('screened','held') AND a.priority IS NULL) OR (a.priority IS NOT NULL AND json_extract(a.priority_json,'$.version') IS NOT ?))`).all(PRIORITY_VERSION) as Row[];
   const store = db.prepare("UPDATE applications SET priority=?, priority_json=? WHERE id=?");
   for (const row of missing) {
-    const listed = JSON.parse(String(row["normalized_json"] ?? "{}")) as { descriptionHtml?: string | null; descriptionText?: string | null };
+    const listed = JSON.parse(String(row["normalized_json"] ?? "{}")) as { descriptionHtml?: string | null; descriptionText?: string | null; employmentType?: string | null };
     const text = row["captured"] ? String(row["captured"]) : listed.descriptionHtml ? htmlToText(listed.descriptionHtml) : listed.descriptionText ?? "";
-    const priority = priorityOf(String(row["title"]), text);
+    const priority = priorityOf(String(row["title"]), text, listed.employmentType ?? null);
     store.run(priority.score, JSON.stringify({ ...priority, version: PRIORITY_VERSION }), String(row["id"]));
   }
 

@@ -5,7 +5,8 @@ import { event } from "./events.js";
 import { AppError, SourceError } from "./errors.js";
 import type { Postings } from "./postings.js";
 import type { Sources } from "./sources.js";
-import { createSourceAdapter } from "./adapters/source.js";
+import { createSourceAdapter, type PostingInput } from "./adapters/source.js";
+import { htmlToText } from "./html.js";
 import { Screening } from "./screening.js";
 import type { HttpClient } from "./net.js";
 import { withRetries } from "./net.js";
@@ -35,6 +36,18 @@ export class Discovery {
    * early. A later completed scan supersedes any older partial one: resuming from an old
    * checkpoint would skip the start of the board on every run after it.
    */
+  /** A posting as stored from this source, rebuilt from its job record. */
+  known(sourceId: string, externalId: string): PostingInput | null {
+    const row = this.db.prepare(`SELECT j.company,j.title,j.location,j.canonical_url,j.normalized_json,a.original_url FROM job_aliases a JOIN jobs j ON j.id=a.job_id
+      WHERE a.source_id=? AND a.external_id=?`).get(sourceId, externalId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    const listed = JSON.parse(String(row["normalized_json"] ?? "{}")) as Record<string, string | null | undefined>;
+    const html = listed["descriptionHtml"] ?? null;
+    return { externalId, originalUrl: String(row["original_url"]), canonicalUrl: row["canonical_url"] ? String(row["canonical_url"]) : null,
+      company: String(row["company"]), title: String(row["title"]), location: row["location"] ? String(row["location"]) : null,
+      descriptionHtml: html, descriptionText: html ? htmlToText(html) : listed["descriptionText"] ?? "",
+      department: listed["department"] ?? null, employmentType: listed["employmentType"] ?? null, postedAt: listed["postedAt"] ?? null };
+  }
   resumeCheckpoint(sourceId: string): unknown | null {
     const row = this.db.prepare(`SELECT state,checkpoint_json FROM search_runs WHERE source_id=? AND state IN('completed','blocked','failed')
       ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(sourceId) as Record<string, unknown> | undefined;
@@ -71,7 +84,7 @@ export class Discovery {
         const remaining = cap === Infinity ? undefined : Math.max(0, cap - discovered);
         if (remaining === 0) { stopReason = "cap_reached"; break; }
         const result = await withRetries(maxRetries, attempt =>
-          adapter.discover(source.config, { http: this.http, cap: remaining, checkpoint, attempt }));
+          adapter.discover(source.config, { http: this.http, cap: remaining, checkpoint, attempt, known: externalId => this.known(source.id, externalId) }));
         pages++;
         for (const posting of result.postings) {
           if (discovered >= cap) { stopReason = "cap_reached"; break; }

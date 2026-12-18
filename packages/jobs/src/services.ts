@@ -35,6 +35,7 @@ import "./adapters/recruitee.js";
 import "./adapters/rippling.js";
 import "./adapters/smartrecruiters.js";
 import "./adapters/fixture.js";
+import "./adapters/staffing.js";
 import { LibraryFile } from "./library-file.js";
 import { isReadOnly } from "./health.js";
 

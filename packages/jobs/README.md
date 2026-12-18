@@ -114,7 +114,7 @@ application.
 read for **posting keys**: the id an ATS gives one posting, which appears in its board page, its
 apply page, an embed on the employer's site (`?gh_jid=`, `?ashby_jid=`) and regional hosts
 (`greenhouse:<id>`, `lever:<uuid>`, `ashby:<uuid>`, `workable:<shortcode>`,
-`smartrecruiters:<id>`, `rippling:<uuid>`; Breezy, Teamtailor, Personio and Recruitee ids are
+`smartrecruiters:<id>`, `rippling:<uuid>`, `teksystems:<JP-id>`, `apex:<id>`; Breezy, Teamtailor, Personio and Recruitee ids are
 per site, so the site is part of the key). A new address with a known key joins that job:
 one job, one application. Without one, a new job with another's company and title (normalised:
 "Acme, Inc." is "Acme", "(Remote)" is dropped), near-identical text (60% of word trigrams
@@ -179,6 +179,12 @@ queued as `screened`; work already under way or sent counts against the limit. T
 `held` and move up when one ahead is skipped, rejected or cancelled. The ranking runs after
 discovery, re-screening, skips and settings saves, and each worker discovery cycle;
 `POST /api/priority/rebalance` runs it now. `GET /api/work?view=held` lists what is held.
+**Contract and temporary work** (`src/employment.ts`) is labelled, not ranked: from the board's
+employment type when it gives one (Contract, Contractor, Temporary, Contract to Hire), else from
+the posting's own words about the role ("12-month contract", "contract-to-hire", "C2H", "W2
+only", "temporary assignment", "Duration: 6 months", a title marked "(Contract)"). "Contract" in
+other senses (contract management, smart contracts, government contracts) is not read as one.
+The label (`priority.employment`, with the reason) is shown in the applications list.
 A source's `excludeTitleUnless` (`{keywords, unlessMentioned}`) excludes titles like
 "architect" unless the posting mentions, say, Pega. A Pega title outranks a passing mention of Pega in
 the description. Stored priorities carry a version, and are worked out again when the scoring
@@ -321,6 +327,15 @@ applying through the hosted form at `ats.rippling.com/<board>/jobs/<id>/apply`. 
 generated afresh on each load, so fields are keyed by its `data-testid` hooks (the profile's `keys`);
 its location box picks the site's suggestion and its searchable dropdowns pick an option. Its forms
 load Cloudflare Turnstile. Its voluntary EEO dropdowns are not form controls and are left unanswered.
+
+**Staffing firms** (`src/adapters/staffing.ts`, adapter `staffing`, `boardId` `teksystems` or
+`apex`): discovery only, from each firm's own career site. The sitemap lists every posting with its
+title in the address, so titles the source's title filters refuse are never fetched, and a posting
+already stored from the source is reused rather than fetched again (`SourceContext.known`).
+TEKsystems (a Phenom site) states each job in its page script (`phApp.ddo`), else as schema.org
+JobPosting data; Apex in a labelled details panel (employee type, location, date, pay). Both apply
+through their own application sites, so their postings use the manual handoff. Insight Global and
+Hays render postings in the browser only and are not read.
 
 **SmartRecruiters** (`src/adapters/smartrecruiters.ts`): discovery only, from each company's public
 postings (`api.smartrecruiters.com/v1/companies/<company>/postings`, 25 per page), with each

@@ -6,7 +6,7 @@ import type { DatabaseSync } from "node:sqlite";
  * deferred until it is wanted: an application there with no listing anywhere else is the case
  * that would justify it, since the others can be applied to where they are also listed.
  */
-export const ADAPTER_TODO: Record<string, string> = { smartrecruiters: "SmartRecruiters" };
+export const ADAPTER_TODO: Record<string, string> = { smartrecruiters: "SmartRecruiters", teksystems: "TEKsystems", apex: "Apex Systems" };
 
 export type AdapterTodo = { site: string; unique: boolean; note: string };
 

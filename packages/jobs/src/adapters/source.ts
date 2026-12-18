@@ -65,6 +65,11 @@ export type SourceContext = {
   checkpoint?: unknown;
   /** Attempt number within the current bounded retry loop, so a fixture can stage a 429. */
   attempt?: number;
+  /**
+   * The posting as already stored from this source, by its external id, or null: lets a source
+   * whose postings each cost a request skip the ones it has read before.
+   */
+  known?: (externalId: string) => PostingInput | null;
 };
 
 export interface SourceAdapter {

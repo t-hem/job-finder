@@ -108,6 +108,18 @@ export type Filters = { keywords?: string[]; titleKeywords?: string[]; excludeTi
   remote?: boolean | null };
 
 /**
+ * Whether a title alone could pass the title filters (named terms, exclusions): for sources
+ * whose listings give little more than a title, so postings that cannot pass are not fetched.
+ * Exclusions that depend on the posting's text are left to screening.
+ */
+export function titleWanted(title: string, filters: Filters | undefined): boolean {
+  const text = title.toLowerCase();
+  const wanted = (filters?.titleKeywords ?? []).map(keyword => keyword.trim()).filter(Boolean);
+  if (wanted.length && !wanted.some(keyword => containsTerm(text, keyword))) return false;
+  return !(filters?.excludeTitleKeywords ?? []).some(keyword => keyword.trim() && containsTerm(text, keyword.trim()));
+}
+
+/**
  * Score and explain. A configured filter that the posting satisfies adds score; a filter
  * that is definitely not satisfied excludes; a filter that cannot be evaluated because the
  * posting is silent marks needs-review.
