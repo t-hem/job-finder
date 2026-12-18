@@ -1,0 +1,88 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test, { type TestContext } from "node:test";
+import { SettingsStore } from "../src/store.js";
+import { Library } from "../src/library.js";
+import { Postings } from "../src/postings.js";
+import { ResumeTexts, hashKey } from "../src/texts.js";
+import { ResumeFiles, resumeFileName, resumeHtml } from "../src/resume-pdf.js";
+import type { StructuredResume } from "../src/resume.js";
+
+const NOW = 1_800_000_000_000;
+const resume: StructuredResume = {
+  jobSnapshotId: "s", profileRevisionId: "p", templateRevisionId: "t", target: "software",
+  heading: { name: "Ada Lovelace", contact: ["ada@example.test", "https://www.github.com/ada-example/"] },
+  sections: [
+    { id: "summary", title: "Professional Summary", lines: ["Engineer who builds <reliable> systems."] },
+    { id: "employment", title: "Employment History", lines: ["Analytical Engines — Software Engineer | London | Jan 2020–Present", "Babbage & Co — Engineer | Jan 2018–Dec 2019; contracted to Acme May 2018–Dec 2019"] },
+    { id: "experience", title: "Experience & Accomplishments", lines: ["Analytical Engines — Cut latency 40%", "Analytical Engines — Wrote the scheduler", "Note project"],
+      items: [
+        { revisionId: "r1", bulletId: "b1", sourceId: "employer:ae", header: "Analytical Engines — Software Engineer | Jan 2020–Present", text: "Cut latency 40%" },
+        { revisionId: "r2", bulletId: "b2", sourceId: "employer:ae", header: "Analytical Engines — Software Engineer | Jan 2020–Present", text: "Wrote the scheduler" },
+        { revisionId: "r3", bulletId: "b3", sourceId: "project:notes", header: "Notes", summary: "A note-taking engine.", text: "Built it" },
+      ] },
+    { id: "empty", title: "Empty", lines: [] },
+  ],
+  missing: ["never printed"],
+};
+
+test("the résumé page: heading, ruled sections, entries with their dates, bullets grouped under each source", () => {
+  const html = resumeHtml(resume);
+  assert.match(html, /<h1>Ada Lovelace<\/h1>/);
+  assert.match(html, /github\.com\/ada-example</, "links shown without scheme, www. or trailing slash");
+  assert.match(html, /&lt;reliable&gt;/, "text is escaped");
+  assert.ok(!html.includes("<reliable>"));
+  assert.match(html, /<strong>Analytical Engines<\/strong> <span class="role">— Software Engineer<\/span> <span class="place">· London<\/span><\/div><div class="when">Jan 2020–Present<\/div>/);
+  assert.match(html, /<span class="place">· contracted to Acme May 2018–Dec 2019<\/span><\/div><div class="when">Jan 2018–Dec 2019<\/div>/, "a note after the dates moves left");
+  assert.equal(html.match(/<div class="when">Jan 2020–Present<\/div>/g)!.length, 2, "one header per employer in the bullet section, not one per bullet");
+  assert.match(html, /<p class="summary">A note-taking engine\.<\/p><ul>|<p class="summary">A note-taking engine\.<\/p>\n<ul>/);
+  assert.ok(!html.includes("Empty"), "an empty section is left out");
+  assert.ok(!html.includes("never printed"), "omissions are for the operator only");
+  assert.ok(!/<script/i.test(html));
+});
+
+test("the file name a site receives", () => {
+  assert.equal(resumeFileName("Ada Lovelace"), "Ada-Lovelace-Resume.pdf");
+  assert.equal(resumeFileName("José O'Neil"), "Jose-O-Neil-Resume.pdf");
+  assert.equal(resumeFileName(""), "Resume.pdf");
+});
+
+function fixture(t: TestContext) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jobs-pdf-"));
+  const store = new SettingsStore(path.join(dir, "jobs.sqlite"));
+  t.after(() => { store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const postings = new Postings(store.db, () => NOW), library = new Library(store.db, () => NOW);
+  const { jobId } = postings.ingest({ adapterId: "fixture", company: "Acme", title: "Engineer", originalUrl: "https://acme.example/1", descriptionText: "Body", provenance: "browser" });
+  const snapshotId = postings.recordSnapshot({ jobId, purpose: "discovery", fetchedUrl: "u", finalUrl: "u", descriptionText: "Body",
+    screenshot: Buffer.from("RIFF\u0000\u0000\u0000\u0000WEBPfixture"), captureVersion: "browser:1", capture: {}, completeness: "complete" }).snapshotId;
+  const profile = library.addProfile({ profileId: "primary", data: { contact: { name: "Ada Lovelace" }, facts: [], suggestions: [] } });
+  const template = library.addTemplate({ templateId: "base", data: { name: "Base", sections: [{ id: "summary", title: "Summary", type: "facts", factKeys: ["summary"], optional: true }] } });
+  const hash = new ResumeTexts(store.db).put("resume text");
+  for (const id of ["resume-1", "resume-2"]) store.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,stage_run_id,phase,source_json,selected_bullets_json,edits_json,text_hash,created_at)
+    VALUES(?,?,?,?,NULL,NULL,'render',?,'[]','{}',?,?)`).run(id, snapshotId, profile.id, template.id, JSON.stringify(resume), hashKey(hash), new Date(NOW).toISOString());
+  return store;
+}
+
+test("a PDF is made once per résumé text and layout, stored, and verified when read", async (t) => {
+  const store = fixture(t);
+  let printed = 0;
+  const files = new ResumeFiles(store.db, async html => { printed++; return Buffer.from(`%PDF-1.7\n${html.length}`); }, () => NOW);
+  const first = await files.forResume("resume-1");
+  assert.equal(first.filename, "Ada-Lovelace-Resume.pdf");
+  assert.equal(first.mimeType, "application/pdf");
+  assert.equal((await files.forResume("resume-2")).hash, first.hash, "the same text reuses the stored file");
+  assert.equal(printed, 1);
+  assert.deepEqual(new ResumeFiles(store.db, null).get(first.hash)!.bytes, first.bytes, "readable without a browser");
+  assert.throws(() => store.db.prepare("UPDATE resume_files SET filename='x'").run(), /immutable/);
+  await assert.rejects(new ResumeFiles(store.db, async () => Buffer.from("not a pdf")).forResume("resume-1").then(() => { throw new Error("reused"); }), /reused/,
+    "an existing file is used without printing again");
+});
+
+test("without a browser no PDF can be made, and a printer that returns something else is refused", async (t) => {
+  const store = fixture(t);
+  assert.equal(new ResumeFiles(store.db, null).available, false);
+  await assert.rejects(new ResumeFiles(store.db, null).forResume("resume-1"), /No browser/);
+  await assert.rejects(new ResumeFiles(store.db, async () => Buffer.from("<html>")).forResume("resume-1"), /did not print as a PDF/);
+});

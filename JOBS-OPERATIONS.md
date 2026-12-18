@@ -86,7 +86,8 @@ Everything is editable in the dashboard; the API equivalents are listed for scri
 3. **Library** (Library page, or `POST /api/library/import` with `{payload}`): profile facts,
    résumé bullets with their eligibility, and templates, one per kind of résumé. The import
    is all or nothing and reports how many bullets each kind may use. On the Library page you
-   set each bullet's readiness and which kinds of résumé may use it. Output is text (no PDF).
+   set each bullet's readiness and which kinds of résumé may use it. Sites receive a PDF
+   (`First-Last-Resume.pdf`) made from the résumé text; "View PDF" on an application shows it.
 4. **Answers**: seed general answers (work authorization, location, salary expectations…).
    Each question has a scope: everywhere, per company or per application.
 5. **Site policies** (`/api/policies`). Preparing a site creates revision 1 with
@@ -189,7 +190,7 @@ covers `data/`, `dist/`, `*.sqlite*`, `.env` and `node_modules/`.
 
 ## Known limits
 
-- No PDF output (structured text only) and no push notifications: the dashboard's inbox and
+- No push notifications: the dashboard's inbox and
   CAPTCHA banner are the notifications.
 - Chrome's own network requests are checked by request interception, which is not an OS-level
   network boundary; Chrome's sandbox is what contains a hostile page.

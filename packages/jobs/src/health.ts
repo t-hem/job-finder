@@ -18,12 +18,12 @@ export function isReadOnly(dir: string): boolean { return fs.existsSync(readOnly
 
 /**
  * A full check of the database: SQLite's own integrity and foreign-key checks, then every
- * stored screenshot, résumé text and receipt against the hash it is keyed by. It reads every
+ * stored screenshot, résumé text, résumé PDF and receipt against the hash it is keyed by. It reads every
  * stored image, so it is for explicit inspection, not for each health request.
  */
 export function inspectDatabase(db: DatabaseSync): { sqlite: string[]; foreignKeys: unknown[]; hashErrors: { table: string; hash: string }[] } {
   const hashErrors: { table: string; hash: string }[] = [];
-  for (const [table, column] of [["screenshots", "image"], ["resume_texts", "text"], ["receipts", "text"]] as const) {
+  for (const [table, column] of [["screenshots", "image"], ["resume_texts", "text"], ["resume_files", "file"], ["receipts", "text"]] as const) {
     for (const row of db.prepare(`SELECT hash,${column} AS body FROM ${table}`).iterate() as Iterable<{ hash: Uint8Array; body: Uint8Array | string }>) {
       const hash = Buffer.from(row.hash).toString("hex");
       const actual = createHash("sha256").update(typeof row.body === "string" ? Buffer.from(row.body, "utf8") : row.body).digest("hex");
@@ -69,7 +69,7 @@ export function healthOf(db: DatabaseSync, dir: string, options: { now?: () => n
   const oldestEvent = db.prepare("SELECT occurred_at FROM events ORDER BY id LIMIT 1").get() as Record<string, unknown> | undefined;
   const newestEvent = db.prepare("SELECT occurred_at FROM events ORDER BY id DESC LIMIT 1").get() as Record<string, unknown> | undefined;
   const retentionCounts: Record<string, number> = {};
-  for (const table of ["jobs", "job_snapshots", "applications", "application_attempts", "resume_versions", "stage_runs", "agent_sessions", "tool_events", "spawner_exchanges", "review_decisions", "attention_items", "events", "screenshots", "resume_texts", "receipts"])
+  for (const table of ["jobs", "job_snapshots", "applications", "application_attempts", "resume_versions", "stage_runs", "agent_sessions", "tool_events", "spawner_exchanges", "review_decisions", "attention_items", "events", "screenshots", "resume_texts", "resume_files", "receipts"])
     retentionCounts[table] = count(db, `SELECT count(*) AS n FROM ${table}`);
   if (!lastBackupAt) problems.push({ code: "backup_history_missing", severity: "warn",
     detail: "No backup has been recorded for this data directory; retention beyond local failure is a known gap" });

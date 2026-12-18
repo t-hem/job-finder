@@ -17,6 +17,7 @@ import type { ApplicationAdapter, FormSession, SubmitOutcome } from "../src/adap
 import type { HttpClient } from "../src/net.js";
 import type { Settings } from "../src/settings.js";
 import { ResumeTexts, hashKey } from "../src/texts.js";
+import { ResumeFiles } from "../src/resume-pdf.js";
 
 const offline: HttpClient = { async get() { throw new Error("fixture adapter must not use the network"); } };
 const NOW = 1_800_000_000_000;
@@ -37,7 +38,7 @@ class ScriptedAdapter implements ApplicationAdapter {
   async submit(): Promise<SubmitOutcome> { this.calls++; return typeof this.behaviour === "function" ? await this.behaviour() : this.behaviour; }
 }
 
-function fixture(t: TestContext, options: { settings?: Partial<Settings>; adapter?: (adapter: ApplicationAdapter) => ApplicationAdapter; createSession?: () => FormSession } = {}) {
+function fixture(t: TestContext, options: { settings?: Partial<Settings>; adapter?: (adapter: ApplicationAdapter) => ApplicationAdapter; createSession?: () => FormSession; pdf?: boolean } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jobs-submit-"));
   const store = new SettingsStore(path.join(dir, "jobs.sqlite"));
   t.after(() => { store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
@@ -50,10 +51,11 @@ function fixture(t: TestContext, options: { settings?: Partial<Settings>; adapte
   const template = library.addTemplate({ templateId: "base", data: { name: "Base", sections: [{ id: "summary", title: "Summary", type: "facts", factKeys: ["summary"], optional: true }] } });
   const hash = new ResumeTexts(store.db).put("resume text");
   store.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,stage_run_id,phase,source_json,selected_bullets_json,edits_json,text_hash,created_at)
-    VALUES('resume-1',?,?,?,NULL,NULL,'render','{}','[]','{}',?,?)`).run(snapshotId, profile.id, template.id, hashKey(hash), new Date(NOW).toISOString());
+    VALUES('resume-1',?,?,?,NULL,NULL,'render',?,'[]','{}',?,?)`).run(snapshotId, profile.id, template.id, JSON.stringify({ heading: { name: "Ada Lovelace", contact: [] }, sections: [], missing: [] }), hashKey(hash), new Date(NOW).toISOString());
   const applicationId = String(store.db.prepare("SELECT id FROM applications WHERE job_id=?").get(jobId)!.id);
   store.db.prepare("UPDATE applications SET selected_resume_id='resume-1' WHERE id=?").run(applicationId);
-  const preparation = new PreparationService({ store, db: store.db, dir, http: offline, now: () => NOW });
+  const resumeFiles = options.pdf ? new ResumeFiles(store.db, async () => Buffer.from("%PDF-1.7 fixture resume"), () => NOW) : undefined;
+  const preparation = new PreparationService({ store, db: store.db, dir, http: offline, now: () => NOW, resumeFiles });
   const applications = new Applications({ db: store.db, now: () => NOW });
   const policies = new Policies(store.db, () => NOW);
 
@@ -371,4 +373,23 @@ test("an approved state without a matching decision is refused, and the daily ca
   const second = await capped.preparation.prepare({ applicationId: next.applicationId, adapterId: "fixture", formUrl: FORM, answers: ANSWERS, settingsRevision: capped.store.current().revision });
   capped.applications.approve(second.attemptId!, { expectedManifestHash: String((second.manifest as Record<string, unknown>)["manifestHash"]), reason: "ok", settingsRevision: capped.store.current().revision });
   assert.equal((await capped.submission.submit(second.attemptId!, { actor: "operator" })).blocked?.code, "cap_reached");
+});
+
+test("the form gets the PDF résumé, and the send uploads the same bytes under its proper name", async (t) => {
+  let sent: { filename: string; mimeType: string; bytes: string; hash: string } | null = null;
+  const f = await prepared(t, { pdf: true, adapter: () => {
+    const adapter = new ScriptedAdapter({ outcome: "submitted", confirmationText: "Thank you" });
+    adapter.submit = async (input?: { resume?: import("../src/adapters/application.js").FileUpload }) => {
+      const resume = input!.resume!;
+      sent = { filename: resume.filename, mimeType: resume.mimeType, bytes: fs.readFileSync(resume.localPath!, "latin1"), hash: resume.hash };
+      return { outcome: "submitted", confirmationText: "Thank you" };
+    };
+    return adapter;
+  } });
+  const manifest = JSON.parse(String(f.store.db.prepare("SELECT manifest_json FROM application_attempts WHERE id=?").get(f.attemptId)!.manifest_json));
+  assert.equal(manifest.resumeFile.filename, "Ada-Lovelace-Resume.pdf");
+  assert.deepEqual(manifest.uploads.map((upload: { filename: string; mimeType: string; hash: string }) => [upload.filename, upload.mimeType, upload.hash]),
+    [["Ada-Lovelace-Resume.pdf", "application/pdf", manifest.resumeFile.hash]], "the form was given the PDF");
+  assert.equal((await f.submission.submit(f.attemptId, { actor: "operator" })).state, "submitted");
+  assert.deepEqual(sent, { filename: "Ada-Lovelace-Resume.pdf", mimeType: "application/pdf", bytes: "%PDF-1.7 fixture resume", hash: manifest.resumeFile.hash });
 });

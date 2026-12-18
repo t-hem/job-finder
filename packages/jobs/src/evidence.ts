@@ -31,6 +31,15 @@ export function resumeUpload(db: DatabaseSync, dataDir: string, applicationId: s
   return { field: "resume", hash, filename: resumeFilename(applicationId), mimeType: "text/plain", localPath: file };
 }
 
+/** The stored résumé PDF as a site receives it, written like resumeUpload's copy (release it the same way). */
+export function resumeFileUpload(dataDir: string, file: { hash: string; bytes: Buffer; filename: string; mimeType: string }): FileUpload {
+  const directory = path.join(dataDir, "uploads", randomUUID());
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const local = path.join(directory, path.basename(file.filename));
+  fs.writeFileSync(local, file.bytes, { mode: 0o600 });
+  return { field: "resume", hash: file.hash, filename: path.basename(file.filename), mimeType: file.mimeType, localPath: local };
+}
+
 /** Deletes the copy resumeUpload wrote, once no browser needs it. */
 export function releaseUpload(upload: FileUpload | undefined): void {
   if (upload?.localPath) fs.rmSync(path.dirname(upload.localPath), { recursive: true, force: true });

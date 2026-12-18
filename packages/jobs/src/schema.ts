@@ -47,6 +47,15 @@ CREATE TABLE job_matches (
  CHECK(job_id<>other_job_id), UNIQUE(job_id,other_job_id)
 );
 CREATE INDEX job_matches_open ON job_matches(state,job_id);`;
+/** PDFs of résumés, made once per résumé text and layout; the file a site receives. */
+export const resumeFilesTable = `CREATE TABLE resume_files (
+ hash BLOB PRIMARY KEY NOT NULL CHECK(typeof(hash)='blob' AND length(hash)=32),
+ text_hash BLOB NOT NULL REFERENCES resume_texts(hash), layout TEXT NOT NULL,
+ filename TEXT NOT NULL, mime_type TEXT NOT NULL,
+ file BLOB NOT NULL CHECK(typeof(file)='blob' AND substr(file,1,5)=X'255044462D'),
+ created_at TEXT NOT NULL
+);
+CREATE INDEX resume_files_text ON resume_files(text_hash, layout);`;
 export const schema = `
 CREATE TABLE settings_revisions (
  revision INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL,
@@ -196,6 +205,7 @@ CREATE TABLE application_attempts (
 ${questionsTable}
 ${scopedAnswersTable}
 ${jobMatchingTables}
+${resumeFilesTable}
 CREATE TABLE review_decisions (
  id TEXT PRIMARY KEY NOT NULL, subject_type TEXT NOT NULL, subject_id TEXT NOT NULL, subject_version TEXT NOT NULL,
  decision TEXT NOT NULL CHECK(decision IN('approve','deny','request_changes')), reason TEXT,
@@ -271,6 +281,6 @@ CREATE TRIGGER attempt_input_immutable BEFORE UPDATE OF id,application_id,idempo
  BEGIN SELECT RAISE(ABORT,'immutable attempt input'); END;
 `;
 /** Append-only tables: no row is ever updated or deleted. */
-export const immutableTables = ["settings_revisions","resume_texts","screenshots","receipts","events","source_policies","job_snapshots",
+export const immutableTables = ["settings_revisions","resume_texts","resume_files","screenshots","receipts","events","source_policies","job_snapshots",
   "profile_revisions","bullet_revisions","template_revisions","resume_versions","review_decisions","screening_decisions",
   "tool_events","spawner_exchanges"];

@@ -489,9 +489,18 @@ names, and when the call is close). `POST /api/work/:id/tailor` needs `{target}`
 `templateRevisionId`: there is no silent default. The choice and its reason are pinned to the
 stage chain and shown in review.
 
-**There is no PDF output.** `/api/status` reports `pdf: false`. Rendering produces structured
-source plus exact text only, and the renderer accepts validated data — the model never writes
-arbitrary markup. The agent stages below choose and edit bullets; this renderer builds the text.
+Rendering produces structured source plus exact text, and the renderer accepts validated data —
+the model never writes arbitrary markup. The agent stages below choose and edit bullets; this
+renderer builds the text.
+
+**PDF résumés** (`src/resume-pdf.ts`). What a site receives is a one-page-style PDF laid out from
+the structured résumé (name and contact, ruled section headings, entries with dates on the right,
+bullets grouped under each employer or project), printed by a short-lived headless Chrome with
+scripts and network off, and named `First-Last-Resume.pdf`. It is made once per résumé text and
+layout version and kept in `resume_files` (keyed by the SHA-256 of its bytes); the draft's
+manifest records it as `resumeFile`, and the send uploads those exact bytes. Without a configured
+browser the plain text is uploaded, as before. `GET /api/resumes/:id/pdf` shows it (the "View PDF"
+link on an application), and `/api/status` reports `pdf: true` when a browser is configured.
 
 ## Stage prompts and agent stages
 

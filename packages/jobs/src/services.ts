@@ -38,6 +38,7 @@ import "./adapters/fixture.js";
 import "./adapters/staffing.js";
 import { LibraryFile } from "./library-file.js";
 import { isReadOnly } from "./health.js";
+import { ResumeFiles, chromePrinter } from "./resume-pdf.js";
 
 /** Test and wiring seams; anything absent is built from the service configuration. */
 export type ServiceDeps = { http?: HttpClient; capture?: CaptureService | null; now?: () => number; browser?: SupervisedBrowser; createSession?: () => FormSession;
@@ -45,6 +46,8 @@ export type ServiceDeps = { http?: HttpClient; capture?: CaptureService | null; 
   challengeWaitMs?: number;
   /** Replaces the configured spawner (tests). */
   spawner?: (settings: { provider: string; baseUrl: string }) => SpawnerHandle | null;
+  /** Replaces the PDF résumé maker (tests). */
+  resumeFiles?: ResumeFiles;
   /** Replaces this app's stage-prompts folder (tests). */
   stagePromptsDir?: string };
 
@@ -67,6 +70,7 @@ export function createServices(config: ServiceConfig, store: SettingsStore, dir:
   const libraryFile = new LibraryFile(library, dir, now, isReadOnly(dir));
   const reviews = new Reviews(db, now);
   const renderer = new ResumeRenderer(db, library, now);
+  const resumeFiles = deps.resumeFiles ?? new ResumeFiles(db, config.browserExecutablePath ? chromePrinter(config.browserExecutablePath) : null, now);
   const applications = new Applications({ db, now });
   // The spawner is rebuilt when settings change, so a new provider or address takes effect
   // on the next dispatch without a restart.
@@ -92,10 +96,10 @@ export function createServices(config: ServiceConfig, store: SettingsStore, dir:
   return {
     engine, bridge, spawner, lock, stagePromptsDir,
     config, store, db, dir, now, browser, http, createSession, capture, postings, sources, discovery, library, libraryFile,
-    reviews, renderer, applications,
+    reviews, renderer, applications, resumeFiles,
     // Only a spawner that starts sessions can answer by itself; otherwise the questions come
     // straight to you rather than waiting on a stage nobody starts.
-    preparation: new PreparationService({ store, db, dir, http, now, createSession, answerer: input => {
+    preparation: new PreparationService({ store, db, dir, http, now, createSession, resumeFiles, answerer: input => {
       if (!spawner()?.spawner.create) throw new AppError("spawner_unavailable", "no agent spawner is set up to start it");
       return engine.answer(input);
     } }),

@@ -11,7 +11,7 @@ import type { AgentEdit } from "./agent-result.js";
  * revisions of operator material; rendering produces a structured source plus a text
  * artifact. PDF output is deliberately deferred (a later stage may add it).
  */
-export function libraryRoutes(app: FastifyInstance, { library, libraryFile, renderer, reviews, db, store }: Services): void {
+export function libraryRoutes(app: FastifyInstance, { library, libraryFile, renderer, reviews, db, store, resumeFiles }: Services): void {
   app.get("/api/library", async () => {
     const profiles = library.profiles(), templates = library.templates();
     const latest = profiles.length ? profiles[profiles.length - 1]! : null;
@@ -108,5 +108,12 @@ export function libraryRoutes(app: FastifyInstance, { library, libraryFile, rend
     const rendered = renderer.get(req.params.id);
     if (!rendered) throw new AppError("resume_missing", "Resume version not found", 404);
     return rendered;
+  });
+
+  // The PDF a site receives for this résumé (made on first request, then the stored one).
+  app.get<{ Params: { id: string } }>("/api/resumes/:id/pdf", async (req, reply) => {
+    const file = await resumeFiles.forResume(req.params.id);
+    return reply.type(file.mimeType).header("Content-Disposition", `inline; filename="${file.filename.replace(/"/g, "")}"`)
+      .header("Cache-Control", "private, no-store").send(file.bytes);
   });
 }

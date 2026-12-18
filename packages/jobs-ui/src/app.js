@@ -266,7 +266,11 @@ async function applicationPage(id) {
     h('div', { class: 'row' },
       resume.id === item.selectedResumeId || !open ? null : h('button', { onclick: () => void act('Résumé selected', () => api(`/api/applications/${id}/resume`, { resumeVersionId: resume.id })) }, 'Use this résumé'),
       resume.stage_run_id ? h('a', { href: `#/stage/${resume.stage_run_id}` }, 'Stage') : null,
-      h('button', { onclick: () => void download(resume.text_hash, `resume-${short(resume.id)}.txt`, 'resume') }, 'Download')),
+      h('a', { href: `/api/resumes/${resume.id}/pdf`, target: '_blank', rel: 'noopener' }, 'View PDF'),
+      h('button', { onclick: () => void download(resume.text_hash, `resume-${short(resume.id)}.txt`, 'resume') }, 'Download text')),
+    // With résumé review on auto, an edit stage's rewrites are set aside: say so where it shows.
+    resume.phase === 'build' && resume.id === item.selectedResumeId && record.resumes.some(other => other.phase === 'edit' && other.parent_resume_id === resume.id)
+      ? h('p', { class: 'muted' }, 'Selected because résumé review is on auto: the agent\'s rewrites (the edited résumé) are set aside and your approved wording is used. Open the edited one and choose "Use this résumé" to send its rewrites instead.') : null,
     h('pre', {}, resume.text)));
 
   const answers = h('textarea', { rows: 6, spellcheck: false }, JSON.stringify(attempt?.manifest?.answers ?? {}, null, 2));

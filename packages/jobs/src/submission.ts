@@ -10,7 +10,8 @@ import { AUTO_REASON } from "./reviews.js";
 import type { HttpClient } from "./net.js";
 import { Policies, type Policy } from "./policies.js";
 import { createApplicationAdapter, type ApplicationAdapter, type ChallengeHandoff, type FormSession, type SubmitOutcome } from "./adapters/application.js";
-import { MAX_CAPTURE_AGE_MS, releaseUpload, resumeUpload } from "./evidence.js";
+import { MAX_CAPTURE_AGE_MS, releaseUpload, resumeFileUpload, resumeUpload } from "./evidence.js";
+import { ResumeFiles } from "./resume-pdf.js";
 import type { FileUpload } from "./adapters/application.js";
 import { isWebp, Screenshots, screenshotHex, screenshotKey } from "./screenshots.js";
 import { enterStage, finishStage, receiptArtifact } from "./history.js";
@@ -110,7 +111,11 @@ export class SubmissionService {
         const gate = this.#gates(attempt, applicationId, formUrl, adapter, db, true) ?? this.#evidence(manifest, db);
         if (gate) throw new NothingSentError(gate.code, gate.detail, false);
       }) : undefined;
-      resume = resumeUpload(this.deps.db, this.deps.dir, applicationId, String(manifest["resumeTextHash"]));
+      // The PDF the review was made with, byte for byte; an older draft uploads its text.
+      const fileHash = (manifest["resumeFile"] as { hash?: string } | null | undefined)?.hash;
+      const stored = fileHash ? new ResumeFiles(this.deps.db, null).get(fileHash) : null;
+      if (fileHash && !stored) throw new NothingSentError("corrupt_resume", "The reviewed PDF résumé is missing; nothing was sent", false);
+      resume = stored ? resumeFileUpload(this.deps.dir, stored) : resumeUpload(this.deps.db, this.deps.dir, applicationId, String(manifest["resumeTextHash"]));
       result = await adapter.submit({ attemptId, formUrl, idempotencyKey: String(attempt["idempotency_key"]),
         answers: (manifest["answers"] ?? {}) as Record<string, string>, resume }, { http: this.deps.http, allowPrivate: this.deps.allowPrivate === true, session: tracked?.session,
         challenge: this.#handoff(attemptId, applicationId, formUrl) });
@@ -321,6 +326,11 @@ export class SubmissionService {
     if (!Number.isFinite(capturedAt) || this.now() - capturedAt > this.captureAge) return { code: "stale_capture", detail: "The posting capture is older than the freshness window" };
     try { new ResumeTexts(this.deps.db).read(String(manifest["resumeTextHash"])); }
     catch { return { code: "corrupt_resume", detail: "The résumé text is missing or corrupt; nothing was sent" }; }
+    const fileHash = (manifest["resumeFile"] as { hash?: string } | null | undefined)?.hash;
+    if (fileHash) {
+      try { if (!new ResumeFiles(this.deps.db, null).get(fileHash)) return { code: "corrupt_resume", detail: "The reviewed PDF résumé is missing; nothing was sent" }; }
+      catch { return { code: "corrupt_resume", detail: "The reviewed PDF résumé is corrupt; nothing was sent" }; }
+    }
     return null;
   }
 

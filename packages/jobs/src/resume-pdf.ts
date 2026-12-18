@@ -1,0 +1,161 @@
+import { createHash } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+import puppeteer from "puppeteer-core";
+import { AppError } from "./errors.js";
+import { CHROME_ARGS } from "./browser.js";
+import { hashKey } from "./texts.js";
+import type { StructuredResume } from "./resume.js";
+
+/**
+ * The résumé as a document: the structured résumé laid out as a one-column page (name and
+ * contact at the top, ruled section headings, entries with their dates on the right, bullets
+ * grouped under each employer or project) and printed to PDF by headless Chrome.
+ *
+ * A PDF is made once per résumé text and layout version and stored in `resume_files`, keyed
+ * by the SHA-256 of its bytes, so a send uploads exactly the file the review was made with.
+ */
+export const RESUME_LAYOUT = "pdf-2";
+export const PDF_MIME = "application/pdf";
+
+const escape = (text: string): string => text.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+/** A date, a date range or "Present": what goes on the right of an entry. */
+const DATE = /\b(19|20)\d{2}\b|\bpresent\b/i;
+
+/** "Org — Role | Place | Sep 2021–Apr 2024" as a row: bold organisation, role, place, dates on the right. */
+function entry(line: string): string {
+  const parts = line.split(/\s+\|\s+/).map(part => part.trim()).filter(Boolean);
+  let dates = parts.length > 1 && DATE.test(parts[parts.length - 1]!) ? parts.pop()! : null;
+  // "Feb 2018–Jan 2021; contracted to …": the dates stay on the right, the note joins the place.
+  if (dates?.includes(";")) { const [range, ...note] = dates.split(/;\s*/); dates = range!; parts.push(note.join("; ")); }
+  const [first = "", ...rest] = parts;
+  const dash = first.split(/\s+[—–]\s+/);
+  const title = dash.length > 1 ? `<strong>${escape(dash[0]!)}</strong> <span class="role">— ${escape(dash.slice(1).join(" — "))}</span>` : `<strong>${escape(first)}</strong>`;
+  const place = rest.length ? ` <span class="place">· ${escape(rest.join(" · "))}</span>` : "";
+  return `<div class="entry"><div class="what">${title}${place}</div>${dates ? `<div class="when">${escape(dates)}</div>` : ""}</div>`;
+}
+
+/** A contact value as shown: links without their scheme or "www.". */
+const contactText = (value: string): string => value.replace(/^https?:\/\//i, "").replace(/^www\./i, "").replace(/\/$/, "");
+
+/** The résumé as a self-contained HTML page (no scripts, no external resources). */
+export function resumeHtml(resume: StructuredResume): string {
+  const body: string[] = [];
+  body.push(`<header><h1>${escape(resume.heading.name)}</h1>`);
+  if (resume.heading.contact.length) body.push(`<div class="contact">${resume.heading.contact.map(value => `<span>${escape(contactText(value))}</span>`).join('<span class="sep">|</span>')}</div>`);
+  body.push("</header>");
+  for (const section of resume.sections) {
+    if (!section.lines.length) continue;
+    body.push(`<section><h2>${escape(section.title)}</h2>`);
+    if (section.items?.length) {
+      let header: string | null | undefined;
+      let open = false;
+      section.items.forEach(item => {
+        if (item.header !== header || !open) {
+          if (open) body.push("</ul>");
+          if (item.header) body.push(entry(item.header));
+          if (item.header && item.summary) body.push(`<p class="summary">${escape(item.summary)}</p>`);
+          body.push("<ul>");
+          open = true;
+          header = item.header;
+        }
+        body.push(`<li>${escape(item.text)}</li>`);
+      });
+      if (open) body.push("</ul>");
+    } else if (section.lines.length === 1 && !section.lines[0]!.includes(" | ")) {
+      body.push(`<p>${escape(section.lines[0]!)}</p>`);
+    } else if (section.lines.every(line => line.includes(" | ") || DATE.test(line))) {
+      // Employment, education, certifications: one entry per line.
+      for (const line of section.lines) body.push(entry(line));
+    } else if (section.lines.every(line => line.length <= 40)) {
+      // Short values (skills listed one by one) read as one line, not a long list.
+      body.push(`<p>${section.lines.map(escape).join(" · ")}</p>`);
+    } else {
+      body.push(`<ul>${section.lines.map(line => `<li>${escape(line)}</li>`).join("")}</ul>`);
+    }
+    body.push("</section>");
+  }
+  return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>${escape(resume.heading.name)} — Résumé</title><style>
+@page { size: Letter; margin: 0.55in 0.6in; }
+* { box-sizing: border-box; }
+body { margin: 0; font-family: "Helvetica Neue", Helvetica, Arial, "Liberation Sans", sans-serif; font-size: 10pt; line-height: 1.32; color: #1a1a1a; }
+header { text-align: center; margin-bottom: 6pt; }
+h1 { font-size: 20pt; font-weight: 700; letter-spacing: 0.5pt; margin: 0 0 3pt; }
+.contact { font-size: 9pt; color: #333; }
+.contact .sep { color: #999; margin: 0 6pt; }
+section { margin-top: 9pt; }
+h2 { font-size: 10.5pt; font-weight: 700; text-transform: uppercase; letter-spacing: 1pt; color: #1f3a5f; border-bottom: 0.75pt solid #1f3a5f; padding-bottom: 1.5pt; margin: 0 0 4pt; }
+p { margin: 0 0 3pt; }
+.entry { display: flex; justify-content: space-between; align-items: baseline; gap: 12pt; margin-top: 4pt; break-after: avoid; page-break-after: avoid; }
+.entry .role { font-weight: 400; }
+.entry .place { color: #444; }
+.entry .when { white-space: nowrap; color: #333; font-size: 9.5pt; }
+.summary { font-style: italic; color: #333; margin: 1pt 0 1pt; }
+ul { margin: 2pt 0 2pt; padding-left: 14pt; }
+li { margin: 0 0 2pt; break-inside: avoid; page-break-inside: avoid; }
+</style></head><body>${body.join("\n")}</body></html>`;
+}
+
+/** The file name a site receives: "First-Last-Resume.pdf". */
+export function resumeFileName(name: string): string {
+  const base = name.normalize("NFKD").replace(/[̀-ͯ]/g, "").replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  return `${base || "Resume"}${base ? "-Resume" : ""}.pdf`;
+}
+
+/** HTML in, PDF bytes out. A real headless Chrome in the service; a fake in unit tests. */
+export type PdfPrinter = (html: string) => Promise<Buffer>;
+
+/** Prints with a short-lived headless Chrome (printing to PDF needs headless), offline and without scripts. */
+export function chromePrinter(executablePath: string): PdfPrinter {
+  return async html => {
+    const browser = await puppeteer.launch({ executablePath, headless: true, args: [...CHROME_ARGS, "--disable-gpu"] });
+    try {
+      const page = await browser.newPage();
+      await page.setJavaScriptEnabled(false);
+      await page.setRequestInterception(true);
+      // The page is self-contained: anything it would fetch is refused.
+      page.on("request", request => { if (request.url().startsWith("data:") || request.url() === "about:blank") void request.continue(); else void request.abort(); });
+      await page.setContent(html, { waitUntil: "load" });
+      return Buffer.from(await page.pdf({ format: "letter", printBackground: true, preferCSSPageSize: true }));
+    } finally { await browser.close(); }
+  };
+}
+
+export type ResumeFile = { hash: string; bytes: Buffer; filename: string; mimeType: string };
+const isPdf = (bytes: Uint8Array) => Buffer.from(bytes.subarray(0, 5)).toString("latin1") === "%PDF-";
+
+export class ResumeFiles {
+  constructor(private readonly db: DatabaseSync, private readonly printer: PdfPrinter | null, private readonly now: () => number = Date.now) {}
+
+  /** Whether PDFs can be made here (a browser is configured). */
+  get available(): boolean { return this.printer !== null; }
+
+  /** The stored file, verified against its hash, or null. */
+  get(hash: string): ResumeFile | null {
+    const row = this.db.prepare("SELECT file,filename,mime_type FROM resume_files WHERE hash=?").get(hashKey(hash)) as { file: Uint8Array; filename: string; mime_type: string } | undefined;
+    if (!row) return null;
+    const bytes = Buffer.from(row.file);
+    if (createHash("sha256").update(bytes).digest("hex") !== hash) throw new AppError("resume_file_corrupt", `Résumé file ${hash} does not match its hash`, 500);
+    return { hash, bytes, filename: row.filename, mimeType: row.mime_type };
+  }
+
+  /** The PDF of a stored résumé version: the one already made for its text and layout, else a new one. */
+  async forResume(resumeVersionId: string): Promise<ResumeFile> {
+    const row = this.db.prepare("SELECT lower(hex(text_hash)) AS text_hash, source_json FROM resume_versions WHERE id=?").get(resumeVersionId) as { text_hash: string; source_json: string } | undefined;
+    if (!row) throw new AppError("resume_missing", "Résumé version not found", 404);
+    const existing = this.db.prepare("SELECT lower(hex(hash)) AS hash FROM resume_files WHERE text_hash=? AND layout=? ORDER BY created_at LIMIT 1")
+      .get(hashKey(row.text_hash), RESUME_LAYOUT) as { hash: string } | undefined;
+    if (existing) return this.get(existing.hash)!;
+    if (!this.printer) throw new AppError("browser_unavailable", "No browser is configured to make a PDF résumé", 409);
+    const structured = JSON.parse(row.source_json) as StructuredResume;
+    const bytes = await this.printer(resumeHtml(structured));
+    if (!isPdf(bytes)) throw new AppError("resume_render_failed", "The résumé did not print as a PDF", 500);
+    const key = createHash("sha256").update(bytes).digest();
+    const filename = resumeFileName(structured.heading.name);
+    this.db.prepare("INSERT INTO resume_files(hash,text_hash,layout,filename,mime_type,file,created_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(hash) DO NOTHING")
+      .run(key, hashKey(row.text_hash), RESUME_LAYOUT, filename, PDF_MIME, bytes, new Date(this.now()).toISOString());
+    // Two concurrent renders of the same text both store; the first one made is the one used.
+    const first = this.db.prepare("SELECT lower(hex(hash)) AS hash FROM resume_files WHERE text_hash=? AND layout=? ORDER BY created_at, rowid LIMIT 1")
+      .get(hashKey(row.text_hash), RESUME_LAYOUT) as { hash: string };
+    return this.get(first.hash)!;
+  }
+}

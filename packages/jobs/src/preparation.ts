@@ -9,7 +9,8 @@ import { AUTO_REASON, Reviews } from "./reviews.js";
 import { reviewPolicy } from "./applications.js";
 import type { HttpClient } from "./net.js";
 import { createApplicationAdapter, type ApplicationAdapter, type FormSession } from "./adapters/application.js";
-import { MAX_CAPTURE_AGE_MS, jsonDigest as digest, releaseUpload, resumeUpload } from "./evidence.js";
+import { MAX_CAPTURE_AGE_MS, jsonDigest as digest, releaseUpload, resumeFileUpload, resumeUpload } from "./evidence.js";
+import { RESUME_LAYOUT, type ResumeFile, type ResumeFiles } from "./resume-pdf.js";
 import type { FileUpload } from "./adapters/application.js";
 import { policyScope } from "./policies.js";
 import { assertApplicationEditable } from "./applications.js";
@@ -39,7 +40,8 @@ export type PreparationOutcome = {
  */
 export class PreparationService {
   private readonly now: () => number;
-  constructor(private readonly deps: { store: SettingsStore; db: DatabaseSync; dir: string; http: HttpClient; now?: () => number; maxCaptureAgeMs?: number; /** Opened only when an adapter needs the supervised browser; always closed. */ createSession?: () => FormSession;
+  constructor(private readonly deps: { store: SettingsStore; db: DatabaseSync; dir: string; http: HttpClient; now?: () => number;
+    /** Makes the résumé PDF a site receives; without a browser the plain text is uploaded instead. */ resumeFiles?: ResumeFiles; maxCaptureAgeMs?: number; /** Opened only when an adapter needs the supervised browser; always closed. */ createSession?: () => FormSession;
     /** Starts (or finds) the answering stage for questions scoped to a company or application. Without it they wait for you. */
     answerer?: (input: { applicationId: string; jobSnapshotId: string; task: AnswerTask }) => { stageRunId: string; created: boolean } }) {
     this.now = deps.now ?? Date.now;
@@ -138,7 +140,12 @@ export class PreparationService {
         { snapshotId: snapshot["id"], resumeVersionId: resumeId, formUrl: inspection.formUrl, questionIds: needed.map(question => question.questionId),
           needs: needed.map(need => ({ questionId: need.questionId, scope: need.scope, scopeKey: need.scopeKey })) });
 
-      upload = resumeUpload(db, this.deps.dir, String(application["id"]), String(resume["text_hash"]), resumeBytes);
+      let resumeFile: ResumeFile | null = null;
+      if (this.deps.resumeFiles?.available) {
+        try { resumeFile = await this.deps.resumeFiles.forResume(resumeId); }
+        catch (error) { return blocked("resume_render_failed", `The PDF résumé could not be made: ${error instanceof Error ? error.message : String(error)}`); }
+      }
+      upload = resumeFile ? resumeFileUpload(this.deps.dir, resumeFile) : resumeUpload(db, this.deps.dir, String(application["id"]), String(resume["text_hash"]), resumeBytes);
       const prepared = await adapter.prepare({ inspection, answers: resolved.answers, resume: upload }, context);
       if (prepared.missing.length) return blocked("unsupported_required_fields", `Required fields could not be filled: ${prepared.missing.join(", ")}`);
 
@@ -147,6 +154,8 @@ export class PreparationService {
         snapshotId: snapshot["id"], snapshotContentHash: snapshot["content_hash"], snapshotCapturedAt: snapshot["captured_at"],
         snapshotScreenshotHash: snapshot["screenshot_hash"] ?? null,
         resumeVersionId: resumeId, resumeTextHash: resume["text_hash"], resumeBytes: resumeBytes.byteLength,
+        // The file uploaded, when it is the PDF made from that text; the send uploads these same bytes.
+        resumeFile: resumeFile ? { hash: resumeFile.hash, filename: resumeFile.filename, mimeType: resumeFile.mimeType, bytes: resumeFile.bytes.byteLength } : null,
         settingsRevision: input.settingsRevision, adapterId: adapter.id, adapterVersion: adapter.version,
         formUrl: inspection.formUrl, finalUrl: inspection.finalUrl, fields: inspection.fields,
         // Everything given for this application, plus the bank's answers for the form's fields.
@@ -212,7 +221,9 @@ export class PreparationService {
       settingsRevision: input.settingsRevision, adapterId: input.adapterId, formUrl: input.formUrl, answersHash,
       // A changed answer in the bank must not reuse a draft filled from the old one.
       answerBank: new QuestionBank(this.deps.db).revision(),
-      adapterOptionsHash: digest(input.adapterOptions ?? null) });
+      adapterOptionsHash: digest(input.adapterOptions ?? null),
+      // A new résumé layout (or PDF output being switched on) is a new file, so a new draft.
+      resumeLayout: this.deps.resumeFiles?.available ? RESUME_LAYOUT : "text" });
   }
 
   /** A handoff is a durable inbox item, not an alert: resume, answers and URL included. */

@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { defaultSettings } from "./settings.js";
-import { schema, immutableTables, pendingSubmissions, questionsTable, scopedAnswersTable, jobMatchingTables } from "./schema.js";
+import { schema, immutableTables, pendingSubmissions, questionsTable, scopedAnswersTable, jobMatchingTables, resumeFilesTable } from "./schema.js";
 import { matchKey, postingKeys } from "./matching.js";
 
 /**
@@ -8,7 +8,7 @@ import { matchKey, postingKeys } from "./matching.js";
  * from the old task/agent-run model) are refused rather than migrated: start a fresh data
  * directory and re-import the library.
  */
-export const SCHEMA_VERSION = 15;
+export const SCHEMA_VERSION = 16;
 /**
  * Runs `action` atomically. Nested calls join the enclosing transaction, so composite
  * workflow steps (accept a result, open its review, queue the next stage) commit together.
@@ -62,6 +62,12 @@ export function openDatabase(file:string): DatabaseSync {
         // Version 15: each eligible job's priority, for the per-company limit.
         if(!db.prepare("SELECT 1 FROM pragma_table_info('applications') WHERE name='priority'").get())
           db.exec("ALTER TABLE applications ADD COLUMN priority INTEGER; ALTER TABLE applications ADD COLUMN priority_json TEXT CHECK(priority_json IS NULL OR json_valid(priority_json));");
+        // Version 16: PDF résumés, stored like every other evidence file.
+        if(!tableExists.get("resume_files")){
+          db.exec(resumeFilesTable);
+          db.exec(`CREATE TRIGGER resume_files_immutable_update BEFORE UPDATE ON resume_files BEGIN SELECT RAISE(ABORT,'immutable record'); END;
+            CREATE TRIGGER resume_files_immutable_delete BEFORE DELETE ON resume_files BEGIN SELECT RAISE(ABORT,'immutable record'); END;`);
+        }
         db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`);
         return;
       }

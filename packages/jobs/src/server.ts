@@ -79,7 +79,7 @@ export function buildServer(config:ServiceConfig, store:SettingsStore, dir:strin
   });
   app.get("/health", async()=>({service:"switchboard-jobs",version:"0.1.0",apiVersion:1}));
   app.get("/api/status",async()=>({scheduler:schedulerStatus(store,store.db,services.now?.()),dataDirectory:dir,
-    capabilities:{settings:true,import:true,discovery:true,screening:true,capture:Boolean(config.browserExecutablePath),resumes:true,pdf:false,agents:true,applications:true,submissions:Boolean(config.browserExecutablePath),records:true},
+    capabilities:{settings:true,import:true,discovery:true,screening:true,capture:Boolean(config.browserExecutablePath),resumes:true,pdf:Boolean(config.browserExecutablePath),agents:true,applications:true,submissions:Boolean(config.browserExecutablePath),records:true},
     readOnly:isReadOnly(dir), adapterTodo:adapterTodoSummary(store.db),
     bootstrap:{port:config.port,allowedOrigins:config.allowedOrigins,allowedHosts:config.allowedHosts??[],allowPrivateImport:config.allowPrivateImport===true}}));
   app.get("/api/settings",async()=>store.current());
