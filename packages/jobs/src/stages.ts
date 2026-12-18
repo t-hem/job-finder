@@ -103,6 +103,9 @@ export class StageEngine {
       if (!snapshot) throw new AppError("snapshot_mismatch", "That capture does not belong to this application's job", 409);
       const active = db.prepare(`SELECT id FROM stage_runs WHERE application_id=? AND state IN('pending','dispatched') ORDER BY created_at DESC LIMIT 1`).get(input.applicationId);
       if (active) return { stageRunId: String(active["id"]), created: false };
+      // A new chain replaces the old one: a résumé still waiting for review is no longer the one to approve.
+      for (const item of db.prepare("SELECT id FROM attention_items WHERE application_id=? AND subject_type='resume' AND state='open'").all(input.applicationId))
+        this.deps.reviews.resolve(String(item["id"]), "Replaced: the résumé was tailored again");
       return { stageRunId: this.#create("assemble", input, null), created: true };
     });
   }

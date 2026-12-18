@@ -272,7 +272,7 @@ test("tailoring needs a chosen target, and a résumé under review can have rewr
   assert.equal(started.statusCode, 200);
   const input = JSON.parse(String(store.db.prepare("SELECT input_json FROM stage_runs WHERE id=?").get(started.json().stageRunId)!.input_json));
   assert.deepEqual([input.target, input.templateRevisionId], ["ai", templateFor("ai").id]);
-  assert.match(input.targetReason, /Chosen by you, as recommended/);
+  assert.match(input.targetReason, /You picked the \w+ résumé, which was the recommended kind/);
 
   const library_ = (await call("/api/library")).json();
   assert.deepEqual(library_.templates.map((entry: { target: string }) => entry.target), ["pega", "software", "ai"]);
@@ -292,7 +292,13 @@ test("tailoring needs a chosen target, and a résumé under review can have rewr
   assert.equal(reverted.statusCode, 200, reverted.body);
   assert.match(reverted.json().text, /- Designed a semantic memory system/);
   assert.equal(services.reviews.openItem("resume", edited.resumeVersionId), null, "the old version no longer waits");
-  assert.ok(services.reviews.openItem("resume", reverted.json().resumeVersionId), "the reverted version waits in its place");
+  const replacement = services.reviews.openItem("resume", reverted.json().resumeVersionId);
+  assert.ok(replacement, "the reverted version waits in its place");
+  assert.equal(reverted.json().review.id, replacement!.id, "the reply names the review to approve");
+  // Tailoring again replaces the chain: the résumé waiting for review no longer does.
+  store.db.prepare("UPDATE stage_runs SET state='cancelled' WHERE application_id=?").run(applicationId);
+  assert.equal((await call(`/api/work/${applicationId}/tailor`, { target: "ai" })).json().created, true);
+  assert.equal(services.reviews.openItem("resume", reverted.json().resumeVersionId), null, "tailoring again closes the old review");
   await app.close();
 });
 

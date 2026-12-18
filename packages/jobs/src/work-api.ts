@@ -83,7 +83,7 @@ export function workRoutes(app: FastifyInstance, services: Services): void {
     }
     const { target, template } = resolveTarget(library, { ...(req.body.target ? { target: req.body.target } : {}), ...(req.body.templateRevisionId ? { templateRevisionId: req.body.templateRevisionId } : {}) });
     const advice = profile ? adviseTarget(library, profile, { title: String(snapshot["title"]), descriptionText: String(snapshot["description_text"]) }) : null;
-    const targetReason = `Chosen by you${advice?.recommended ? advice.recommended === target ? `, as recommended: ${advice.reason}` : `; the recommendation was ${advice.recommended} (${advice.reason})` : ""}`;
+    const targetReason = `You picked the ${target} résumé${advice?.recommended ? advice.recommended === target ? `, which was the recommended kind: ${advice.reason}` : `; ${advice.recommended} was recommended (${advice.reason})` : ""}.`;
     const started = engine.tailor({ applicationId: req.params.id, jobSnapshotId: String(snapshot["id"]), profileRevisionId, templateRevisionId: template.id, target, targetReason });
     const settings = store.current().value;
     const dispatch = settings.spawner.provider === "manual" ? "hand it off from the application page"

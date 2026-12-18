@@ -40,7 +40,7 @@ export function adviseTarget(library: Library, profile: ProfileRevision, job: { 
   const [best, next] = options;
   if (!best || best.matching === 0) return { options, recommended: null, ambiguous: true, reason: "The posting matches none of the eligible material; choose a target yourself" };
   const ambiguous = Boolean(next && best.score - next.score < 0.1);
-  const why = `${best.matching} of ${best.eligible} eligible ${best.target} bullets match${best.skills.length ? `; names ${best.skills.slice(0, 5).join(", ")}` : ""}`;
+  const why = `${best.matching} of your ${best.eligible} usable ${best.target} bullets fit this posting${best.skills.length ? `, which mentions ${best.skills.slice(0, 5).join(", ")}` : ""}`;
   return { options, recommended: best.target, ambiguous, reason: ambiguous ? `Close call between ${best.target} and ${next!.target}: ${why}` : why };
 }
 

@@ -221,17 +221,42 @@ async function workPage(view) {
 
 // ---------- one application ----------
 
-/** A résumé under review: its kind, and each rewrite beside the approved prose, with the checks' findings and a way back. */
-function resumeReviewDetail(resume) {
+/**
+ * A résumé under review: its kind, and each rewrite beside the original wording with the checks'
+ * findings. Each row chooses "Use rewrite" (the default) or "Keep original wording"; nothing
+ * changes until Approve, which applies the choices. `keep` collects the bullets to keep as they
+ * were; `onChange` runs after each choice.
+ */
+function resumeReviewDetail(resume, keep, onChange) {
+  const choice = edit => {
+    const name = `choice-${resume.resumeVersionId}-${edit.bulletId}`;
+    const option = (value, label) => h('label', { class: 'inline' }, h('input', { type: 'radio', name, value, checked: (value === 'keep') === keep.has(edit.bulletId) || undefined,
+      onchange: () => { if (value === 'keep') keep.add(edit.bulletId); else keep.delete(edit.bulletId); onChange(); } }), ` ${label}`);
+    return [option('rewrite', 'Use rewrite'), h('br', {}), option('keep', 'Keep original wording')];
+  };
   return h('div', { class: 'card' },
     h('p', {}, resume.target ? pill(`${resume.target} résumé`) : null, ' ', resume.detail),
     resume.targetReason ? h('p', { class: 'muted' }, resume.targetReason) : null,
-    resume.edits.length ? table(['Approved wording', 'Rewrite', ''], resume.edits.map(edit => h('tr', {},
+    resume.edits.length ? table(['Original wording', 'Rewrite', 'Choice'], resume.edits.map(edit => h('tr', {},
       h('td', {}, edit.before, edit.evidence ? h('div', { class: 'muted' }, `Evidence: ${edit.evidence}`) : null),
       h('td', {}, edit.after, edit.reason ? h('div', { class: 'muted' }, `Why: ${edit.reason}`) : null,
         edit.flagged.map(finding => h('div', {}, pill('check', 'warn'), ' ', finding))),
-      h('td', {}, h('button', { onclick: () => void act('Rewrite reverted', () => api(`/api/resumes/${resume.resumeVersionId}/revert`, { bulletIds: [edit.bulletId] })) }, 'Use approved wording')))))
-      : h('p', { class: 'muted' }, 'No rewrites: approved wording only.'));
+      h('td', { class: 'nowrap' }, choice(edit)))))
+      : h('p', { class: 'muted' }, 'No rewrites: original wording only.'));
+}
+
+/**
+ * Approves a résumé review with the rows marked "Keep original wording" put back first (that
+ * makes a new version of the edited résumé, and its review replaces this one).
+ */
+async function approveResume(entry, keep, reason, settingsRevision) {
+  let review = { id: entry.reviewId, version: entry.version };
+  if (keep.size) {
+    const reverted = await api(`/api/resumes/${entry.resume.resumeVersionId}/revert`, { bulletIds: [...keep] });
+    if (!reverted.review) throw new Error('This résumé is no longer waiting for review; refresh the page');
+    review = reverted.review;
+  }
+  return api(`/api/reviews/${review.id}/decision`, { expectedVersion: review.version, expectedSettingsRevision: settingsRevision, decision: 'approve', reason });
 }
 
 async function applicationPage(id) {
@@ -270,7 +295,7 @@ async function applicationPage(id) {
       h('button', { onclick: () => void download(resume.text_hash, `resume-${short(resume.id)}.txt`, 'resume') }, 'Download text')),
     // With résumé review on auto, an edit stage's rewrites are set aside: say so where it shows.
     resume.phase === 'build' && resume.id === item.selectedResumeId && record.resumes.some(other => other.phase === 'edit' && other.parent_resume_id === resume.id)
-      ? h('p', { class: 'muted' }, 'Selected because résumé review is on auto: the agent\'s rewrites (the edited résumé) are set aside and your approved wording is used. Open the edited one and choose "Use this résumé" to send its rewrites instead.') : null,
+      ? h('p', { class: 'muted' }, 'Selected because résumé review is on auto: the agent\'s rewrites (the edited résumé) are set aside and your original wording is used. Open the edited one and choose "Use this résumé" to send its rewrites instead.') : null,
     h('pre', {}, resume.text)));
 
   const answers = h('textarea', { rows: 6, spellcheck: false }, JSON.stringify(attempt?.manifest?.answers ?? {}, null, 2));
@@ -301,10 +326,19 @@ async function applicationPage(id) {
           h('button', { onclick: () => { if (confirm('Same job: skip this application in favour of the other one?')) void act('Skipped as the same job', () => api(`/api/work/${id}/duplicates/${entry.matchId}`, { same: true })); } }, 'Same job'),
           h('button', { onclick: () => void act('Kept as a different job', () => api(`/api/work/${id}/duplicates/${entry.matchId}`, { same: false })) }, 'Different jobs'),
         ] : entry.reviewId ? [
-          entry.resume ? resumeReviewDetail(entry.resume) : null,
-          h('button', { class: 'primary', onclick: () => void act('Approved', () => api(`/api/reviews/${entry.reviewId}/decision`, { expectedVersion: entry.version, expectedSettingsRevision: settings.revision, decision: 'approve', reason: 'Approved individually' })) }, 'Approve'),
-          entry.resume?.edits.some(edit => edit.flagged.length) ? null : h('button', { class: 'lazy', onclick: () => void act('Approved (lazy pass)', () => api(`/api/reviews/${entry.reviewId}/decision`, { expectedVersion: entry.version, expectedSettingsRevision: settings.revision, decision: 'approve', reason: LAZY_REASON })) }, 'Lazy pass'),
-          h('button', { onclick: () => void act('Denied', () => api(`/api/reviews/${entry.reviewId}/decision`, { expectedVersion: entry.version, expectedSettingsRevision: settings.revision, decision: 'deny', reason: prompt('Why?') || 'Denied' })) }, 'Deny'),
+          (() => {
+            // Lazy pass is for a résumé with no flagged rewrite still in use.
+            const keep = new Set();
+            const flaggedInUse = () => (entry.resume?.edits ?? []).some(edit => edit.flagged.length && !keep.has(edit.bulletId));
+            const lazy = h('button', { class: 'lazy', hidden: flaggedInUse() || undefined, title: 'Approve without a close read; recorded as a lazy pass',
+              onclick: () => void act('Approved (lazy pass)', () => approveResume(entry, keep, LAZY_REASON, settings.revision)) }, 'Lazy pass');
+            return [
+              entry.resume ? resumeReviewDetail(entry.resume, keep, () => { lazy.hidden = flaggedInUse(); }) : null,
+              h('button', { class: 'primary', title: 'Use this résumé, with the choices above', onclick: () => void act('Approved', () => approveResume(entry, keep, 'Approved individually', settings.revision)) }, 'Approve'),
+              lazy,
+              h('button', { title: 'Turn this résumé down. Nothing else happens: use "Tailor again" for a new one', onclick: () => void act('Denied', () => api(`/api/reviews/${entry.reviewId}/decision`, { expectedVersion: entry.version, expectedSettingsRevision: settings.revision, decision: 'deny', reason: prompt('Why?') || 'Denied' })) }, 'Deny'),
+            ];
+          })(),
         ] : entry.kind === 'application-approval' ? [
           h('button', { class: 'primary', onclick: () => void act('Approved', () => api(`/api/attempts/${entry.attemptId}/approve`, { expectedManifestHash: entry.manifestHash, reason: 'Approved individually' })) }, 'Approve'),
           h('button', { class: 'lazy', onclick: () => void act('Approved (lazy pass)', () => api(`/api/attempts/${entry.attemptId}/approve`, { expectedManifestHash: entry.manifestHash, reason: LAZY_REASON })) }, 'Lazy pass'),

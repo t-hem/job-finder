@@ -54,3 +54,4 @@ tr.unanswered td:first-child { box-shadow: inset 3px 0 #c2410c; }
 .answers .scoped { border-left: 2px solid #ddd; padding: 2px 0 6px 8px; margin-bottom: 6px; }
 .answers .scoped.unanswered { border-left-color: #c2410c; }
 .answers td:first-child select { margin-top: 4px; }
+td.nowrap { white-space: nowrap; }

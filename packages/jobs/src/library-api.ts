@@ -92,16 +92,18 @@ export function libraryRoutes(app: FastifyInstance, { library, libraryFile, rend
       selectedBullets: built.selectedBullets, text, phase: "edit", stageRunId: row["stage_run_id"] ? String(row["stage_run_id"]) : null, parentResumeId: parent.resumeVersionId,
       edits: { edits: kept, diff: lineDiff(parent.text, text), revertedFrom: req.params.id, reverted: req.body.bulletIds } });
     const open = reviews.openItem("resume", req.params.id);
+    let review: { id: string; version: number } | null = null;
     if (open) {
       const item = reviews.get(open.id)!;
       const context = JSON.parse(String(item["context_json"])) as Record<string, unknown>;
       reviews.resolve(open.id, `Replaced: rewrites of ${req.body.bulletIds.join(", ")} reverted`);
-      reviews.open({ applicationId: item["application_id"] ? String(item["application_id"]) : null, stageRunId: item["stage_run_id"] ? String(item["stage_run_id"]) : null,
+      const reviewId = reviews.open({ applicationId: item["application_id"] ? String(item["application_id"]) : null, stageRunId: item["stage_run_id"] ? String(item["stage_run_id"]) : null,
         subjectType: "resume", subjectId: persisted.resumeVersionId, subjectVersion: persisted.textHash, title: String(item["title"]),
-        detail: `${kept.length} rewrite(s) kept, ${req.body.bulletIds.length} reverted to approved prose. Approving uses this résumé for the application.`,
+        detail: `${kept.length} rewrite(s) kept, ${req.body.bulletIds.length} back to the original wording. Approving uses this résumé for the application.`,
         context: { ...context, text, edits: kept }, settingsRevision: store.current().revision });
+      review = { id: reviewId, version: Number(reviews.get(reviewId)!["version"]) };
     }
-    return { resumeVersionId: persisted.resumeVersionId, text, edits: kept };
+    return { resumeVersionId: persisted.resumeVersionId, text, edits: kept, review };
   });
 
   app.get<{ Params: { id: string } }>("/api/resumes/:id", async req => {
