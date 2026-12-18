@@ -12,7 +12,7 @@ import type { HttpClient } from "./net.js";
 import { createApplicationAdapter, type ApplicationAdapter, type FormSession } from "./adapters/application.js";
 import { MAX_CAPTURE_AGE_MS, jsonDigest as digest, releaseUpload, resumeFileUpload, resumeUpload } from "./evidence.js";
 import { RESUME_LAYOUT, type ResumeFile, type ResumeFiles } from "./resume-pdf.js";
-import type { FileUpload } from "./adapters/application.js";
+import type { AnswerMore, FileUpload, FormField } from "./adapters/application.js";
 import { policyScope } from "./policies.js";
 import { assertApplicationEditable } from "./applications.js";
 import { enterStage, finishStage } from "./history.js";
@@ -39,8 +39,8 @@ export type PreparationOutcome = {
  * immutable attempt manifest. Anything missing or ambiguous blocks or asks for input; it
  * never submits.
  */
-/** Bumped when a prepared draft records more (2: screenshots of the filled page and answer sources). */
-const MANIFEST_VERSION = 2;
+/** Bumped when preparing does more (2: screenshots and answer sources; 3: questions revealed while filling). */
+const MANIFEST_VERSION = 3;
 
 export class PreparationService {
   private readonly now: () => number;
@@ -115,34 +115,45 @@ export class PreparationService {
       try { host = new URL(inspection.finalUrl || inspection.formUrl).host; } catch { /* recorded without a host */ }
       const bank = new QuestionBank(db, this.now);
       const target = { applicationId: String(application["id"]), company: String(application["company"] ?? ""), title: String(application["title"] ?? "") };
-      const resolved = bank.resolve(inspection.fields, input.answers, { adapterId: adapter.id, host, applicationId: String(application["id"]) }, target);
-      const needed = resolved.unanswered.filter(question => question.required);
-      const scoped = (need: Need) => need.scope !== "everywhere" && need.scopeKey !== null && need.declined === null;
-      if (needed.some(scoped)) {
-        let why = "No answering agent is set up";
-        if (input.askAgent !== false && this.deps.answerer) {
-          // Optional scoped questions ride along (a cover note, say), but never start a stage.
-          const asked = resolved.unanswered.filter(scoped);
-          const askedFields = new Set(asked.map(need => need.field));
-          const task: AnswerTask = { target,
-            questions: asked.map(need => { const question = bank.get(need.questionId)!; return { questionId: need.questionId, field: need.field, question: need.question,
-              answerType: question.answerType, options: question.options, scope: need.scope as "company" | "application", scopeKey: need.scopeKey!, required: need.required }; }),
-            form: inspection.fields.map(field => formLine(field, resolved.answers[field.name], askedFields.has(field.name))),
-            prepare: { adapterId: adapter.id, formUrl: input.formUrl, answers: input.answers, ...(input.adapterOptions ? { adapterOptions: input.adapterOptions } : {}) } };
-          try {
-            const started = this.deps.answerer({ applicationId: String(application["id"]), jobSnapshotId: String(snapshot["id"]), task });
-            return this.#waitForAgent(input, started.stageRunId, asked.length);
-          } catch (error) { why = `The answering agent could not start: ${error instanceof Error ? error.message : String(error)}`; }
-        } else if (input.askAgent === false) why = "The answering stage was cancelled";
-        for (const need of needed.filter(scoped)) {
-          bank.decline(need.questionId, { scopeKey: need.scopeKey!, reason: why, by: "system" });
-          need.declined = why;
+      const seenIn = { adapterId: adapter.id, host, applicationId: String(application["id"]) };
+      const resolved = bank.resolve(inspection.fields, input.answers, seenIn, target);
+      /**
+       * Makes the application wait for required questions without an answer: on the answering
+       * agent for ones scoped to this company or application, else on you (the Answers page).
+       * `extra` goes into the handoff (for questions found while filling: what the page showed).
+       */
+      const waitFor = (unanswered: Need[], fields: FormField[], answers: Record<string, string>, extra: Record<string, unknown> = {}, lead = ""): PreparationOutcome | null => {
+        const needed = unanswered.filter(question => question.required);
+        const scoped = (need: Need) => need.scope !== "everywhere" && need.scopeKey !== null && need.declined === null;
+        if (needed.some(scoped)) {
+          let why = "No answering agent is set up";
+          if (input.askAgent !== false && this.deps.answerer) {
+            // Optional scoped questions ride along (a cover note, say), but never start a stage.
+            const asked = unanswered.filter(scoped);
+            const askedFields = new Set(asked.map(need => need.field));
+            const task: AnswerTask = { target,
+              questions: asked.map(need => { const question = bank.get(need.questionId)!; return { questionId: need.questionId, field: need.field, question: need.question,
+                answerType: question.answerType, options: question.options, scope: need.scope as "company" | "application", scopeKey: need.scopeKey!, required: need.required }; }),
+              form: fields.map(field => formLine(field, answers[field.name], askedFields.has(field.name))),
+              prepare: { adapterId: adapter.id, formUrl: input.formUrl, answers: input.answers, ...(input.adapterOptions ? { adapterOptions: input.adapterOptions } : {}) } };
+            try {
+              const started = this.deps.answerer({ applicationId: String(application["id"]), jobSnapshotId: String(snapshot["id"]), task });
+              return this.#waitForAgent(input, started.stageRunId, asked.length);
+            } catch (error) { why = `The answering agent could not start: ${error instanceof Error ? error.message : String(error)}`; }
+          } else if (input.askAgent === false) why = "The answering stage was cancelled";
+          for (const need of needed.filter(scoped)) {
+            bank.decline(need.questionId, { scopeKey: need.scopeKey!, reason: why, by: "system" });
+            need.declined = why;
+          }
         }
-      }
-      if (needed.length) return this.#recordNeedsInput(input, adapter, "unanswered_questions",
-        `${needed.length} question(s) need an answer in the answer bank: ${needed.map(question => question.question).join("; ")}`.slice(0, 500),
-        { snapshotId: snapshot["id"], resumeVersionId: resumeId, formUrl: inspection.formUrl, questionIds: needed.map(question => question.questionId),
-          needs: needed.map(need => ({ questionId: need.questionId, scope: need.scope, scopeKey: need.scopeKey })) });
+        if (!needed.length) return null;
+        return this.#recordNeedsInput(input, adapter, "unanswered_questions",
+          `${lead}${needed.length} question(s) need an answer in the answer bank: ${needed.map(question => question.question).join("; ")}`.slice(0, 500),
+          { snapshotId: snapshot["id"], resumeVersionId: resumeId, formUrl: inspection.formUrl, questionIds: needed.map(question => question.questionId),
+            needs: needed.map(need => ({ questionId: need.questionId, scope: need.scope, scopeKey: need.scopeKey })), ...extra });
+      };
+      const waiting = waitFor(resolved.unanswered, inspection.fields, resolved.answers);
+      if (waiting) return waiting;
 
       let resumeFile: ResumeFile | null = null;
       if (this.deps.resumeFiles?.available) {
@@ -150,8 +161,26 @@ export class PreparationService {
         catch (error) { return blocked("resume_render_failed", `The PDF résumé could not be made: ${error instanceof Error ? error.message : String(error)}`); }
       }
       upload = resumeFile ? resumeFileUpload(this.deps.dir, resumeFile) : resumeUpload(db, this.deps.dir, String(application["id"]), String(resume["text_hash"]), resumeBytes);
-      const prepared = await adapter.prepare({ inspection, answers: resolved.answers, resume: upload }, context);
+      // Questions an answer reveals while filling are answered from the bank the same way.
+      const fields = [...inspection.fields], answers = { ...resolved.answers }, sources = { ...resolved.sources };
+      const revealed: Need[] = [];
+      const answerMore: AnswerMore = more => {
+        const found = bank.resolve(more, input.answers, seenIn, target);
+        fields.push(...more); Object.assign(answers, found.answers); Object.assign(sources, found.sources); revealed.push(...found.unanswered);
+        return { answers: found.answers, unanswered: found.unanswered.filter(need => need.required).map(need => need.field) };
+      };
+      const prepared = await adapter.prepare({ inspection, answers: resolved.answers, resume: upload, answerMore }, context);
       if (prepared.missing.length) return blocked("unsupported_required_fields", `Required fields could not be filled: ${prepared.missing.join(", ")}`);
+      if (prepared.unanswered?.length) {
+        // Not ready: the page as it was is kept with the handoff, and the form is filled again
+        // (with new screenshots) once the new questions are answered.
+        const shots = (prepared.screenshots ?? []).map(image => new Screenshots(db, this.now).put(image));
+        const labels = (prepared.discovered ?? []).filter(field => prepared.unanswered!.includes(field.name)).map(field => field.label || field.name);
+        const waited = waitFor(revealed, fields, answers, { foundWhileFilling: { at: new Date(this.now()).toISOString(), questions: labels, formScreenshots: shots,
+          filled: prepared.filled, fields, answerSources: sources, uploads: prepared.uploads.map(({ localPath: _localPath, ...file }) => file) } }, `A new question appeared while filling the form (${labels.join("; ")}). `);
+        if (waited) return waited;
+        return blocked("unsupported_required_fields", `Required fields could not be filled: ${prepared.unanswered.join(", ")}`);
+      }
 
       const manifest: Record<string, unknown> = {
         applicationId: application["id"], jobId: application["job_id"],
@@ -161,9 +190,11 @@ export class PreparationService {
         // The file uploaded, when it is the PDF made from that text; the send uploads these same bytes.
         resumeFile: resumeFile ? { hash: resumeFile.hash, filename: resumeFile.filename, mimeType: resumeFile.mimeType, bytes: resumeFile.bytes.byteLength } : null,
         settingsRevision: input.settingsRevision, adapterId: adapter.id, adapterVersion: adapter.version,
-        formUrl: inspection.formUrl, finalUrl: inspection.finalUrl, fields: inspection.fields,
+        formUrl: inspection.formUrl, finalUrl: inspection.finalUrl, fields,
+        // Questions an earlier answer revealed while filling.
+        revealedQuestions: (prepared.discovered ?? []).map(field => field.name),
         // Everything given for this application, plus the bank's answers for the form's fields.
-        filled: prepared.filled, answers: { ...input.answers, ...resolved.answers }, answerSources: resolved.sources,
+        filled: prepared.filled, answers: { ...input.answers, ...answers }, answerSources: sources,
         // The filled page as it looked, stored as screenshots and referred to by hash.
         formScreenshots: (prepared.screenshots ?? []).map(image => new Screenshots(db, this.now).put(image)),
         // What was uploaded, not where the temporary copy lived (it is deleted after the session).
@@ -188,6 +219,8 @@ export class PreparationService {
           VALUES(?,?,?,?,'draft',?,?,?,?,?,?,?)`).run(attemptId, String(application["id"]), idempotencyKey, adapter.id, String(snapshot["id"]), resumeId,
           input.settingsRevision, policyId, JSON.stringify({ ...manifest, manifestHash }), time, time);
         // Different evidence or answers supersede a prior approval; it can never carry over to a send.
+        // An older draft waiting for approval is replaced too: only the newest fill can be approved.
+        db.prepare("UPDATE application_attempts SET state='cancelled' WHERE application_id=? AND state='draft' AND id<>?").run(String(application["id"]), attemptId);
         const superseded = db.prepare("UPDATE application_attempts SET state='cancelled' WHERE application_id=? AND state='approved'").run(String(application["id"]));
         if (Number(superseded.changes) > 0) event(db, "application.approval_invalidated", "application", String(application["id"]), { byAttemptId: attemptId, manifestHash }, this.now());
         db.prepare("UPDATE applications SET state='review_required',block_reason=NULL,updated_at=? WHERE id=? AND state IN('discovered','captured','screened','preparing','needs_input','review_required','approved')")

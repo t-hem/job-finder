@@ -83,8 +83,14 @@ export class Records {
     const target = path.resolve(directory);
     if (fs.existsSync(target)) throw new AppError("export_exists", "Refusing to overwrite an existing export directory", 409);
     const record = this.recordOf(applicationId);
+    // Every image the record refers to: posting captures, receipts, and each filled form as it looked.
+    const formShots = [
+      ...(record["attempts"] as { manifest?: { formScreenshots?: unknown[] } }[]).flatMap(row => row.manifest?.formScreenshots ?? []),
+      ...(record["attention"] as Record<string, unknown>[]).flatMap(row => {
+        try { return (JSON.parse(String(row["context_json"])) as { foundWhileFilling?: { formScreenshots?: unknown[] } }).foundWhileFilling?.formScreenshots ?? []; } catch { return []; }
+      })];
     const screenshotHashes = [...new Set([...(record["snapshots"] as Record<string, unknown>[]).map(row => row["screenshot_hash"]),
-      ...(record["attempts"] as Record<string, unknown>[]).map(row => row["receipt_screenshot_hash"])].filter((hash): hash is string => typeof hash === "string"))].sort();
+      ...(record["attempts"] as Record<string, unknown>[]).map(row => row["receipt_screenshot_hash"]), ...formShots].filter((hash): hash is string => typeof hash === "string"))].sort();
     const store = new Screenshots(this.deps.db);
     const staging = `${target}.partial-${randomUUID()}`;
     fs.mkdirSync(staging, { recursive: true, mode: 0o700 });

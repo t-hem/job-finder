@@ -216,6 +216,16 @@ export class QuestionBank {
     const key = questionKey(question, answerType, options);
     const existing = this.db.prepare("SELECT * FROM questions WHERE match_key=?").get(key) as Record<string, unknown> | undefined;
     if (existing) return { question: row(existing), created: false };
+    // A question first seen as free text (a dropdown whose choices could not be read) and not yet
+    // answered becomes this one when a form lists its choices, rather than a second copy.
+    if (options.length) {
+      const plain = this.db.prepare("SELECT * FROM questions WHERE match_key=? AND answer_json IS NULL").get(questionKey(question, "text", [])) as Record<string, unknown> | undefined;
+      if (plain) {
+        this.db.prepare("UPDATE questions SET answer_type=?,options_json=?,match_key=?,updated_at=? WHERE id=?")
+          .run(answerType, JSON.stringify(options), key, new Date(this.now()).toISOString(), Number(plain["id"]));
+        return { question: this.get(Number(plain["id"]))!, created: false };
+      }
+    }
     const scope = input.scope ?? defaultScope(question);
     if (!SCOPES.includes(scope)) throw new AppError("invalid_scope", "A scope is everywhere, company or application", 400);
     const time = new Date(this.now()).toISOString();

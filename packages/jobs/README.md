@@ -533,6 +533,16 @@ Each engagement's or project's heading, positions, context and first bullet are 
 the rest of its bullets may continue on the next. Changing the layout bumps `RESUME_LAYOUT`
 (now `pdf-5`), so a new PDF is made rather than an older cached one reused.
 
+**Filled forms.** Preparing keeps screenshots of the filled page, top to bottom, and where each
+answer came from; the approval card shows them with every question and answer. An answer can
+reveal another question (Greenhouse asks for race once "Hispanic/Latino" is "No"), so after
+filling, the page is read again: new questions are answered from the answer bank (with the
+site's own choices for them), and a required one without an answer stops the fill. It then waits
+on the Answers page like any other question, its screenshots kept with it, and is filled again
+by itself once answered. Sending reads the page again the same way and fills revealed questions
+from the approved answers, or sends nothing. Every fill is listed on the application, newest
+first: waiting for approval, approved, sent, replaced, or stopped for a new question.
+
 ## Stage prompts and agent stages
 
 Each agent stage runs from its **stage prompt**: `packages/jobs/stage-prompts/<stage>/prompt.md`

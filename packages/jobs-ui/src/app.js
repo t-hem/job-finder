@@ -300,6 +300,41 @@ function historyView(rows) {
   });
 }
 
+/**
+ * Every time the form was filled, newest first: each with when, what became of it (waiting for
+ * approval above, approved, sent, replaced by a later fill, or stopped because an answer
+ * revealed a new question) and the filled page and answers as they were then. The fill waiting
+ * for your approval is shown in full under Waiting on you, so here it is only named.
+ */
+function formFills(record, latest, reconcileControls) {
+  const decided = id => (record.decisions ?? []).filter(decision => decision.subject_id === id && decision.decision === 'approve').at(-1);
+  const fills = [
+    ...(record.attempts ?? []).map(attempt => ({ at: attempt.created_at, attempt, manifest: attempt.manifest })),
+    ...(record.attention ?? []).flatMap(item => {
+      let context; try { context = JSON.parse(item.context_json); } catch { return []; }
+      const found = context?.foundWhileFilling;
+      return found ? [{ at: found.at, stopped: found, manifest: { formUrl: context.formUrl, preparedAt: found.at, fields: found.fields, filled: found.filled,
+        answerSources: found.answerSources, formScreenshots: found.formScreenshots, uploads: found.uploads ?? [] } }] : [];
+    }),
+  ].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  if (!fills.length) return h('p', { class: 'empty' }, 'Not prepared yet.');
+  return fills.map(fill => {
+    const attempt = fill.attempt, current = attempt && latest && attempt.id === latest.id;
+    const approval = attempt ? decided(attempt.id) : null;
+    const status = fill.stopped ? [pill('stopped: new question', 'warn'), ` An answer revealed ${fill.stopped.questions.join('; ')}; it was filled again once answered.`]
+      : attempt.state === 'draft' ? (current ? [pill('waiting for your approval', 'warn'), ' Shown above, under Waiting on you.'] : [pill('draft')])
+      : attempt.state === 'approved' ? [pill('approved', 'good'), approval ? ` ${when(approval.created_at)}${approval.reason ? ` · ${approval.reason}` : ''}` : '', ' · ready to send']
+      : attempt.state === 'submitted' ? [pill('sent', 'good'), approval ? ` · approved ${when(approval.created_at)}` : '']
+      : attempt.state === 'cancelled' ? [pill('replaced'), ' A later fill (or a new résumé) took its place.', approval ? ` It had been approved ${when(approval.created_at)}.` : '']
+      : [pill(attempt.state, attempt.state === 'unknown' ? 'bad' : '')];
+    const showDetail = !(current && attempt.state === 'draft');
+    return h('details', { class: 'card', open: (current && attempt.state !== 'draft') || undefined },
+      h('summary', {}, `Form filled ${when(fill.at)} `, ...status),
+      showDetail && fill.manifest ? filledApplication(fill.manifest, attempt?.resume_id ?? fill.manifest.resumeVersionId) : null,
+      attempt?.state === 'unknown' ? h('div', { class: 'row' }, reconcileControls(attempt.id)) : null);
+  });
+}
+
 async function applicationPage(id) {
   const [item, record, pkg, adapters, settings, advice] = await Promise.all([
     api(`/api/work/${id}`), api(`/api/applications/${id}/record`), api(`/api/applications/${id}/package`), api('/api/application-adapters'), api('/api/settings'),
@@ -355,6 +390,11 @@ async function applicationPage(id) {
     item.waiting.length ? h('div', { class: 'card attention' }, h('h3', {}, 'Waiting on you'),
       item.waiting.map(entry => h('div', { class: 'row' }, pill(entry.kind.replace('-', ' '), 'warn'), entry.detail,
         entry.kind === 'questions' ? h('a', { href: '#/answers' }, 'Answer them (it carries on by itself once they are in)') : null,
+        entry.kind === 'questions' && entry.found ? h('div', { class: 'card' },
+          h('p', {}, pill('new question found', 'warn'), ` While filling the form (${when(entry.found.at)}), an answer revealed: `, h('strong', {}, entry.found.questions.join('; ')),
+            '. Once it is answered the form is filled again, with new screenshots.'),
+          entry.found.formScreenshots.length ? h('details', {}, h('summary', {}, `What the page showed when it stopped (${entry.found.formScreenshots.length} screenshot(s))`),
+            entry.found.formScreenshots.map((hash, index) => formImage(hash, `Part ${index + 1} of ${entry.found.formScreenshots.length}`))) : null) : null,
         entry.kind === 'possible-duplicate' ? [
           h('a', { href: `#/app/${entry.otherApplicationId}` }, 'Open the other'),
           h('button', { onclick: () => { if (confirm('Same job: skip this application in favour of the other one?')) void act('Skipped as the same job', () => api(`/api/work/${id}/duplicates/${entry.matchId}`, { same: true })); } }, 'Same job'),
@@ -375,6 +415,7 @@ async function applicationPage(id) {
           })(),
         ] : entry.kind === 'application-approval' ? [
           attempt?.id === entry.attemptId && attempt.manifest ? filledApplication(attempt.manifest, attempt.resume_id ?? attempt.manifest.resumeVersionId) : null,
+          pkg.changesSinceReview ? h('details', {}, h('summary', {}, 'Changes since the last approval'), json(pkg.changesSinceReview)) : null,
           h('button', { class: 'primary', onclick: () => void act('Approved', () => api(`/api/attempts/${entry.attemptId}/approve`, { expectedManifestHash: entry.manifestHash, reason: 'Approved individually' })) }, 'Approve'),
           h('button', { class: 'lazy', onclick: () => void act('Approved (lazy pass)', () => api(`/api/attempts/${entry.attemptId}/approve`, { expectedManifestHash: entry.manifestHash, reason: LAZY_REASON })) }, 'Lazy pass'),
         ] : entry.kind === 'send' ? h('button', { class: 'primary', onclick: () => {
@@ -393,13 +434,7 @@ async function applicationPage(id) {
     h('h2', {}, 'Résumés'), resumes.length ? resumes : h('p', { class: 'empty' }, 'No résumé yet.'),
 
     h('h2', {}, 'Application'),
-    attempt ? h('div', { class: 'card' },
-      h('div', { class: 'row' }, 'Latest attempt: ', pill(attempt.state, attempt.state === 'submitted' ? 'good' : attempt.state === 'unknown' ? 'bad' : ''), h('span', { class: 'muted' }, when(attempt.created_at))),
-      pkg.changesSinceReview ? h('details', {}, h('summary', {}, 'Changes since last approval'), json(pkg.changesSinceReview)) : null,
-      attempt.manifest && attempt.state !== 'draft' ? h('details', {}, h('summary', {}, 'The filled application'), filledApplication(attempt.manifest, attempt.resume_id ?? attempt.manifest.resumeVersionId))
-        : attempt.state === 'draft' ? h('p', { class: 'muted' }, 'Shown above, under Waiting on you.') : null,
-      attempt.state === 'unknown' ? h('div', { class: 'row' }, reconcileControls(attempt.id)) : null)
-      : h('p', { class: 'empty' }, 'Not prepared yet.'),
+    formFills(record, attempt, reconcileControls),
     pkg.handoff ? h('div', { class: 'card' }, h('h3', {}, 'Needs your input'), json(pkg.handoff),
       h('button', { onclick: () => void act('Resolved', () => api(`/api/applications/${id}/resolve`, { note: prompt('What did you do?') || 'Resolved', answers: parseAnswers(answers.value) })) }, 'Mark resolved and continue')) : null,
     item.selectedResumeId && open ? h('details', { class: 'card', open: item.stage?.stage === 'ready_to_prepare' || undefined },

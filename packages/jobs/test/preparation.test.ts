@@ -175,6 +175,7 @@ test("changed answers create a new attempt instead of reusing a reviewed one", a
   const changed = await preparation.prepare(run(applicationId, {}, { name: "Ada", workAuth: "no" }));
   assert.equal(changed.created, true);
   assert.notEqual(changed.attemptId, first.attemptId);
+  assert.equal(store.db.prepare("SELECT state FROM application_attempts WHERE id=?").get(first.attemptId!)!["state"], "cancelled", "the older draft is replaced");
   assert.equal(store.db.prepare("SELECT count(*) AS n FROM application_attempts").get()!.n, 2);
   assert.match(String((changed.manifest as Record<string, unknown>)["manifestHash"]), /^[a-f0-9]{64}$/);
 });
@@ -227,4 +228,48 @@ test("CAPTCHA, forbidden automation and a manual adapter produce durable inbox h
   const manual = await preparation.prepare({ ...run(applicationId, {}, { name: "Ada" }), adapterId: "manual" });
   assert.equal(manual.code, "manual_handoff");
   assert.equal(manual.state, "needs_input");
+});
+
+test("a question an earlier answer reveals is answered from the bank; without an answer the fill waits, keeping what the page showed", async (t) => {
+  // A form that asks for race only once "Hispanic/Latino" is answered "No".
+  const filled: Record<string, string> = {};
+  let revealed = false;
+  const { store, preparation, applicationId } = fixture(t, { createSession: () => ({
+    async open(url: string) { revealed = false; return { formUrl: url, finalUrl: url, pageUrl: url, captcha: false, automationForbidden: false,
+      fields: [{ name: "name", label: "Name", type: "text", required: true }, { name: "hispanic", label: "Are you Hispanic/Latino?", type: "text", required: true },
+        { name: "resume", label: "Resume", type: "file", required: true }] }; },
+    async fill(field: string, value: string) { filled[field] = value; },
+    async uploadFile() {},
+    async newFields() {
+      if (filled["hispanic"] === "No" && !revealed) { revealed = true; return [{ name: "race", label: "Please identify your race", type: "text", required: true }]; }
+      return [];
+    },
+    async observe() { return { finalUrl: "u", filled: Object.entries(filled).map(([field, value]) => ({ field, value })), uploads: [] }; },
+    async clickPreview() { return true; },
+    async pageScreenshots() { return [Buffer.from(`RIFF\u0000\u0000\u0000\u0000WEBP${Object.keys(filled).join(",")}`)]; },
+    async close() {},
+  }) as unknown as import("../src/adapters/application.js").FormSession });
+  const prepare = () => preparation.prepare({ ...run(applicationId, {}, { name: "Ada", hispanic: "No" }), adapterId: "fixture-form" });
+
+  const waiting = await prepare();
+  assert.equal(waiting.state, "needs_input", waiting.detail);
+  assert.equal(waiting.code, "unanswered_questions");
+  assert.match(waiting.detail!, /A new question appeared while filling the form \(Please identify your race\)/);
+  const handoff = store.db.prepare("SELECT context_json FROM attention_items WHERE subject_type='application-handoff' AND state='open'").get()!;
+  const found = JSON.parse(String(handoff["context_json"])).foundWhileFilling;
+  assert.deepEqual(found.questions, ["Please identify your race"]);
+  assert.equal(found.formScreenshots.length, 1, "what the page showed is kept with the handoff");
+  assert.equal(store.db.prepare("SELECT count(*) AS n FROM application_attempts").get()!["n"], 0, "nothing is presented as ready");
+
+  // Answered in the bank: the next fill answers it and the draft lists it.
+  const bank = new QuestionBank(store.db);
+  bank.answer(bank.list().find(question => question.question === "Please identify your race")!.id, "Two or more races");
+  const ready = await prepare();
+  assert.equal(ready.state, "draft", ready.detail);
+  assert.equal(filled["race"], "Two or more races");
+  const manifest = ready.manifest as { fields: { name: string }[]; revealedQuestions: string[]; answers: Record<string, string>; answerSources: Record<string, { kind: string }> };
+  assert.ok(manifest.fields.some(field => field.name === "race"));
+  assert.deepEqual(manifest.revealedQuestions, ["race"]);
+  assert.equal(manifest.answers["race"], "Two or more races", "the send fills it from the approved answers");
+  assert.equal(manifest.answerSources["race"]!.kind, "bank");
 });

@@ -221,3 +221,17 @@ test("an application whose résumé was selected is prepared by itself; a failur
   await prepareSelected(f.services);
   assert.equal(events(), 1, "not tried again by itself");
 });
+
+test("a question first seen as free text takes its choices when a form lists them, instead of becoming a second question", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jobs-bank-"));
+  const store = new SettingsStore(path.join(dir, "jobs.sqlite"));
+  try {
+    const bank = new QuestionBank(store.db);
+    const first = bank.add({ question: "Please identify your race", answerType: "text" }).question;
+    const again = bank.add({ question: "Please identify your race", answerType: "select", options: ["Asian", "White"] });
+    assert.equal(again.created, false);
+    assert.equal(again.question.id, first.id);
+    assert.deepEqual([again.question.answerType, again.question.options], ["select", ["Asian", "White"]]);
+    assert.equal(bank.list().filter(question => question.question === "Please identify your race").length, 1);
+  } finally { store.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});

@@ -55,7 +55,13 @@ export type QuestionLayout = { container: string; label: string; requiredMarker?
 export type FileUpload = { field: string; /** SHA-256 of the bytes, as 64 hex characters. */ hash: string; filename: string; mimeType: string; /** Local file the browser must upload (a copy under data/uploads); absent for in-process adapters. */ localPath?: string };
 export type PreparedForm = { filled: { field: string; value: string }[]; uploads: FileUpload[]; missing: string[]; note?: string;
   /** The filled page, top to bottom, as WebP images (as many as its height needs). */
-  screenshots?: Uint8Array[] };
+  screenshots?: Uint8Array[];
+  /** Questions that appeared while filling (revealed by an earlier answer), answered or not. */
+  discovered?: FormField[];
+  /** Required questions that appeared while filling and have no answer: the form is not ready. */
+  unanswered?: string[] };
+/** Answers for questions that appeared while filling; `unanswered` names the required ones still without one. */
+export type AnswerMore = (fields: FormField[]) => { answers: Record<string, string>; unanswered: string[] };
 
 /** What the page actually shows after filling: evidence, not the values the adapter intended. */
 export type UploadedFile = { field: string; fileName: string; sizeBytes: number };
@@ -87,6 +93,8 @@ export interface FormSession {
   screenshot(): Promise<Uint8Array>;
   /** The whole page, top to bottom, in as many WebP images as its height needs. */
   pageScreenshots?(): Promise<Uint8Array[]>;
+  /** Questions the page shows now that it did not before (revealed by an earlier answer). */
+  newFields?(): Promise<FormField[]>;
   close(): Promise<void>;
 }
 /**
@@ -102,7 +110,7 @@ export interface ApplicationAdapter {
   readonly version: string;
   readonly capabilities: ApplicationCapabilities;
   inspect(formUrl: string, context: ApplicationContext): Promise<FormInspection>;
-  prepare(input: { inspection: FormInspection; answers: Record<string, string>; resume: FileUpload }, context: ApplicationContext): Promise<PreparedForm>;
+  prepare(input: { inspection: FormInspection; answers: Record<string, string>; resume: FileUpload; answerMore?: AnswerMore }, context: ApplicationContext): Promise<PreparedForm>;
   /**
    * Performs the external send. Adapters whose `capabilities.submit` is false must refuse.
    * Report `unknown` when the site's response cannot be read reliably (a crash or timeout
@@ -246,16 +254,35 @@ export class BrowserFormAdapter implements ApplicationAdapter {
     const fields = this.describe ? await this.describe(opened.fields, opened.pageUrl, context).catch(() => opened.fields) : opened.fields;
     return { formUrl: url, finalUrl: opened.pageUrl, fields, captcha: opened.captcha, automationForbidden: opened.automationForbidden, challenge: opened.challenge ?? null };
   }
-  async prepare(input: { inspection: FormInspection; answers: Record<string, string>; resume: FileUpload }, context: ApplicationContext): Promise<PreparedForm> {
+  async prepare(input: { inspection: FormInspection; answers: Record<string, string>; resume: FileUpload; answerMore?: AnswerMore }, context: ApplicationContext): Promise<PreparedForm> {
     const session = requireSession(context);
     const intended = await fillLiveForm(session, input.inspection.fields, input.answers, input.resume);
     // A partial form is never presented as ready, and a preview is never triggered for one.
     if (intended.missing.length) return intended;
+    // An answer can reveal another question (Greenhouse asks for race once "Hispanic/Latino" is
+    // "No"): the page is read again and new questions are answered, a few rounds at most.
+    const discovered: FormField[] = [];
+    for (let round = 0; round < 4 && session.newFields; round++) {
+      const seen = (await session.newFields().catch(() => [])).filter(field => field.type !== "hidden");
+      if (!seen.length) break;
+      // What the site says about them (a dropdown's options) is added, as for the first questions.
+      const fresh = this.describe ? await this.describe(seen, input.inspection.finalUrl || input.inspection.formUrl, context).catch(() => seen) : seen;
+      discovered.push(...fresh);
+      const more = input.answerMore ? input.answerMore(fresh) : { answers: {}, unanswered: fresh.filter(field => field.required).map(field => field.name) };
+      const filled = await fillLiveForm(session, fresh.filter(field => field.type !== "file"), more.answers, input.resume);
+      intended.filled.push(...filled.filled);
+      const unanswered = [...new Set([...more.unanswered, ...filled.missing])];
+      if (unanswered.length) {
+        // Not ready: what the page shows now is kept, and the new questions wait for answers.
+        const screenshots = session.pageScreenshots ? await session.pageScreenshots().catch(() => []) : [];
+        return { ...intended, missing: [], discovered, unanswered, ...(screenshots.length ? { screenshots } : {}) };
+      }
+    }
     const observed = await session.observe(); // report what the page shows, not what we typed
     await session.clickPreview();             // the site's own validation control, never submit
     // What you approve is what the page showed: the filled form, every part of it.
     const screenshots = session.pageScreenshots ? await session.pageScreenshots().catch(() => []) : [];
-    return { filled: observed.filled, uploads: intended.uploads, missing: [], ...(screenshots.length ? { screenshots } : {}) };
+    return { filled: observed.filled, uploads: intended.uploads, missing: [], ...(screenshots.length ? { screenshots } : {}), ...(discovered.length ? { discovered } : {}) };
   }
   /** The only code path that presses submit, and only the submission service calls it. */
   async submit(input: { attemptId: string; formUrl: string; idempotencyKey: string; answers: Record<string, string>; resume: FileUpload }, context: ApplicationContext): Promise<SubmitOutcome> {
@@ -267,6 +294,13 @@ export class BrowserFormAdapter implements ApplicationAdapter {
     if (opened.automationForbidden) throw new SourceError("submit_blocked", "The site now forbids automation; nothing was sent", false);
     const intended = await fillLiveForm(session, opened.fields, input.answers, input.resume);
     if (intended.missing.length) throw new SourceError("unsupported_required_fields", `Required fields could not be filled: ${intended.missing.join(", ")}`, false);
+    // Questions an answer reveals are filled from the approved answers too; one without an answer stops the send.
+    for (let round = 0; round < 4 && session.newFields; round++) {
+      const fresh = (await session.newFields().catch(() => [])).filter(field => field.type !== "hidden" && field.type !== "file");
+      if (!fresh.length) break;
+      const more = await fillLiveForm(session, fresh, input.answers, input.resume);
+      if (more.missing.length) throw new SourceError("unsupported_required_fields", `A question appeared that the approved answers do not cover: ${more.missing.join(", ")}`, false);
+    }
     const confirmation = await session.submitForm({ challenge: context.challenge });
     const image = await session.screenshot().catch(() => null);
     const text = confirmation.confirmationText?.trim() ?? null;

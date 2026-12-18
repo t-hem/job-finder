@@ -253,7 +253,9 @@ function build(db: DatabaseSync, engine: StageEngine, settings: Settings, id: st
       // Waiting on answers is not something to approve: it is done on the Answers page, and the
       // application carries on by itself once they are in.
       if (review["subject_type"] === "application-handoff" && String(review["subject_version"]).startsWith("unanswered_questions:")) {
-        waiting.push({ kind: "questions", detail: String(review["detail"]) });
+        // Found while filling: which question appeared, and what the page showed when it stopped.
+        const found = (JSON.parse(String(review["context_json"] ?? "{}")) as { foundWhileFilling?: { at: string; questions: string[]; formScreenshots: string[] } }).foundWhileFilling;
+        waiting.push({ kind: "questions", detail: String(review["detail"]), ...(found ? { found: { at: found.at, questions: found.questions, formScreenshots: found.formScreenshots } } : {}) });
         continue;
       }
       waiting.push({ kind: String(review["subject_type"]), detail: String(review["title"]), reviewId: String(review["id"]), version: Number(review["version"]),

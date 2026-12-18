@@ -432,8 +432,20 @@ export class PuppeteerFormSession implements FormSession {
       const submit = await page.$(this.site.submit).catch(() => null);
       if (submit) { await this.#uncover(page, submit); await submit.dispose().catch(() => undefined); }
     }
-    const read = await page.evaluate(`(${READ_FORM})(${JSON.stringify(this.site)})`) as (FormField & { selector: string; control: Target["control"]; byLabel?: boolean; listbox?: string })[];
     this.targets = new Map();
+    const fields = await this.#readFields(page);
+    const flags = await page.evaluate(`({ captcha: document.querySelector(${JSON.stringify(CAPTCHA_SELECTOR)}) !== null, forbidden: document.querySelector(${JSON.stringify(FORBIDDEN_SELECTOR)}) !== null })`) as { captcha: boolean; forbidden: boolean };
+    const challenge = await page.evaluate(CHALLENGE_SCRIPT) as { vendor: string | null; visible: boolean };
+    return { formUrl: url, finalUrl: page.url(), pageUrl: page.url(), fields, captcha: flags.captcha || challenge.visible,
+      automationForbidden: flags.forbidden, challenge: challenge.vendor };
+  }
+
+  /**
+   * Reads the form's questions and remembers how to reach each one. Only questions not already
+   * known are returned (all of them on the first read).
+   */
+  async #readFields(page: import("puppeteer-core").Page): Promise<FormField[]> {
+    const read = await page.evaluate(`(${READ_FORM})(${JSON.stringify(this.site)})`) as (FormField & { selector: string; control: Target["control"]; byLabel?: boolean; listbox?: string })[];
     const fields: FormField[] = [];
     for (const { selector, control, byLabel, listbox, ...field } of read) {
       if (this.targets.has(field.name)) continue; // one question per key
@@ -443,10 +455,14 @@ export class PuppeteerFormSession implements FormSession {
       if (control === "listbox" && !field.options?.length) { field.type = "text"; delete field.options; }
       fields.push(field);
     }
-    const flags = await page.evaluate(`({ captcha: document.querySelector(${JSON.stringify(CAPTCHA_SELECTOR)}) !== null, forbidden: document.querySelector(${JSON.stringify(FORBIDDEN_SELECTOR)}) !== null })`) as { captcha: boolean; forbidden: boolean };
-    const challenge = await page.evaluate(CHALLENGE_SCRIPT) as { vendor: string | null; visible: boolean };
-    return { formUrl: url, finalUrl: page.url(), pageUrl: page.url(), fields, captcha: flags.captcha || challenge.visible,
-      automationForbidden: flags.forbidden, challenge: challenge.vendor };
+    return fields;
+  }
+
+  /** Questions the page shows now that it did not when opened (one an earlier answer revealed). */
+  async newFields(): Promise<FormField[]> {
+    const page = this.requirePage();
+    await page.waitForNetworkIdle({ idleTime: 300, timeout: 3000 }).catch(() => undefined);
+    return this.#readFields(page);
   }
 
   /** The field as `open` found it; a name it did not report is looked up by name. */

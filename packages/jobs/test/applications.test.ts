@@ -49,7 +49,7 @@ test("a resume change invalidates an existing approval and a superseded draft ca
   assert.equal(f.store.db.prepare("SELECT state FROM application_attempts WHERE id=?").get(first.attemptId!)!.state,"cancelled");
   const newer = await f.preparation.prepare(run(f.applicationId,{phone:"123"}));
   await f.preparation.prepare(run(f.applicationId,{phone:"456"}));
-  assert.throws(() => f.applications.approve(newer.attemptId!,{expectedManifestHash:hashOf(newer.manifest),reason:"stale",settingsRevision:1}), /current/);
+  assert.throws(() => f.applications.approve(newer.attemptId!,{expectedManifestHash:hashOf(newer.manifest),reason:"stale",settingsRevision:1}), /current|only a draft can be approved/, "a draft replaced by a newer fill cannot be approved");
 });
 
 test("completed and unresolved submissions cannot be reopened by preparation, approval or resume selection", async t => {
