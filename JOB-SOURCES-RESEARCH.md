@@ -273,3 +273,37 @@ whether they turn into puzzles is only learned from real sends. Order decided: L
 Greenhouse; Breezy, Teamtailor; Workable, Personio, Recruitee, Rippling; SmartRecruiters last.
 Lever, Ashby, Greenhouse, Breezy, Teamtailor, Workable, Personio, Recruitee and Rippling have landed (discovery and form); a send-time puzzle is handed to the person
 at the visible browser window.
+
+## Staffing firms (2026-12-18)
+
+Added for contract and temporary work. **TEKsystems** and **Apex Systems** have discovery only
+(the `staffing` adapter reads their sitemaps and posting pages); their applications are marked
+"adapter todo" and use the manual handoff. Staffing firms have their own queue limit,
+`perStaffingFirm` (default 25), because each posts for many clients.
+
+Not added: Insight Global (postings render client-side only; applying needs a Microsoft-account
+login), Hays (job details render client-side only), Artech and Modis/Akkodis (no feed found).
+
+### Apply-page probe
+
+Read-only: the apply apps' page and script files were fetched and read; nothing was filled or
+submitted. The forms were not seen running in a browser, so the step-by-step flow below is from
+the code and still needs a look in a visible browser before an adapter is built.
+
+| Firm | Where you apply | Challenge | Account | Form |
+|---|---|---|---|---|
+| Apex | `itcareersapply.apexsystems.com/application?id=…`, linked from the posting (Angular app) | reCAPTCHA v2 **checkbox**: submit is refused until `grecaptcha.getResponse()` is non-empty | none seen | upload résumé → the site parses it → confirm first name, last name, email → submit |
+| TEKsystems | its own Phenom site, `careers.teksystems.com/us/en/apply?jobSeqNo=…` (`externalApply: false`) | reCAPTCHA on submit (`captchaEnabledDDO.applySubmit`, action-based, likely invisible like Greenhouse/Ashby) | unknown: the site has account pages; guest apply not confirmed | Phenom apply workflow; steps not seen |
+
+What that means for adapters:
+
+- **Apex** is buildable, but every send stops at the checkbox for the person at the browser
+  (CAPTCHAs are never solved automatically). The rest of the form is short. Apex also asks the
+  applicant to agree to calls and texts from its AI recruiter; that consent is approved, so an
+  adapter may tick it and record it as the operator's approval.
+- **TEKsystems** looks like the existing invisible-challenge sites: most sends should pass, and
+  a puzzle goes to the person. If it needs an account, the person creates it and signs in once in
+  the persistent browser profile; the adapter never creates accounts or handles passwords.
+- Suggested order: TEKsystems first (can run unattended), then Apex.
+- Before building: open both forms in a visible browser (read-only) to confirm the steps,
+  TEKsystems' account requirement and any screening questions.
