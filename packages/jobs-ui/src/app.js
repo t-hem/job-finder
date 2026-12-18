@@ -467,13 +467,14 @@ function filledApplication(manifest, resumeId) {
   const values = new Map((manifest.filled ?? []).map(entry => [entry.field, entry.value]));
   const uploads = manifest.uploads ?? [];
   const rows = (manifest.fields ?? []).map(field => {
-    const value = field.type === 'file' ? (uploads.find(upload => upload.field === field.name)?.filename ?? manifest.resumeFile?.filename ?? values.get(field.name) ?? '') : (values.get(field.name) ?? '');
+    // A file field shows only what was uploaded to it.
+    const value = field.type === 'file' ? (uploads.find(upload => upload.field === field.name)?.filename ?? '') : (values.get(field.name) ?? '');
     const empty = value === '';
     return h('tr', { class: empty && field.required ? 'needs-you' : '' },
       h('td', {}, field.label || field.name, field.required ? h('span', { class: 'required', title: 'Required' }, ' *') : null),
       h('td', {}, empty ? h('span', { class: 'muted' }, field.required ? 'not filled' : '—') : value,
         field.type === 'file' && resumeId && !empty ? [' ', h('a', { href: `/api/resumes/${resumeId}/pdf`, target: '_blank', rel: 'noopener' }, 'View PDF')] : null),
-      h('td', { class: 'muted' }, field.type === 'file' ? 'your selected résumé' : answerSource(manifest.answerSources?.[field.name])));
+      h('td', { class: 'muted' }, field.type === 'file' ? (empty ? '' : 'your selected résumé') : answerSource(manifest.answerSources?.[field.name])));
   });
   const shots = manifest.formScreenshots ?? [];
   return h('div', { class: 'card' },
