@@ -161,6 +161,7 @@ async function approveWaiting(item, reason, settingsRevision) {
 const skipItem = (item, reason) => api(`/api/work/${item.id}/skip`, { reason });
 /** Back into the queue: anything skipped, excluded, held, cancelled or failed that was never sent. */
 const SENT = ['submitted', 'rejected', 'submitting', 'unknown'];
+const STARTABLE = ['discovered', 'captured', 'screened', 'held'];
 const putBackButton = item => SENT.includes(item.state) ? h('span', { class: 'muted', title: 'Sent applications are not put back' }, 'sent')
   : h('button', { title: 'Put it back in the queue; it starts again from tailoring and stays in the queue past its company\'s limit',
     onclick: () => void act('Put back in the queue', () => api(`/api/work/${item.id}/put-back`, {})) }, 'Put back');
@@ -170,7 +171,8 @@ function waitingLine(item) {
   const todo = item.adapterTodo ? h('div', {}, pill('adapter todo', item.adapterTodo.unique ? 'warn' : ''), ' ', item.adapterTodo.note) : null;
   if (todo && !item.waiting.length) return todo;
   if (item.waiting.length) return item.waiting.map(entry => h('div', {}, pill(entry.kind.replace('-', ' '), entry.kind.startsWith('agent') ? 'bad' : 'warn'), ' ', entry.detail,
-    entry.kind === 'questions' ? [' ', h('a', { href: '#/answers' }, 'Answer them')] : null));
+    entry.kind === 'questions' ? [' ', h('a', { href: '#/answers' }, 'Answer them')] : null,
+    entry.kind === 'choose-kind' ? [' ', h('a', { href: `#/app/${item.id}` }, 'Choose one and press Start')] : null));
   if (item.agent) return h('span', { class: 'muted' }, `agent ${item.agent.state}${item.agent.sessions ? ` · session ${item.agent.sessions}` : ''} · ${item.agent.toolCalls} tool calls`);
   if (item.blockReason) return h('span', { class: 'muted' }, item.blockReason);
   return h('span', { class: 'muted' }, item.state);
@@ -203,7 +205,7 @@ async function workPage(view) {
       h('span', { class: 'muted' }, `Default reviews: résumé ${settings.value.reviews.resume}, application ${settings.value.reviews.application}. Most recently updated first.`)) : null,
     view === 'active' ? h('div', { class: 'row' },
       h('label', { class: 'inline' }, checkAll, 'Select all'),
-      bulk('Tailor', item => api(`/api/work/${item.id}/tailor`, {}), { class: 'primary' }),
+      bulk('Start', item => api(`/api/work/${item.id}/start`, {}), { class: 'primary' }),
       bulk('Approve', item => approveWaiting(item, 'Approved from the list', settings.revision)),
       bulk('Skip', item => skipItem(item, 'Skipped from the list'), { confirm: n => `Skip ${n} application(s)?` }),
       bulk('Lazy pass', item => approveWaiting(item, LAZY_REASON, settings.revision), {
@@ -350,6 +352,7 @@ async function applicationPage(id) {
     `${option.target}${option.target === advice.recommended ? ' (recommended)' : ''} — ${option.matching}/${option.eligible} bullets match`)));
   const attempt = pkg.attempt;
   const open = !item.closed;
+  const captured = (record.snapshots ?? []).some(snapshot => snapshot.completeness === 'complete');
 
   // Review policies for this application: inherit the default, or set it here.
   const policySelect = kind => h('select', { onchange: e => void act('Review setting saved', () => api(`/api/work/${id}/policy`, { [kind]: e.target.value === 'default' ? null : e.target.value })) },
@@ -387,9 +390,13 @@ async function applicationPage(id) {
     h('div', { class: 'row' },
       h('label', { class: 'inline' }, 'Résumé review ', policySelect('resume')),
       h('label', { class: 'inline' }, 'Application review ', policySelect('application')),
-      open && !agent && advice.options.length ? h('label', { class: 'inline', title: advice.reason }, 'Résumé kind ', targetSelect) : null,
-      open && !agent ? h('button', { disabled: !advice.options.length || undefined, title: advice.options.length ? advice.reason : 'Import a career library with targeted templates first',
-        onclick: () => void act('Tailoring started', () => api(`/api/work/${id}/tailor`, { target: targetSelect.value })) }, item.selectedResumeId ? 'Tailor again' : 'Tailor résumé') : null,
+      // Before the posting is captured the kinds cannot be compared: Start captures it and picks the recommended kind.
+      open && !agent && captured && advice.options.length ? h('label', { class: 'inline', title: advice.reason }, 'Résumé kind ', targetSelect) : null,
+      open && !agent && !captured && STARTABLE.includes(item.state) ? h('button', { class: 'primary', title: 'Capture the posting, then tailor a résumé of the recommended kind (a close call waits for you to choose)',
+        onclick: () => void act(null, async () => { toast('Capturing the posting…'); const result = await api(`/api/work/${id}/start`, {}); toast(result.state === 'tailoring' ? `Started: tailoring a ${result.target} résumé` : result.detail, result.state !== 'tailoring'); return result; }) }, 'Start') : null,
+      open && !agent && captured ? h('button', { class: item.selectedResumeId ? '' : 'primary', disabled: !advice.options.length || undefined, title: advice.options.length ? advice.reason : 'Import a career library with targeted templates first',
+        onclick: () => void act('Tailoring started', () => item.selectedResumeId ? api(`/api/work/${id}/tailor`, { target: targetSelect.value }) : api(`/api/work/${id}/start`, { target: targetSelect.value })) },
+        item.selectedResumeId ? 'Tailor again' : 'Start') : null,
       open && item.state !== 'held' && !SENT.includes(item.state) ? h('button', { title: 'Don\'t apply: stops any work, cancels an unsent filled form and moves it to History (Put back undoes it)',
         onclick: () => { const reason = prompt('Reason for skipping?'); if (reason !== null) void act('Skipped', () => skipItem(item, reason || 'Skipped')); } }, 'Skip') : null,
       !open || item.state === 'held' ? putBackButton(item) : null),
@@ -888,6 +895,7 @@ async function activityPage() {
 async function settingsPage() {
   const [saved, status, prompts] = await Promise.all([api('/api/settings'), api('/api/status'), api('/api/stage-prompts')]);
   const value = structuredClone(saved.value);
+  value.autoStart ??= { perRun: 0, everyMinutes: 30 };
   const check = (obj, key, label) => h('label', { class: 'inline' }, h('input', { type: 'checkbox', checked: Boolean(obj[key]), onchange: e => { obj[key] = e.target.checked; } }), label);
   const text = (obj, key, label, attrs = {}) => h('label', {}, label, ' ', h('input', { size: 50, value: obj[key] ?? '', ...attrs, onchange: e => {
     const v = e.target.value.trim(); if (v === '') delete obj[key]; else obj[key] = attrs.type === 'number' ? Number(v) : v; } }));
@@ -907,6 +915,10 @@ async function settingsPage() {
     h('h2', {}, 'Queue'),
     text(value, 'perCompany', 'Applications per company (queued or under way; the rest are held, best first)', { type: 'number', min: 1, max: 100, placeholder: '3' }),
     text(value, 'perStaffingFirm', 'Applications per staffing firm (TEKsystems, Apex: they post for many clients)', { type: 'number', min: 1, max: 500, placeholder: '25' }),
+    h('p', { class: 'muted' }, 'Starting: the next jobs at the top of the queue are started by themselves (posting captured, then a résumé tailored with the recommended kind; a close call waits for you). Every request to Switchboard goes out one a second.'),
+    h('div', { class: 'row' },
+      text(value.autoStart, 'perRun', 'Start', { type: 'number', min: 0, max: 100, size: 4, placeholder: '0' }),
+      text(value.autoStart, 'everyMinutes', 'jobs every (minutes; 0 jobs = off)', { type: 'number', min: 5, max: 1440, size: 5, placeholder: '30' })),
     h('h2', {}, 'Agents'),
     h('label', {}, 'Provider ', h('select', { onchange: e => { value.spawner.provider = e.target.value; } },
       ['switchboard', 'manual'].concat(value.spawner.provider && !['switchboard', 'manual'].includes(value.spawner.provider) ? [value.spawner.provider] : [])

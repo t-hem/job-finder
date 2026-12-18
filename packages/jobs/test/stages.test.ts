@@ -516,3 +516,32 @@ test("a held job you put back stays in the queue past its company's limit", asyn
   assert.equal(db.prepare("SELECT state FROM applications WHERE id=?").get(held[0]!.applicationId)!["state"], "screened");
   assert.equal(db.prepare("SELECT state FROM applications WHERE id=?").get(held[1]!.applicationId)!["state"], "held");
 });
+
+test("Start tailors with the recommended kind; the background job starts the next jobs once per interval and records why one could not start", async t => {
+  const f = fixture(t, { applications: 2 });
+  const db = f.services.db;
+  const { applicationId } = f.applications[0]!;
+  const started = await f.api(`/api/work/${applicationId}/start`, {});
+  assert.equal(started.status, 200, JSON.stringify(started.body));
+  assert.equal(started.body.state, "tailoring");
+  assert.equal(started.body.target, "software");
+  const input = JSON.parse(String(f.stage(started.body.stageRunId)["input_json"]));
+  assert.match(input.targetReason, /^You started it with the recommended kind, software/);
+  assert.equal((await f.api(`/api/work/${applicationId}/start`, {})).body.created, false, "starting again finds the same stage");
+
+  // A job with no capture and no browser: the background job records why and moves on.
+  const { applicationId: bare, jobId } = f.services.postings.ingest({ adapterId: "fixture", company: "Bare Co", title: "Engineer", originalUrl: "https://bare.example/1", descriptionText: "Body", provenance: "browser" });
+  f.services.screening.record({ jobId, settingsRevision: 1, actor: "filter", decision: "eligible", score: 1, family: null, reasons: [] });
+  db.prepare("UPDATE applications SET priority=100 WHERE id=?").run(bare);
+  db.prepare("UPDATE applications SET state='screened', priority=50 WHERE id=?").run(f.applications[1]!.applicationId);
+  const { autoStart } = await import("../src/start.js");
+  assert.deepEqual(await autoStart(f.services, () => 1_800_000_000_000), [], "off until switched on");
+  const current = f.store.current();
+  f.store.update(current.revision, { ...current.value, autoStart: { perRun: 2, everyMinutes: 30 } });
+  const first = await autoStart(f.services, () => 1_800_000_000_000);
+  assert.deepEqual(first, [f.applications[1]!.applicationId], "the captured job starts; the bare one cannot");
+  assert.match(String(db.prepare("SELECT block_reason FROM applications WHERE id=?").get(bare)!["block_reason"]), /^start_failed: No browser is configured/);
+  const work = (await f.api(`/api/work/${bare}`)).body;
+  assert.equal(work.waiting[0].kind, "start-failed");
+  assert.deepEqual(await autoStart(f.services, () => 1_800_000_000_000 + 10 * 60_000), [], "not again within the interval");
+});

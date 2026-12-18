@@ -51,9 +51,27 @@ export const SWITCHBOARD_SOURCE = "job-finder";
  *   submission (a replay after a lost acknowledgement) and it is adopted, never launched twice.
  * - Every other call names the source in `X-Switchboard-Source`.
  */
+/**
+ * Every request to Switchboard waits its turn here: one starts at most once per `SEND_GAP_MS`,
+ * in the order they were made, whoever makes them (the dispatcher, a button, a background job).
+ * Kept per Switchboard address, across spawner instances. A refused request (429) is not
+ * retried here: the stage goes back in line for the wait Switchboard asks for.
+ */
+export const SEND_GAP_MS = 1000;
+const lanes = new Map<string, Promise<void>>();
+export function paced<T>(lane: string, send: () => Promise<T>, gapMs = SEND_GAP_MS): Promise<T> {
+  const turn = (lanes.get(lane) ?? Promise.resolve()).then(() => undefined);
+  const result = turn.then(send);
+  // The next request may start a gap after this one started, whether it succeeded or not.
+  lanes.set(lane, turn.then(() => new Promise<void>(resolve => setTimeout(resolve, gapMs))));
+  return result;
+}
+
 export class SwitchboardSpawner implements AgentSpawner {
   readonly provider = "switchboard";
   private readonly request: typeof fetch;
+  /** Tests set a shorter gap; the service uses SEND_GAP_MS. */
+  gapMs = SEND_GAP_MS;
   constructor(private readonly options: SpawnerOptions, request: typeof fetch = fetch) {
     this.request = options.onExchange ? logged(request, options.onExchange) : request;
     const url = new URL(options.baseUrl);
@@ -82,14 +100,17 @@ export class SwitchboardSpawner implements AgentSpawner {
     await this.#send(`/sessions/${encodeURIComponent(id)}`, "DELETE", undefined, signal);
   }
   async #send(route:string, method:string, body:unknown, signal?:AbortSignal, missing=false): Promise<unknown> {
-    const timeout = AbortSignal.timeout(15000);
     let response: Response;
     try {
-      response = await this.request(this.options.baseUrl.replace(/\/$/, "")+route, {
-        method, headers:{Authorization:`Bearer ${this.options.token}`,"Content-Type":"application/json","X-Switchboard-Source":SWITCHBOARD_SOURCE},
-        body:body===undefined?undefined:JSON.stringify(body),
-        signal:signal ? AbortSignal.any([signal,timeout]) : timeout, redirect:"error",
-      });
+      // The 15-second limit runs from when the request is sent, not while it waits its turn.
+      response = await paced(this.options.baseUrl, () => {
+        const timeout = AbortSignal.timeout(15000);
+        return this.request(this.options.baseUrl.replace(/\/$/, "")+route, {
+          method, headers:{Authorization:`Bearer ${this.options.token}`,"Content-Type":"application/json","X-Switchboard-Source":SWITCHBOARD_SOURCE},
+          body:body===undefined?undefined:JSON.stringify(body),
+          signal:signal ? AbortSignal.any([signal,timeout]) : timeout, redirect:"error",
+        });
+      }, this.gapMs);
     } catch { throw new AppError("spawner_unavailable","Spawner request failed or was cancelled",503); }
     if (missing && response.status===404)return null;
     if (response.status===409 && route==="/tasks" && method==="POST") {

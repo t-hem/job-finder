@@ -1,4 +1,5 @@
 import { event } from "./events.js";
+import { startApplication } from "./start.js";
 import { adapterTodo } from "./adapter-todo.js";
 import { adviseTarget, resolveTarget } from "./targets.js";
 import type { AgentEdit } from "./agent-result.js";
@@ -125,6 +126,14 @@ export function workRoutes(app: FastifyInstance, services: Services): void {
     db.prepare("UPDATE applications SET updated_at=? WHERE id=?").run(time, req.params.id);
     return { skipped: true, cancelledStages: cancelled, cancelledAttempts: attempts };
   });
+
+  /**
+   * Starts an application: captures the posting if needed, then tailors as the kind named, else
+   * the recommended kind. A close call waits for you to choose.
+   */
+  app.post<{ Params: { id: string }; Body: { target?: string } }>("/api/work/:id/start", {
+    schema: { body: { type: "object", additionalProperties: false, properties: { target: { type: "string", pattern: "^[a-z0-9-]+$" } } } },
+  }, async req => startApplication(services, req.params.id, { by: "you", ...(req.body?.target ? { target: req.body.target } : {}) }, engine.now));
 
   /**
    * Puts an application back in the queue: one skipped, excluded by screening, held behind its
@@ -292,6 +301,10 @@ function build(db: DatabaseSync, engine: StageEngine, settings: Settings, id: st
       waiting.push({ kind: String(review["subject_type"]), detail: String(review["title"]), reviewId: String(review["id"]), version: Number(review["version"]),
         ...(review["subject_type"] === "resume" ? { resume: resumeReview(db, review) } : {}) });
     }
+    // Started, but the recommendation was a close call: the kind of résumé is yours to choose.
+    const reason = String(application["block_reason"] ?? "");
+    if (reason.startsWith("choose_kind:")) waiting.push({ kind: "choose-kind", detail: reason.slice("choose_kind:".length).trim() });
+    if (reason.startsWith("start_failed:")) waiting.push({ kind: "start-failed", detail: reason.slice("start_failed:".length).trim() });
     if (attempt?.["state"] === "draft") waiting.push({ kind: "application-approval", detail: "Approve the filled application", attemptId: String(attempt["id"]),
       manifestHash: String((JSON.parse(String(attempt["manifest_json"])) as Row)["manifestHash"]) });
     if (attempt?.["state"] === "approved") waiting.push({ kind: "send", detail: "Approved and ready to send", attemptId: String(attempt["id"]) });

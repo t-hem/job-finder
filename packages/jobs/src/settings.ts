@@ -25,6 +25,8 @@ export type Settings = {
   perCompany?: number;
   /** The same limit for a staffing firm (TEKsystems, Apex), which posts for many clients. Default 25. */
   perStaffingFirm?: number;
+  /** Start the next `perRun` jobs at the top of the queue every `everyMinutes` (capture, then tailor). Off when absent or 0. */
+  autoStart?: { perRun: number; everyMinutes: number };
 };
 export const defaultSettings = (): Settings => ({
   schemaVersion: 1, enabled: false, paused: true, mode: "draft",
@@ -50,7 +52,8 @@ export const settingsSchema = object({
   }, ["bridgeUrl"]),
   perCompany:{type:"integer",minimum:1,maximum:100},
   perStaffingFirm:{type:"integer",minimum:1,maximum:500},
-}, ["perCompany", "perStaffingFirm"]);
+  autoStart: object({ perRun:{type:"integer",minimum:0,maximum:100}, everyMinutes:{type:"integer",minimum:5,maximum:1440} }),
+}, ["perCompany", "perStaffingFirm", "autoStart"]);
 export const settingsUpdateSchema = object({
   expectedRevision:{type:"integer",minimum:1}, value:settingsSchema,
 });

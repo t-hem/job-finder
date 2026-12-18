@@ -648,3 +648,15 @@ as active schedulers against the same agents.
 [DATABASE.md](DATABASE.md) documents every column, SQL constraint, JSON boundary,
 relationship, publication order, task fence and recovery rule. Storage tests include
 actual killed subprocesses and competing independent SQLite connections.
+
+## Starting applications
+
+A job in the queue starts with **Start** (on its page, or in bulk on the list) or by itself:
+`autoStart: { perRun, everyMinutes }` in Settings starts the next `perRun` jobs at the top of
+the queue every `everyMinutes` (0 = off). Starting captures the posting if there is no capture
+from the last 7 days, then tailors with the recommended résumé kind. A close call waits for you
+to choose ("choose kind"); a start that fails records why ("start failed") and is not retried by
+itself.
+
+Every request to Switchboard, from any part of the app, waits its turn and goes out at most one
+a second. A 429 puts the stage back in line for the wait Switchboard gives.

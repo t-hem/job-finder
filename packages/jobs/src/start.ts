@@ -1,0 +1,108 @@
+import { AppError } from "./errors.js";
+import { event } from "./events.js";
+import { MAX_CAPTURE_AGE_MS } from "./evidence.js";
+import { adviseTarget, resolveTarget } from "./targets.js";
+import type { Services } from "./services.js";
+
+/**
+ * Starting an application: what turns a job in the queue into work. The posting is captured
+ * (text and screenshot, in the browser) unless a recent capture exists, then tailoring starts
+ * with the kind of résumé asked for, else the recommended one. When the recommendation is a
+ * close call, nothing is tailored: the application waits for you to choose ("choose_kind").
+ *
+ * Tailoring only creates the stage; sending it to Switchboard is the dispatcher's, one request
+ * a second for everything, so a Start button and the background job queue up the same way.
+ */
+export type StartDeps = Pick<Services, "db" | "store" | "capture" | "postings" | "library" | "engine" | "config">;
+export type StartOutcome =
+  | { state: "tailoring"; stageRunId: string; created: boolean; target: string; captured: boolean }
+  | { state: "needs_kind"; detail: string; captured: boolean };
+
+/** Applications that can be started: in the queue or held, never sent or closed. */
+const STARTABLE = ["discovered", "captured", "screened", "held"];
+
+export async function startApplication(deps: StartDeps, applicationId: string, input: { target?: string; by: "you" | "automatic" }, now: () => number = Date.now): Promise<StartOutcome> {
+  const { db, library, engine } = deps;
+  const application = db.prepare(`SELECT a.id,a.job_id,a.state,j.title,j.canonical_url FROM applications a JOIN jobs j ON j.id=a.job_id WHERE a.id=?`)
+    .get(applicationId) as Record<string, unknown> | undefined;
+  if (!application) throw new AppError("application_missing", "Application not found", 404);
+  const active = db.prepare("SELECT id FROM stage_runs WHERE application_id=? AND state IN('pending','dispatched') ORDER BY created_at DESC LIMIT 1").get(applicationId);
+  if (active) return { state: "tailoring", stageRunId: String(active["id"]), created: false, target: "", captured: false };
+  if (!STARTABLE.includes(String(application["state"])))
+    throw new AppError("not_startable", `This application is ${String(application["state"])}; only one in the queue or held can be started (put it back first)`, 409);
+  const profile = library.profiles().at(-1);
+  if (!profile || !library.templates().length) throw new AppError("library_missing", "Import a career library first", 409);
+
+  // 1. A recent, complete capture of the posting, made now if there is none.
+  const jobId = String(application["job_id"]);
+  const latest = () => db.prepare(`SELECT id,description_text,captured_at FROM job_snapshots WHERE job_id=? AND completeness='complete' ORDER BY captured_at DESC, rowid DESC LIMIT 1`)
+    .get(jobId) as Record<string, unknown> | undefined;
+  let snapshot = latest(), captured = false;
+  if (!snapshot || now() - Date.parse(String(snapshot["captured_at"])) > MAX_CAPTURE_AGE_MS) {
+    if (!deps.capture) throw new AppError("browser_unavailable", "No browser is configured to capture the posting", 409);
+    const url = String(application["canonical_url"]);
+    const outcome = await deps.capture.capture(url, { allowPrivate: deps.config.allowPrivateImport === true });
+    deps.postings.recordSnapshot({ jobId, purpose: "discovery", fetchedUrl: outcome.fetchedUrl, finalUrl: outcome.finalUrl,
+      descriptionText: outcome.descriptionText, screenshot: outcome.screenshot, captureVersion: `browser:${outcome.captureJson.captureVersion}`,
+      capture: outcome.captureJson, completeness: outcome.completeness, failureDetail: outcome.warning });
+    if (outcome.completeness !== "complete") throw new AppError("capture_incomplete", `The posting could not be captured completely${outcome.warning ? `: ${outcome.warning}` : ""}`, 409);
+    snapshot = latest(); captured = true;
+  }
+  if (!snapshot) throw new AppError("capture_incomplete", "The posting could not be captured", 409);
+
+  // 2. Which kind of résumé: the one asked for, else the recommendation unless it is a close call.
+  const advice = adviseTarget(library, profile, { title: String(application["title"]), descriptionText: String(snapshot["description_text"]) });
+  const target = input.target ?? (advice.recommended && !advice.ambiguous ? advice.recommended : null);
+  const time = new Date(now()).toISOString();
+  if (!target) {
+    const detail = `Choose a résumé kind: ${advice.reason}`;
+    db.prepare("UPDATE applications SET block_reason=?,updated_at=? WHERE id=?").run(`choose_kind: ${detail}`.slice(0, 500), time, applicationId);
+    event(db, "application.choose_kind", "application", applicationId, { reason: advice.reason, by: input.by }, now());
+    return { state: "needs_kind", detail, captured };
+  }
+  const { template } = resolveTarget(library, { target });
+  const who = input.by === "you" ? "You started it" : "Started automatically";
+  const targetReason = input.target
+    ? `${who} as a ${target} résumé${advice.recommended && advice.recommended !== target ? `; ${advice.recommended} was recommended (${advice.reason})` : advice.recommended ? `, the recommended kind: ${advice.reason}` : ""}.`
+    : `${who} with the recommended kind, ${target}: ${advice.reason}.`;
+
+  // 3. Out of the queue (or Held) and into tailoring; the stage waits its turn for Switchboard.
+  db.prepare("UPDATE applications SET state=CASE WHEN state='held' THEN 'screened' ELSE state END, block_reason=NULL, updated_at=? WHERE id=?").run(time, applicationId);
+  const started = engine.tailor({ applicationId, jobSnapshotId: String(snapshot["id"]), profileRevisionId: profile.id, templateRevisionId: template.id, target, targetReason });
+  event(db, "application.started", "application", applicationId, { by: input.by, target, captured, stageRunId: started.stageRunId }, now());
+  return { state: "tailoring", ...started, target, captured };
+}
+
+/**
+ * The background job: every `everyMinutes`, the next `perRun` jobs at the top of the queue (by
+ * priority) are started, one after another. Runs only while jobs are enabled and not paused.
+ * A job that could not be started records why and is not tried again by itself; one waiting
+ * for a résumé kind waits for you. The last run is remembered across restarts.
+ */
+export async function autoStart(deps: StartDeps, now: () => number = Date.now): Promise<string[]> {
+  const { db, store } = deps;
+  const settings = store.current().value;
+  const plan = settings.autoStart;
+  if (!settings.enabled || settings.paused || !plan || plan.perRun <= 0) return [];
+  const last = db.prepare("SELECT max(occurred_at) AS at FROM events WHERE kind='autostart.ran'").get() as { at: string | null };
+  if (last.at && now() - Date.parse(last.at) < plan.everyMinutes * 60_000) return [];
+  const due = db.prepare(`SELECT a.id FROM applications a JOIN jobs j ON j.id=a.job_id
+    WHERE a.state='screened' AND NOT EXISTS (SELECT 1 FROM stage_runs r WHERE r.application_id=a.id)
+      AND coalesce(a.block_reason,'') NOT LIKE 'start_failed:%' AND coalesce(a.block_reason,'') NOT LIKE 'choose_kind:%'
+    ORDER BY a.priority DESC, j.discovered_at DESC, a.rowid LIMIT ?`).all(plan.perRun) as { id: string }[];
+  // Recorded first, so a restart mid-run does not start another batch at once.
+  event(db, "autostart.ran", "system", "autostart", { due: due.map(row => row.id) }, now());
+  const started: string[] = [];
+  for (const { id } of due) {
+    if (!store.current().value.enabled || store.current().value.paused) break;
+    try {
+      const outcome = await startApplication(deps, id, { by: "automatic" }, now);
+      if (outcome.state === "tailoring") started.push(id);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      db.prepare("UPDATE applications SET block_reason=?,updated_at=? WHERE id=?").run(`start_failed: ${message}`.slice(0, 500), new Date(now()).toISOString(), id);
+      event(db, "application.start_failed", "application", id, { error: message }, now());
+    }
+  }
+  return started;
+}
