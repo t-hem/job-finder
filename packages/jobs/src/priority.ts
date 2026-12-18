@@ -11,9 +11,14 @@ import { employmentOf, type Employment } from "./employment.js";
  *   and within each, junior to senior roles ahead of staff, principal and distinguished ones.
  * Per company only the best `limit` are kept in the queue (`screened`); the rest wait as
  * `held`, and move up when one ahead of them is skipped, rejected or cancelled. Applications
- * already under way, or sent, count against the company's limit.
+ * already under way, or sent, count against the company's limit. A staffing firm (a company whose
+ * jobs come from a staffing source, such as TEKsystems or Apex) posts for many clients at once,
+ * so it has its own, higher limit.
  */
 export const DEFAULT_PER_COMPANY = 3;
+export const DEFAULT_PER_STAFFING_FIRM = 25;
+/** Source adapters whose companies are staffing firms. */
+const STAFFING_ADAPTERS = ["staffing"];
 /** Bumped when the scoring changes, so stored priorities are worked out again. */
 export const PRIORITY_VERSION = 3;
 
@@ -71,9 +76,10 @@ const NOT_STARTED = `NOT EXISTS (SELECT 1 FROM stage_runs r WHERE r.application_
 
 type Row = Record<string, unknown>;
 
-/** Rebalances under the current settings' limit. */
-export function rebalanceNow(services: { db: DatabaseSync; store: { current(): { value: { perCompany?: number } } }; now?: () => number }) {
-  return rebalance(services.db, services.store.current().value.perCompany ?? DEFAULT_PER_COMPANY, services.now ?? Date.now);
+/** Rebalances under the current settings' limits. */
+export function rebalanceNow(services: { db: DatabaseSync; store: { current(): { value: { perCompany?: number; perStaffingFirm?: number } } }; now?: () => number }) {
+  const settings = services.store.current().value;
+  return rebalance(services.db, settings.perCompany ?? DEFAULT_PER_COMPANY, services.now ?? Date.now, settings.perStaffingFirm ?? DEFAULT_PER_STAFFING_FIRM);
 }
 
 /**
@@ -81,7 +87,7 @@ export function rebalanceNow(services: { db: DatabaseSync; store: { current(): {
  * computed once per screening verdict (a new verdict clears them) and stored on the
  * application, so a pass over the queue is cheap.
  */
-export function rebalance(db: DatabaseSync, limit: number, now: () => number = Date.now): { queued: number; held: number; promoted: number; demoted: number } {
+export function rebalance(db: DatabaseSync, limit: number, now: () => number = Date.now, staffingLimit: number = DEFAULT_PER_STAFFING_FIRM): { queued: number; held: number; promoted: number; demoted: number } {
   // Eligible jobs waiting in the queue get a priority; work already under way keeps its place but
   // has its priority (and so its labels) brought up to date when the scoring changes.
   const missing = db.prepare(`SELECT a.id,j.title,j.normalized_json,(SELECT description_text FROM job_snapshots s WHERE s.job_id=j.id ORDER BY captured_at DESC LIMIT 1) AS captured
@@ -98,6 +104,8 @@ export function rebalance(db: DatabaseSync, limit: number, now: () => number = D
     WHERE a.state IN('screened','held') AND ${NOT_STARTED} ORDER BY a.priority DESC, j.discovered_at DESC, a.rowid`).all() as Row[];
   const counted = new Map((db.prepare(`SELECT lower(trim(j.company)) AS company,count(*) AS n FROM applications a JOIN jobs j ON j.id=a.job_id
     WHERE ${STARTED} AND a.state NOT IN('skipped','cancelled','rejected','terminal_failure') GROUP BY 1`).all() as Row[]).map(row => [String(row["company"]), Number(row["n"])]));
+  const staffing = new Set((db.prepare(`SELECT DISTINCT lower(trim(j.company)) AS company FROM jobs j JOIN job_aliases al ON al.job_id=j.id
+    JOIN sources s ON s.id=al.source_id WHERE s.adapter_id IN(${STAFFING_ADAPTERS.map(() => "?").join(",")})`).all(...STAFFING_ADAPTERS) as Row[]).map(row => String(row["company"])));
   const taken = new Map<string, number>();
   const time = new Date(now()).toISOString();
   const queue = db.prepare("UPDATE applications SET state='screened', block_reason=NULL, updated_at=? WHERE id=? AND state='held'");
@@ -106,14 +114,15 @@ export function rebalance(db: DatabaseSync, limit: number, now: () => number = D
   for (const row of rows) {
     const company = String(row["company"]), id = String(row["id"]);
     const used = (counted.get(company) ?? 0) + (taken.get(company) ?? 0);
-    if (used < limit) {
+    const cap = staffing.has(company) ? staffingLimit : limit;
+    if (used < cap) {
       taken.set(company, (taken.get(company) ?? 0) + 1);
       outcome.queued++;
       if (row["state"] === "held" && Number(queue.run(time, id).changes)) { outcome.promoted++; event(db, "priority.queued", "application", id, { company: row["name"] }, now()); }
     } else {
       outcome.held++;
-      const reason = `Held: ${row["name"]} already has ${limit} ahead of it (the per-company limit)`;
-      if (Number(hold.run(reason, time, id, reason).changes) && row["state"] === "screened") { outcome.demoted++; event(db, "priority.held", "application", id, { company: row["name"], limit }, now()); }
+      const reason = `Held: ${row["name"]} already has ${cap} ahead of it (the ${staffing.has(company) ? "staffing firm" : "per-company"} limit)`;
+      if (Number(hold.run(reason, time, id, reason).changes) && row["state"] === "screened") { outcome.demoted++; event(db, "priority.held", "application", id, { company: row["name"], limit: cap }, now()); }
     }
   }
   return outcome;

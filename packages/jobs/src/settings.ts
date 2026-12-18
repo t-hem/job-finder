@@ -23,6 +23,8 @@ export type Settings = {
     autoResume: boolean };
   /** At most this many applications per company in the queue or under way; the rest are held. Default 3. */
   perCompany?: number;
+  /** The same limit for a staffing firm (TEKsystems, Apex), which posts for many clients. Default 25. */
+  perStaffingFirm?: number;
 };
 export const defaultSettings = (): Settings => ({
   schemaVersion: 1, enabled: false, paused: true, mode: "draft",
@@ -47,7 +49,8 @@ export const settingsSchema = object({
     autoResume:{type:"boolean"},
   }, ["bridgeUrl"]),
   perCompany:{type:"integer",minimum:1,maximum:100},
-}, ["perCompany"]);
+  perStaffingFirm:{type:"integer",minimum:1,maximum:500},
+}, ["perCompany", "perStaffingFirm"]);
 export const settingsUpdateSchema = object({
   expectedRevision:{type:"integer",minimum:1}, value:settingsSchema,
 });

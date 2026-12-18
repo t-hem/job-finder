@@ -175,7 +175,9 @@ Pega first (title or posting mentions Pega, PRPC, CSSA or CLSA), then Python, Ja
 databases, then the rest; within each, junior, mid and senior titles ahead of staff and
 principal ones ("Member of Technical Staff" is a plain title; a Pega system architect title
 is the role, not a seniority step). Per company only the best `perCompany` (default 3) stay
-queued as `screened`; work already under way or sent counts against the limit. The rest are
+queued as `screened`; a staffing firm (a company found through a staffing source, such as
+TEKsystems or Apex, which post for many clients) has its own `perStaffingFirm` (default 25).
+Work already under way or sent counts against the limit. The rest are
 `held` and move up when one ahead is skipped, rejected or cancelled. The ranking runs after
 discovery, re-screening, skips and settings saves, and each worker discovery cycle;
 `POST /api/priority/rebalance` runs it now. `GET /api/work?view=held` lists what is held.

@@ -70,3 +70,16 @@ test("per company only the best are queued; the rest are held and move up when a
   assert.equal(rebalance(store.db, 2, now).promoted, 1);
   assert.equal(state(plain.applicationId), "screened");
 });
+
+test("a staffing firm has its own, higher limit", (t) => {
+  const { store, add, state, now } = fixture(t);
+  const time = new Date(now()).toISOString();
+  store.db.prepare(`INSERT INTO sources(id,adapter_id,source_key,config_json,enabled,created_at,updated_at) VALUES('s-staffing','staffing','teksystems','{}',0,?,?)`).run(time, time);
+  const firm = [1, 2, 3, 4].map(() => add("TEKsystems", "Software Engineer", "Python."));
+  // One of the firm's jobs came from the staffing source; the firm's other jobs share its limit.
+  store.db.prepare("INSERT INTO job_aliases(id,job_id,source_id,external_id,original_url,discovered_at) VALUES('al-1',?,'s-staffing','JP-1','https://example.test/JP-1',?)").run(firm[0]!.jobId, time);
+  const company = [1, 2, 3].map(() => add("Acme", "Software Engineer", "Python."));
+  assert.deepEqual(rebalance(store.db, 2, now, 3), { queued: 5, held: 2, promoted: 0, demoted: 2 });
+  assert.deepEqual(firm.map(job => state(job.applicationId)), ["screened", "screened", "screened", "held"]);
+  assert.deepEqual(company.map(job => state(job.applicationId)), ["screened", "screened", "held"]);
+});

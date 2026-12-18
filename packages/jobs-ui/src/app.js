@@ -189,7 +189,7 @@ async function workPage(view) {
 
   return [
     h('h1', {}, view === 'active' ? `Applications (${data.counts.active})` : view === 'held' ? `Held (${data.counts.held})` : `History (${data.counts.history})`),
-    view === 'held' ? h('p', { class: 'muted' }, `Eligible jobs past the per-company limit (${settings.value.perCompany ?? 3}), best first. Each moves into Applications when one ahead of it at the same company is skipped, rejected or cancelled. Change the limit in Settings.`) : null,
+    view === 'held' ? h('p', { class: 'muted' }, `Eligible jobs past the per-company limit (${settings.value.perCompany ?? 3}; ${settings.value.perStaffingFirm ?? 25} for staffing firms), best first. Each moves into Applications when one ahead of it at the same company is skipped, rejected or cancelled. Change the limit in Settings.`) : null,
     view === 'active' && data.counts.held ? h('p', { class: 'muted' }, `Best first: Pega, then Python, Java or databases, then the rest; junior to senior ahead of staff and principal. `,
       h('a', { href: '#/held' }, `${data.counts.held} more held`), ' behind the per-company limit.') : null,
     view === 'active' ? h('div', { class: 'row' },
@@ -737,6 +737,7 @@ async function settingsPage() {
     h('div', { class: 'row' }, choice(value.reviews, 'resume', 'Résumé', ['required', 'auto']), choice(value.reviews, 'application', 'Application', ['required', 'auto'])),
     h('h2', {}, 'Queue'),
     text(value, 'perCompany', 'Applications per company (queued or under way; the rest are held, best first)', { type: 'number', min: 1, max: 100, placeholder: '3' }),
+    text(value, 'perStaffingFirm', 'Applications per staffing firm (TEKsystems, Apex: they post for many clients)', { type: 'number', min: 1, max: 500, placeholder: '25' }),
     h('h2', {}, 'Agents'),
     h('label', {}, 'Provider ', h('select', { onchange: e => { value.spawner.provider = e.target.value; } },
       ['switchboard', 'manual'].concat(value.spawner.provider && !['switchboard', 'manual'].includes(value.spawner.provider) ? [value.spawner.provider] : [])
