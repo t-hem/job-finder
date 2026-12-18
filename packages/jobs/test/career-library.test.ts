@@ -295,3 +295,43 @@ test("tailoring needs a chosen target, and a résumé under review can have rewr
   assert.ok(services.reviews.openItem("resume", reverted.json().resumeVersionId), "the reverted version waits in its place");
   await app.close();
 });
+
+test("an experience section lists each employer once, with its positions and note, and the bullets picked for it underneath", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jobs-experience-"));
+  const store = new SettingsStore(path.join(dir, "jobs.sqlite"));
+  t.after(() => { store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const input = JSON.parse(JSON.stringify(LIBRARY));
+  input.profiles[0].data.experience = [
+    { employer: "Initech Corp.", location: "Springfield", matches: ["Initech"], positions: [{ title: "Software Engineer", start: "2021-09", end: "2024-04" }] },
+    { employer: "Globex", location: "Springfield", matches: ["Staffco"], note: "Converted from contract to direct employment.",
+      positions: [{ title: "Application Developer", start: "2021-02", end: "2021-09" }, { title: "Associate Engineer (Staffco contractor)", start: "2018-05", end: "2021-01" }] },
+  ];
+  for (const entry of input.templates) {
+    entry.data.sections = entry.data.sections.filter((section: { id: string }) => section.id !== "employment")
+      .map((section: { id: string }) => section.id === "achievements" ? { ...section, title: "Professional Experience", layout: "experience" } : section);
+  }
+  const library = new Library(store.db, () => NOW);
+  library.importAll(input);
+  const postings = new Postings(store.db, () => NOW);
+  const { jobId } = postings.ingest({ adapterId: "fixture", company: "Co", title: PEGA_POSTING.title, originalUrl: "https://co.example/x", descriptionText: PEGA_POSTING.text, provenance: "browser" });
+  const snapshotId = postings.recordSnapshot({ jobId, purpose: "discovery", fetchedUrl: "u", finalUrl: "u", descriptionText: PEGA_POSTING.text,
+    screenshot: Buffer.from("RIFF\u0000\u0000\u0000\u0000WEBPfixture"), captureVersion: "browser:1", capture: {}, completeness: "complete" }).snapshotId;
+  const profile = library.profiles()[0]!;
+  const pega = library.templates().find(entry => entry.templateId.endsWith("pega"))!;
+  assert.equal(pega.data.sections.find(section => section.id === "achievements")!.type === "bullets" && (pega.data.sections.find(section => section.id === "achievements") as { layout?: string }).layout, "experience");
+  const rendered = new ResumeRenderer(store.db, library, () => NOW).render({ jobSnapshotId: snapshotId, profileRevisionId: profile.id, templateRevisionId: pega.id });
+  const text = rendered.text;
+  assert.doesNotMatch(text, /EMPLOYMENT HISTORY|Staffco — /, "no separate history, and the contractor is not its own employer");
+  const experience = text.slice(text.indexOf("PROFESSIONAL EXPERIENCE"), text.indexOf("EDUCATION"));
+  assert.match(experience, /^Initech Corp\. — Springfield\nSoftware Engineer \| Sep 2021–Apr 2024\n- /m);
+  assert.match(experience, /^Globex — Springfield\nApplication Developer \| Feb 2021–Sep 2021\nAssociate Engineer \(Staffco contractor\) \| May 2018–Jan 2021\nConverted from contract to direct employment\.\n- Independently developed a medical coding application/m);
+  assert.ok(experience.indexOf("Initech Corp.") < experience.indexOf("Globex"), "employers in the order the profile lists them");
+  assert.equal((experience.match(/^Initech Corp\./gm) ?? []).length, 1, "one heading per employer");
+  const section = rendered.structured.sections.find(entry => entry.id === "achievements")!;
+  assert.deepEqual(section.groups!.map(group => group.name).slice(0, 2), ["Initech Corp.", "Globex"]);
+  assert.deepEqual(section.groups!.flatMap(group => group.items), section.items!.map((_, index) => index), "groups cover every bullet once, in order");
+  // A bad entry is refused before anything is stored.
+  const broken = JSON.parse(JSON.stringify(input));
+  broken.profiles[0].data.experience[1].positions[0].start = "Feb 2021";
+  assert.throws(() => library.importAll(broken), /YYYY-MM/);
+});

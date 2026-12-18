@@ -434,6 +434,16 @@ is not valid JSON or does not validate changes nothing; `GET /api/library` repor
 below are written back to the file. A confirmed `project_summary:<project>` fact is printed on
 the line under that project's header.
 
+**Professional experience.** A profile's optional `experience` lists each employer once:
+`{employer, location, matches, positions: [{title, start, end}], note}` (dates `YYYY-MM`, no
+`end` for a current role). A contract that became employment is two positions under one
+employer, with the note saying so; `matches` names the employers its bullets use ("JPMorgan
+Chase", the staffing firm that placed you there). A bullets section with `"layout":
+"experience"` prints every listed employer, in the order listed, with its positions and dates
+and the bullets picked for it underneath; bullets of an unlisted employer get their own heading,
+and projects follow (or lead, when they are the more relevant). It replaces a separate
+employment-history facts section.
+
 - `GET /api/library` returns the latest revision of each profile and template (with its
   target), the latest profile's bullets with their source and, per target, whether each may be
   used and why not, a summary of usable and held-back counts, and `pdfRendering: false`.

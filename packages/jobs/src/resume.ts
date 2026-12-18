@@ -5,7 +5,7 @@ import { event } from "./events.js";
 import { AppError } from "./errors.js";
 import { hashKey, ResumeTexts } from "./texts.js";
 import { containsTerm } from "./terms.js";
-import { Library, type BulletRevision, type ProfileRevision, type TemplateRevision } from "./library.js";
+import { Library, type BulletRevision, type ProfileRevision, type TemplateRevision, type ExperienceEntry } from "./library.js";
 import { bulletMeta, eligibility, templateTarget, withdrawnBullets, type BulletSource } from "./eligibility.js";
 
 /** Deterministic, explainable bullet selection. Model-driven tailoring is a later stage. */
@@ -19,7 +19,14 @@ export type SelectedBullet = { bulletId: string; revisionId: string; prose: stri
 export type ResumeItem = { revisionId: string; bulletId: string; sourceId: string | null; header: string | null; text: string;
   /** A project's one-line description, printed under its header: from a confirmed `project_summary:<project>` fact. */
   summary?: string | null };
-export type ResumeSection = { id: string; title: string; lines: string[]; items?: ResumeItem[] };
+/**
+ * One employer or project in an experience section: its heading (name, location, each
+ * position with its dates, a note, a project's summary) and the indexes into `items` of the
+ * bullets printed under it. An employer is listed even when no bullet was picked for it.
+ */
+export type ExperienceGroup = { sourceId: string | null; name: string; location: string | null;
+  positions: { title: string; dates: string | null }[]; note: string | null; summary: string | null; items: number[] };
+export type ResumeSection = { id: string; title: string; lines: string[]; items?: ResumeItem[]; groups?: ExperienceGroup[] };
 export type StructuredResume = {
   jobSnapshotId: string; profileRevisionId: string; templateRevisionId: string;
   /** The kind of résumé this is (pega, software, ai…); null for a legacy template without one. */
@@ -164,7 +171,9 @@ export function buildStructured(input: {
         if (used.has(bullet.bulletId)) throw new AppError("duplicate_bullet", `Bullet ${bullet.bulletId} is used twice in this résumé`);
         used.add(bullet.bulletId);
       }
-      const chosen = arrange(picked, job);
+      const arranged = arrange(picked, job);
+      const experience = section.layout === "experience" ? experienceGroups(arranged, input.profile.data.experience ?? [], projectSummaries) : null;
+      const chosen = experience?.chosen ?? arranged;
       const ranked = new Map(rankBullets(chosen, job).map(entry => [entry.revisionId, entry]));
       selectedBullets.push(...chosen.map(bullet => ranked.get(bullet.id)!));
       if (chosen.length < section.limit) missing.push(`${section.title}: ${section.limit - chosen.length} of ${section.limit} bullet slots unfilled`);
@@ -174,7 +183,7 @@ export function buildStructured(input: {
         return { revisionId: bullet.id, bulletId: bullet.bulletId, sourceId: source?.id ?? null, header: source ? sourceHeader(source) : null, text: withoutSourceLabel(lines[index]!, source),
           ...(source && projectSummaries.has(source.id) ? { summary: projectSummaries.get(source.id)! } : {}) };
       });
-      sections.push({ id: section.id, title: section.title, lines, items });
+      sections.push({ id: section.id, title: section.title, lines, items, ...(experience ? { groups: experience.groups } : {}) });
     }
   }
   const structured: StructuredResume = {
@@ -184,13 +193,78 @@ export function buildStructured(input: {
   return { structured, selectedBullets, text: renderText(structured) };
 }
 
+/** "Sep 2021–Apr 2024", "Sep 2021–Present", or null without dates. */
+export function dateRange(start: string | null, end: string | null): string | null {
+  if (start) return `${month(start)}–${end ? month(end) : "Present"}`;
+  return end ? month(end) : null;
+}
+
+const slugOf = (name: string): string => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+
+/**
+ * The experience layout: every employer from the profile's experience (in the order listed
+ * there), each with the bullets picked for it; employment bullets whose employer is not
+ * listed get a group of their own; then projects by relevance. Projects come first when the
+ * arrangement put them first (they were the more relevant). Returns the bullets reordered
+ * to match the groups.
+ */
+function experienceGroups(arranged: BulletRevision[], experience: ExperienceEntry[], summaries: Map<string, string>): { chosen: BulletRevision[]; groups: ExperienceGroup[] } {
+  type Group = { heading: Omit<ExperienceGroup, "items">; bullets: BulletRevision[] };
+  const employers: Group[] = experience.map(entry => ({ bullets: [], heading: { sourceId: null, name: entry.employer, location: entry.location,
+    positions: entry.positions.map(position => ({ title: position.title, dates: dateRange(position.start, position.end) })), note: entry.note, summary: null } }));
+  const entryOf = (name: string) => experience.findIndex(entry => [entry.employer, ...entry.matches].some(candidate => slugOf(candidate) === slugOf(name)));
+  const unlisted = new Map<string, Group>(), projects = new Map<string, Group>(), loose: Group = { bullets: [], heading: { sourceId: null, name: "", location: null, positions: [], note: null, summary: null } };
+  let projectsFirst: boolean | null = null;
+  for (const bullet of arranged) {
+    const source = bulletMeta(bullet).source;
+    if (!source) { loose.bullets.push(bullet); continue; }
+    projectsFirst ??= source.kind === "project";
+    const sourceHeading = (summary: string | null): Group => ({ bullets: [], heading: { sourceId: source.id, name: source.name, location: null,
+      positions: source.role ? [{ title: source.role, dates: dateRange(source.startDate, source.endDate) }] : [], note: null, summary } });
+    if (source.kind === "employment") {
+      const index = entryOf(source.name);
+      if (index >= 0) { employers[index]!.bullets.push(bullet); employers[index]!.heading.sourceId ??= source.id; continue; }
+      if (!unlisted.has(source.id)) unlisted.set(source.id, sourceHeading(null));
+      unlisted.get(source.id)!.bullets.push(bullet);
+    } else {
+      if (!projects.has(source.id)) projects.set(source.id, sourceHeading(summaries.get(source.id) ?? null));
+      projects.get(source.id)!.bullets.push(bullet);
+    }
+  }
+  const employment = [...employers, ...unlisted.values()], project = [...projects.values()];
+  const ordered = [...(projectsFirst ? [...project, ...employment] : [...employment, ...project]), ...(loose.bullets.length ? [loose] : [])];
+  const chosen: BulletRevision[] = [];
+  const groups = ordered.map(group => {
+    const items = group.bullets.map(bullet => chosen.push(bullet) - 1);
+    return { ...group.heading, items };
+  });
+  return { chosen, groups };
+}
+
+/** An experience group's heading as text lines: "Name — Place", each "Title | Dates", the note and summary. */
+export function groupHeading(group: ExperienceGroup): string[] {
+  const lines = group.name ? [group.location ? `${group.name} — ${group.location}` : group.name] : [];
+  for (const position of group.positions) lines.push(position.dates ? `${position.title} | ${position.dates}` : position.title);
+  if (group.note) lines.push(group.note);
+  if (group.summary) lines.push(group.summary);
+  return lines;
+}
+
 export function renderText(structured: StructuredResume): string {
   const lines: string[] = [structured.heading.name];
   if (structured.heading.contact.length) lines.push(structured.heading.contact.join(" · "));
   for (const section of structured.sections) {
     // An empty section is left out rather than printed as a bare heading.
-    if (!section.lines.length) continue;
+    if (!section.lines.length && !section.groups?.length) continue;
     lines.push("", section.title.toUpperCase());
+    if (section.groups) {
+      section.groups.forEach((group, index) => {
+        if (index > 0) lines.push("");
+        lines.push(...groupHeading(group));
+        for (const item of group.items) lines.push(`- ${section.items![item]!.text}`);
+      });
+      continue;
+    }
     // A one-line facts section (a summary, a skills line) is a paragraph, not a list.
     if (!section.items && section.lines.length === 1) { lines.push(section.lines[0]!); continue; }
     if (!section.items) { for (const line of section.lines) lines.push(`- ${line}`); continue; }

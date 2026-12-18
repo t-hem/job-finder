@@ -86,3 +86,20 @@ test("without a browser no PDF can be made, and a printer that returns something
   await assert.rejects(new ResumeFiles(store.db, null).forResume("resume-1"), /No browser/);
   await assert.rejects(new ResumeFiles(store.db, async () => Buffer.from("<html>")).forResume("resume-1"), /did not print as a PDF/);
 });
+
+test("an experience section prints each employer's positions with dates on the right, its note, then its bullets", () => {
+  const html = resumeHtml({ ...resume, sections: [{ id: "experience", title: "Professional Experience", lines: ["Built it", "Ran it"],
+    items: [
+      { revisionId: "r1", bulletId: "b1", sourceId: "employment:globex", header: null, text: "Built it" },
+      { revisionId: "r2", bulletId: "b2", sourceId: "project:notes", header: null, text: "Ran it" },
+    ],
+    groups: [
+      { sourceId: "employment:globex", name: "Globex", location: "Springfield", note: "Converted from contract to direct employment.", summary: null, items: [0],
+        positions: [{ title: "Application Developer", dates: "Feb 2021–Sep 2021" }, { title: "Associate Engineer (Staffco contractor)", dates: "May 2018–Jan 2021" }] },
+      { sourceId: null, name: "Initech", location: "Springfield", note: null, summary: null, items: [], positions: [{ title: "Engineer", dates: "Jan 2017–Jan 2018" }] },
+      { sourceId: "project:notes", name: "Notes", location: null, note: null, summary: "A note-taking engine.", items: [1], positions: [{ title: "Independent project", dates: null }] },
+    ] }] });
+  assert.match(html, /<div class="org"><strong>Globex<\/strong> <span class="place">— Springfield<\/span><\/div><div class="entry position"><div class="what">Application Developer<\/div><div class="when">Feb 2021–Sep 2021<\/div><\/div><div class="entry position"><div class="what">Associate Engineer \(Staffco contractor\)<\/div><div class="when">May 2018–Jan 2021<\/div><\/div><p class="note">Converted from contract to direct employment\.<\/p><ul><li>Built it<\/li><\/ul>/);
+  assert.match(html, /<strong>Initech<\/strong>.*Jan 2017–Jan 2018<\/div><\/div><\/div>/, "an employer with no bullets picked is still listed");
+  assert.match(html, /<div class="org"><strong>Notes<\/strong> <span class="role">— Independent project<\/span><\/div><p class="summary">A note-taking engine\.<\/p><ul><li>Ran it<\/li><\/ul>/);
+});

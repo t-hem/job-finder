@@ -17,7 +17,16 @@ export type ProfileData = {
   /** Operator-confirmed facts. `suggestions` are explicitly unverified. */
   facts: Fact[];
   suggestions: Fact[];
+  /**
+   * Where you worked, for a résumé's experience section: each employer once, with its
+   * positions and dates (a contract that became employment is two positions under one
+   * employer) and an optional note. `matches` names the employers bullets use for it
+   * ("JPMorgan Chase", a staffing firm placed there…); the employer's own name always matches.
+   */
+  experience?: ExperienceEntry[];
 };
+export type ExperiencePosition = { title: string; start: string | null; end: string | null };
+export type ExperienceEntry = { employer: string; location: string | null; matches: string[]; positions: ExperiencePosition[]; note: string | null };
 export type BulletInput = {
   bulletId: string; prose: string; tags: string[];
   /** Structured, non-prose context (employer, role, dates) used for ordering/evidence. */
@@ -26,7 +35,9 @@ export type BulletInput = {
 export type TemplateSection =
   | { id: string; title: string; type: "facts"; factKeys: string[]; optional?: boolean }
   | { id: string; title: string; type: "tags" }
-  | { id: string; title: string; type: "bullets"; limit: number; order?: "most-relevant" | "as-listed" };
+  | { id: string; title: string; type: "bullets"; limit: number; order?: "most-relevant" | "as-listed";
+      /** "experience": every employer in the profile's experience with its positions, the bullets picked for it underneath, then projects. */
+      layout?: "experience" };
 /** `target` names the kind of résumé (pega, software, ai…) whose bullets the template may use. */
 export type TemplateData = { name: string; target?: string; sections: TemplateSection[] };
 
@@ -55,12 +66,42 @@ export function validateProfileData(input: unknown): ProfileData {
       return { key, value: valueText, source: clean(fact["source"], 500), verified: verified && fact["verified"] === true };
     });
   };
+  const experience = validateExperience(value["experience"]);
   return {
     contact: { name, email: clean(contact["email"], 320), phone: clean(contact["phone"], 64), location: clean(contact["location"], 200), links },
     summary: clean(value["summary"], 4000),
     facts: facts(value["facts"], "facts", true),
     suggestions: facts(value["suggestions"], "suggestions", false),
+    // Left out when absent, so a profile without it reads exactly as before.
+    ...(experience ? { experience } : {}),
   };
+}
+
+const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
+function validateExperience(input: unknown): ExperienceEntry[] | null {
+  if (input === undefined || input === null) return null;
+  if (!Array.isArray(input)) throw new AppError("invalid_profile", "experience must be an array");
+  return input.map((entry, index): ExperienceEntry => {
+    const value = asRecord(entry), at = `experience[${index}]`;
+    const employer = clean(value["employer"], 200);
+    if (!employer) throw new AppError("invalid_profile", `${at} needs an employer`);
+    const matches = value["matches"] === undefined ? [] : Array.isArray(value["matches"])
+      ? value["matches"].map(name => clean(name, 200)).filter((name): name is string => Boolean(name))
+      : (() => { throw new AppError("invalid_profile", `${at}.matches must be an array of employer names`); })();
+    if (!Array.isArray(value["positions"]) || !value["positions"].length) throw new AppError("invalid_profile", `${at} needs at least one position`);
+    const month = (raw: unknown, field: string): string | null => {
+      if (raw === undefined || raw === null || raw === "") return null;
+      if (typeof raw !== "string" || !MONTH.test(raw)) throw new AppError("invalid_profile", `${field} must be YYYY-MM`);
+      return raw;
+    };
+    const positions = value["positions"].map((raw, n): ExperiencePosition => {
+      const position = asRecord(raw), field = `${at}.positions[${n}]`;
+      const title = clean(position["title"], 200);
+      if (!title) throw new AppError("invalid_profile", `${field} needs a title`);
+      return { title, start: month(position["start"], `${field}.start`), end: month(position["end"], `${field}.end`) };
+    });
+    return { employer, location: clean(value["location"], 200), matches, positions, note: clean(value["note"], 500) };
+  });
 }
 
 export function validateTemplateData(input: unknown): TemplateData {
@@ -87,7 +128,10 @@ export function validateTemplateData(input: unknown): TemplateData {
     if (type === "bullets") {
       const limit = Number(section["limit"] ?? 0);
       if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50) throw new AppError("invalid_template", `sections[${index}].limit must be 1–50`);
-      return { id, title, type: "bullets", limit, order: section["order"] === "as-listed" ? "as-listed" : "most-relevant" };
+      if (section["layout"] !== undefined && section["layout"] !== null && section["layout"] !== "experience")
+        throw new AppError("invalid_template", `sections[${index}].layout must be "experience" when given`);
+      return { id, title, type: "bullets", limit, order: section["order"] === "as-listed" ? "as-listed" : "most-relevant",
+        ...(section["layout"] === "experience" ? { layout: "experience" as const } : {}) };
     }
     throw new AppError("invalid_template", `sections[${index}].type must be facts, tags or bullets`);
   });

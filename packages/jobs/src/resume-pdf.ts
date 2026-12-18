@@ -4,7 +4,7 @@ import puppeteer from "puppeteer-core";
 import { AppError } from "./errors.js";
 import { CHROME_ARGS } from "./browser.js";
 import { hashKey } from "./texts.js";
-import type { StructuredResume } from "./resume.js";
+import type { ExperienceGroup, StructuredResume } from "./resume.js";
 
 /**
  * The résumé as a document: the structured résumé laid out as a one-column page (name and
@@ -14,7 +14,7 @@ import type { StructuredResume } from "./resume.js";
  * A PDF is made once per résumé text and layout version and stored in `resume_files`, keyed
  * by the SHA-256 of its bytes, so a send uploads exactly the file the review was made with.
  */
-export const RESUME_LAYOUT = "pdf-2";
+export const RESUME_LAYOUT = "pdf-3";
 export const PDF_MIME = "application/pdf";
 
 const escape = (text: string): string => text.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
@@ -34,6 +34,27 @@ function entry(line: string): string {
   return `<div class="entry"><div class="what">${title}${place}</div>${dates ? `<div class="when">${escape(dates)}</div>` : ""}</div>`;
 }
 
+/**
+ * An employer or project in the experience section: the name (and place) as a heading, one row
+ * per position with its dates on the right, then a note or a project's summary. A project with
+ * a single undated role ("Independent project") reads as one line.
+ */
+function group(entryGroup: ExperienceGroup, items: string[]): string {
+  const out: string[] = [];
+  const [only] = entryGroup.positions;
+  if (!entryGroup.location && entryGroup.positions.length === 1 && !only!.dates) {
+    out.push(`<div class="org"><strong>${escape(entryGroup.name)}</strong> <span class="role">— ${escape(only!.title)}</span></div>`);
+  } else {
+    if (entryGroup.name) out.push(`<div class="org"><strong>${escape(entryGroup.name)}</strong>${entryGroup.location ? ` <span class="place">— ${escape(entryGroup.location)}</span>` : ""}</div>`);
+    for (const position of entryGroup.positions)
+      out.push(`<div class="entry position"><div class="what">${escape(position.title)}</div>${position.dates ? `<div class="when">${escape(position.dates)}</div>` : ""}</div>`);
+  }
+  if (entryGroup.note) out.push(`<p class="note">${escape(entryGroup.note)}</p>`);
+  if (entryGroup.summary) out.push(`<p class="summary">${escape(entryGroup.summary)}</p>`);
+  if (items.length) out.push(`<ul>${items.map(text => `<li>${escape(text)}</li>`).join("")}</ul>`);
+  return `<div class="group">${out.join("")}</div>`;
+}
+
 /** A contact value as shown: links without their scheme or "www.". */
 const contactText = (value: string): string => value.replace(/^https?:\/\//i, "").replace(/^www\./i, "").replace(/\/$/, "");
 
@@ -44,9 +65,11 @@ export function resumeHtml(resume: StructuredResume): string {
   if (resume.heading.contact.length) body.push(`<div class="contact">${resume.heading.contact.map(value => `<span>${escape(contactText(value))}</span>`).join('<span class="sep">|</span>')}</div>`);
   body.push("</header>");
   for (const section of resume.sections) {
-    if (!section.lines.length) continue;
+    if (!section.lines.length && !section.groups?.length) continue;
     body.push(`<section><h2>${escape(section.title)}</h2>`);
-    if (section.items?.length) {
+    if (section.groups) {
+      for (const entryGroup of section.groups) body.push(group(entryGroup, entryGroup.items.map(index => section.items![index]!.text)));
+    } else if (section.items?.length) {
       let header: string | null | undefined;
       let open = false;
       section.items.forEach(item => {
@@ -90,6 +113,13 @@ p { margin: 0 0 3pt; }
 .entry .place { color: #444; }
 .entry .when { white-space: nowrap; color: #333; font-size: 9.5pt; }
 .summary { font-style: italic; color: #333; margin: 1pt 0 1pt; }
+.group { margin-top: 6pt; }
+.group:first-of-type { margin-top: 2pt; }
+.org { font-size: 10.5pt; break-after: avoid; page-break-after: avoid; }
+.org .place, .org .role { font-weight: 400; color: #333; }
+.entry.position { margin-top: 1pt; }
+.entry.position .what { font-style: italic; }
+.note { color: #444; font-size: 9.5pt; margin: 1pt 0 1pt; }
 ul { margin: 2pt 0 2pt; padding-left: 14pt; }
 li { margin: 0 0 2pt; break-inside: avoid; page-break-inside: avoid; }
 </style></head><body>${body.join("\n")}</body></html>`;
