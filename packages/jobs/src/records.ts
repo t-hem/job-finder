@@ -48,6 +48,8 @@ export class Records {
       profileRevisions: [...new Set(resumes.map(row => String(row["profile_revision_id"])))].map(id => db.prepare("SELECT * FROM profile_revisions WHERE id=?").get(id)),
       templateRevisions: [...new Set(resumes.map(row => String(row["template_revision_id"])))].map(id => db.prepare("SELECT * FROM template_revisions WHERE id=?").get(id)),
       screening: tryRows("SELECT * FROM screening_decisions WHERE job_id=? ORDER BY created_at, rowid", jobId),
+      // Questions put to a decision model (Jev), request and reply exactly as exchanged.
+      modelDecisions: tryRows("SELECT * FROM model_decisions WHERE application_id=? ORDER BY created_at, rowid", applicationId),
       // Evidence: the posting text and image hashes exactly as captured.
       snapshots: snapshots.map(snapshot => ({ ...snapshot })),
       // Both tailoring passes: build then edit, each with its selected bullets and edits.

@@ -3,6 +3,7 @@ import { event } from "./events.js";
 import { MAX_CAPTURE_AGE_MS } from "./evidence.js";
 import { adviseTarget, resolveTarget } from "./targets.js";
 import type { Services } from "./services.js";
+import { decideKind } from "./jev.js";
 
 /**
  * Starting an application: what turns a job in the queue into work. The posting is captured
@@ -13,7 +14,7 @@ import type { Services } from "./services.js";
  * Tailoring only creates the stage; sending it to Switchboard is the dispatcher's, one request
  * a second for everything, so a Start button and the background job queue up the same way.
  */
-export type StartDeps = Pick<Services, "db" | "store" | "capture" | "postings" | "library" | "engine" | "config">;
+export type StartDeps = Pick<Services, "db" | "store" | "capture" | "postings" | "library" | "engine" | "config"> & { jevFetch?: typeof fetch };
 export type StartOutcome =
   | { state: "tailoring"; stageRunId: string; created: boolean; target: string; captured: boolean }
   | { state: "needs_kind"; detail: string; captured: boolean };
@@ -23,7 +24,7 @@ const STARTABLE = ["discovered", "captured", "screened", "held"];
 
 export async function startApplication(deps: StartDeps, applicationId: string, input: { target?: string; by: "you" | "automatic" }, now: () => number = Date.now): Promise<StartOutcome> {
   const { db, library, engine } = deps;
-  const application = db.prepare(`SELECT a.id,a.job_id,a.state,j.title,j.canonical_url FROM applications a JOIN jobs j ON j.id=a.job_id WHERE a.id=?`)
+  const application = db.prepare(`SELECT a.id,a.job_id,a.state,j.title,j.company,j.canonical_url FROM applications a JOIN jobs j ON j.id=a.job_id WHERE a.id=?`)
     .get(applicationId) as Record<string, unknown> | undefined;
   if (!application) throw new AppError("application_missing", "Application not found", 404);
   const active = db.prepare("SELECT id FROM stage_runs WHERE application_id=? AND state IN('pending','dispatched') ORDER BY created_at DESC LIMIT 1").get(applicationId);
@@ -52,17 +53,28 @@ export async function startApplication(deps: StartDeps, applicationId: string, i
 
   // 2. Which kind of résumé: the one asked for, else the recommendation unless it is a close call.
   const advice = adviseTarget(library, profile, { title: String(application["title"]), descriptionText: String(snapshot["description_text"]) });
-  const target = input.target ?? (advice.recommended && !advice.ambiguous ? advice.recommended : null);
+  let target = input.target ?? (advice.recommended && !advice.ambiguous ? advice.recommended : null);
+  let jev: Awaited<ReturnType<typeof decideKind>> | null = null;
+  // A close call goes to Jev; only an answer it is sure of (0.8 or more) is taken, else it is yours.
+  if (!target) {
+    jev = await decideKind({ db, key: deps.config.openRouterKey, applicationId, kinds: advice.options.map(option => option.target),
+      job: { title: String(application["title"]), company: String(application["company"]), descriptionText: String(snapshot["description_text"]) },
+      scores: advice.options.map(option => `${option.target}: ${option.matching} of ${option.eligible} bullets match${option.skills.length ? `; names ${option.skills.join(", ")}` : ""}`).join("\n") + `\n${advice.reason}`,
+      now, ...(deps.jevFetch ? { send: deps.jevFetch } : {}) });
+    if (jev.outcome === "chosen") target = jev.choice;
+  }
   const time = new Date(now()).toISOString();
   if (!target) {
-    const detail = `Choose a résumé kind: ${advice.reason}`;
+    const detail = `Choose a résumé kind: ${advice.reason}${jev ? `. ${jev.detail}` : ""}`;
     db.prepare("UPDATE applications SET block_reason=?,updated_at=? WHERE id=?").run(`choose_kind: ${detail}`.slice(0, 500), time, applicationId);
     event(db, "application.choose_kind", "application", applicationId, { reason: advice.reason, by: input.by }, now());
     return { state: "needs_kind", detail, captured };
   }
   const { template } = resolveTarget(library, { target });
   const who = input.by === "you" ? "You started it" : "Started automatically";
-  const targetReason = input.target
+  const targetReason = jev?.outcome === "chosen"
+    ? `${who} as a ${target} résumé: a close call (${advice.reason}), settled by Jev (${jev.detail}).`
+    : input.target
     ? `${who} as a ${target} résumé${advice.recommended && advice.recommended !== target ? `; ${advice.recommended} was recommended (${advice.reason})` : advice.recommended ? `, the recommended kind: ${advice.reason}` : ""}.`
     : `${who} with the recommended kind, ${target}: ${advice.reason}.`;
 

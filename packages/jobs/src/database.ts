@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { defaultSettings } from "./settings.js";
-import { schema, immutableTables, pendingSubmissions, questionsTable, scopedAnswersTable, jobMatchingTables, resumeFilesTable } from "./schema.js";
+import { schema, immutableTables, pendingSubmissions, questionsTable, scopedAnswersTable, jobMatchingTables, resumeFilesTable, decisionsTable } from "./schema.js";
 import { matchKey, postingKeys } from "./matching.js";
 
 /**
@@ -8,7 +8,7 @@ import { matchKey, postingKeys } from "./matching.js";
  * from the old task/agent-run model) are refused rather than migrated: start a fresh data
  * directory and re-import the library.
  */
-export const SCHEMA_VERSION = 16;
+export const SCHEMA_VERSION = 17;
 /**
  * Runs `action` atomically. Nested calls join the enclosing transaction, so composite
  * workflow steps (accept a result, open its review, queue the next stage) commit together.
@@ -68,6 +68,8 @@ export function openDatabase(file:string): DatabaseSync {
           db.exec(`CREATE TRIGGER resume_files_immutable_update BEFORE UPDATE ON resume_files BEGIN SELECT RAISE(ABORT,'immutable record'); END;
             CREATE TRIGGER resume_files_immutable_delete BEFORE DELETE ON resume_files BEGIN SELECT RAISE(ABORT,'immutable record'); END;`);
         }
+        // Version 17: questions put to a decision model (Jev), kept with the application.
+        if(!tableExists.get("model_decisions"))db.exec(decisionsTable);
         db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`);
         return;
       }

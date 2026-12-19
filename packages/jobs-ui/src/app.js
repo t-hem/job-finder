@@ -313,6 +313,19 @@ function historyView(rows) {
  * revealed a new question) and the filled page and answers as they were then. The fill waiting
  * for your approval is shown in full under Waiting on you, so here it is only named.
  */
+/** Close calls on the résumé kind put to Jev: the outcome, then the request and reply as exchanged. */
+function kindDecisions(record) {
+  const rows = record.modelDecisions ?? [];
+  if (!rows.length) return null;
+  const parse = text => { try { return JSON.parse(text); } catch { return text; } };
+  return [h('h2', {}, 'Résumé kind: Jev'),
+    h('p', { class: 'muted' }, 'A close call on the kind of résumé goes to Jev, a decision model. Its choice is taken at 0.80 or more; below that, or "uncertain", the choice is yours.'),
+    rows.map(row => h('details', { open: row === rows.at(-1) || undefined },
+      h('summary', {}, when(row.created_at), ' ', pill(row.outcome, row.outcome === 'chosen' ? 'good' : 'warn'), ' ', row.detail),
+      h('div', { class: 'row' }, h('strong', {}, 'Request'), ` ${row.model}`), json(parse(row.request_json)),
+      h('div', { class: 'row' }, h('strong', {}, 'Response'), row.http_status ? ` HTTP ${row.http_status}` : ' none'), row.response_json ? json(parse(row.response_json)) : h('p', { class: 'muted' }, 'No reply was received.')))];
+}
+
 function formFills(record, latest, reconcileControls) {
   const decided = id => (record.decisions ?? []).filter(decision => decision.subject_id === id && decision.decision === 'approve').at(-1);
   const fills = [
@@ -454,6 +467,7 @@ async function applicationPage(id) {
     h('h2', {}, 'Résumés'), resumes.length ? resumes : h('p', { class: 'empty' }, 'No résumé yet.'),
 
     h('h2', {}, 'Application'),
+    kindDecisions(record),
     formFills(record, attempt, reconcileControls),
     pkg.handoff ? h('div', { class: 'card' }, h('h3', {}, 'Needs your input'), json(pkg.handoff),
       h('button', { onclick: () => void act('Resolved', () => api(`/api/applications/${id}/resolve`, { note: prompt('What did you do?') || 'Resolved', answers: parseAnswers(answers.value) })) }, 'Mark resolved and continue')) : null,

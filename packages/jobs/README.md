@@ -660,3 +660,12 @@ itself.
 
 Every request to Switchboard, from any part of the app, waits its turn and goes out at most one
 a second. A 429 puts the stage back in line for the wait Switchboard gives.
+
+### Close calls on the résumé kind
+
+A title that names Pega gets a Pega résumé, whatever else it names. Any other close call goes
+to Jev (TypeSafe's decision model, through OpenRouter's System One endpoint) as a choice among
+the library's kinds and "uncertain". The question lives in `packages/jobs/decisions/resume-kind.json`.
+Jev's choice is taken when its probability is at least the file's `threshold` (0.8); otherwise
+the application waits for you. The key is `openRouterKey` in service.json. Each exchange, request
+and reply, is kept in `model_decisions` and shown on the application's page.

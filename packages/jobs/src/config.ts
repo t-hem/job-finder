@@ -29,6 +29,8 @@ export type ServiceConfig = {
   browserVisible?:boolean;
   /** Private application bearer token used to spawn agent sessions; never returned to clients. */
   spawnerToken?:string;
+  /** OpenRouter key for Jev, the decision model that settles close calls on the résumé kind; never returned to clients. */
+  openRouterKey?:string;
   /** Only the isolated local development fixture may enable private/loopback import targets. */
   allowPrivateImport?:boolean;
 };
@@ -68,5 +70,7 @@ export function loadServiceConfig(): {dir:string; config:ServiceConfig} {
     throw new Error("Invalid service.json: allowedHosts are bare host names, without a port or scheme");
   if (value.spawnerToken !== undefined && (typeof value.spawnerToken !== "string" || value.spawnerToken.length < 8))
     throw new Error("Invalid service.json: spawnerToken must be the application token (8+ characters)");
+  if (value.openRouterKey !== undefined && (typeof value.openRouterKey !== "string" || value.openRouterKey.length < 8))
+    throw new Error("Invalid service.json: openRouterKey must be an OpenRouter API key");
   return {dir,config:value};
 }

@@ -1,0 +1,30 @@
+{
+  "_about": [
+    "The question Jev is asked when the résumé kind for a posting is a close call: which of the career library's",
+    "résumé kinds fits. <<TITLE>>, <<COMPANY>>, <<DESCRIPTION>> and <<SCORES>> (what the keyword matching found)",
+    "are filled in by the code. criteria: the answers Jev picks from; their names are the résumé kinds the code acts",
+    "on, so keep them (and 'uncertain', which always sends the choice to you). Jev's answer is used when its",
+    "probability for one kind is at least threshold; otherwise the application waits for you to choose."
+  ],
+  "model": "typesafe/jev-1.13",
+  "threshold": 0.8,
+  "state": [
+    "A job posting, and which résumé to send with an application to it.",
+    "",
+    "Title: <<TITLE>>",
+    "Company: <<COMPANY>>",
+    "",
+    "Posting:",
+    "<<DESCRIPTION>>",
+    "",
+    "Keyword matching against the candidate's résumé bullets found (a close call, which is why you are asked):",
+    "<<SCORES>>"
+  ],
+  "instructions": "Which kind of résumé fits this job best: the one whose experience the role is mainly about, judged from the title and the duties rather than from skills listed in passing?",
+  "criteria": {
+    "pega": "A Pega or BPM development role: building applications on the Pega platform (PRPC, case management, decisioning), or another BPM/low-code workflow platform as the main work.",
+    "ai": "An AI engineering role: building with large language models, agents, machine learning systems or AI infrastructure as the main work.",
+    "software": "A general software engineering role: backend, full-stack, platform or application development where neither Pega/BPM nor AI is the main work.",
+    "uncertain": "The posting does not make it clear which of these the role is mainly about, or it is equally several of them."
+  }
+}

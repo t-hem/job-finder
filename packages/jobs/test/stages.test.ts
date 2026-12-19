@@ -545,3 +545,40 @@ test("Start tailors with the recommended kind; the background job starts the nex
   assert.equal(work.waiting[0].kind, "start-failed");
   assert.deepEqual(await autoStart(f.services, () => 1_800_000_000_000 + 10 * 60_000), [], "not again within the interval");
 });
+
+test("a close call goes to Jev: taken at 0.8 or more, else yours; every exchange is kept", async t => {
+  const { decideKind } = await import("../src/jev.js");
+  const f = fixture(t, { applications: 1 });
+  const db = f.services.db;
+  const { applicationId } = f.applications[0]!;
+  const question = { model: "typesafe/jev-test", threshold: 0.8, state: "<<TITLE>> at <<COMPANY>>: <<SCORES>>", instructions: "Which kind?",
+    criteria: { pega: "Pega", ai: "AI", software: "Software", uncertain: "Unclear" } };
+  const reply = (choice: string, p: number) => (async (_url: unknown, init?: RequestInit) => {
+    const sent = JSON.parse(String(init!.body));
+    assert.deepEqual(Object.keys(sent.questions.kind.criteria), ["pega", "software", "uncertain"], "only the library's kinds, and uncertain");
+    assert.ok(!String(init!.body).includes("secret-key"), "the key is never in the stored body");
+    return new Response(JSON.stringify({ model: "typesafe/jev-test", answers: { kind: { type: "choice", choice, probabilities: { [choice]: p }, confidence: p } } }), { status: 200 });
+  }) as typeof fetch;
+  const ask = (send: typeof fetch, key: string | undefined = "secret-key") => decideKind({ db, key, applicationId, kinds: ["pega", "software"], job: { title: "Engineer", company: "Initech", descriptionText: "Body" }, scores: "close", question, send });
+  assert.equal((await ask(reply("software", 0.91))).outcome, "chosen");
+  const hesitant = await ask(reply("pega", 0.62));
+  assert.equal(hesitant.outcome, "unsure");
+  assert.match(hesitant.detail, /leaned pega at 0\.62, below 0\.8/);
+  assert.equal((await ask(reply("uncertain", 0.95))).outcome, "unsure");
+  assert.equal((await ask(reply("ai", 0.95))).outcome, "unsure", "a kind the library lacks is not taken");
+  assert.equal((await ask(reply("software", 0.99), "")).outcome, "unavailable", "no key, no request");
+  const rows = db.prepare("SELECT outcome, choice, probability, response_json FROM model_decisions WHERE application_id=? ORDER BY created_at, rowid").all(applicationId);
+  assert.equal(rows.length, 5);
+  assert.equal(rows[4]!["response_json"], null);
+  const record = (await f.api(`/api/applications/${applicationId}/record`)).body;
+  assert.equal(record.modelDecisions?.length, 5);
+});
+
+test("a title that says Pega means a Pega résumé", async () => {
+  const { adviseTarget } = await import("../src/targets.js");
+  const library = { bullets: () => [], templates: () => [
+    { id: "t1", templateId: "pega", data: { name: "Pega", target: "pega" } }, { id: "t2", templateId: "ai", data: { name: "AI", target: "ai" } }] } as never;
+  const advice = adviseTarget(library, { id: "p", data: { facts: [] } } as never, { title: "Pega + LLM Engineer", descriptionText: "Build agents with LLMs" });
+  assert.equal(advice.recommended, "pega");
+  assert.equal(advice.ambiguous, false);
+});

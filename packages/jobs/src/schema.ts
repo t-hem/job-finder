@@ -48,6 +48,14 @@ CREATE TABLE job_matches (
 );
 CREATE INDEX job_matches_open ON job_matches(state,job_id);`;
 /** PDFs of résumés, made once per résumé text and layout; the file a site receives. */
+/** Each question put to a decision model (Jev) about an application, request and reply as sent and received. */
+export const decisionsTable = `CREATE TABLE model_decisions (
+ id TEXT PRIMARY KEY NOT NULL, application_id TEXT NOT NULL REFERENCES applications(id), question TEXT NOT NULL,
+ model TEXT NOT NULL, request_json TEXT NOT NULL CHECK(json_valid(request_json)),
+ response_json TEXT CHECK(response_json IS NULL OR json_valid(response_json)), http_status INTEGER,
+ choice TEXT, probability REAL, outcome TEXT NOT NULL, detail TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE INDEX model_decisions_application ON model_decisions(application_id, created_at);`;
 export const resumeFilesTable = `CREATE TABLE resume_files (
  hash BLOB PRIMARY KEY NOT NULL CHECK(typeof(hash)='blob' AND length(hash)=32),
  text_hash BLOB NOT NULL REFERENCES resume_texts(hash), layout TEXT NOT NULL,
@@ -206,6 +214,7 @@ ${questionsTable}
 ${scopedAnswersTable}
 ${jobMatchingTables}
 ${resumeFilesTable}
+${decisionsTable}
 CREATE TABLE review_decisions (
  id TEXT PRIMARY KEY NOT NULL, subject_type TEXT NOT NULL, subject_id TEXT NOT NULL, subject_version TEXT NOT NULL,
  decision TEXT NOT NULL CHECK(decision IN('approve','deny','request_changes')), reason TEXT,

@@ -37,6 +37,10 @@ export function adviseTarget(library: Library, profile: ProfileRevision, job: { 
     return { target, templateRevisionId: template.id, templateId: template.templateId, name: template.data.name, eligible: pool.length, matching, skills,
       score: Math.round(((pool.length ? matching / pool.length : 0) + 0.25 * weight) * 1000) / 1000 };
   }).sort((a, b) => b.score - a.score || a.target.localeCompare(b.target));
+  // A title that says Pega means a Pega résumé, whatever else it names (Pega + AI included).
+  const pega = options.find(option => option.target === "pega");
+  if (pega && containsTerm(job.title.toLowerCase(), "pega"))
+    return { options, recommended: "pega", ambiguous: false, reason: `The title names Pega; ${pega.matching} of your ${pega.eligible} usable pega bullets fit this posting` };
   const [best, next] = options;
   if (!best || best.matching === 0) return { options, recommended: null, ambiguous: true, reason: "The posting matches none of the eligible material; choose a target yourself" };
   const ambiguous = Boolean(next && best.score - next.score < 0.1);
