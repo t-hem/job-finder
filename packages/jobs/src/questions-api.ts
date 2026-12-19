@@ -1,3 +1,4 @@
+import { estimateSalary } from "./salary.js";
 import type { FastifyInstance } from "fastify";
 import type { Services } from "./services.js";
 import { QuestionBank, SCOPES, companyKey, type Scope } from "./questions.js";
@@ -49,6 +50,12 @@ export function questionsRoutes(app: FastifyInstance, services: Services): void 
     return { questions: questions.list().map(question => ({ ...question, scoped: questions.scopedAnswers(question.id).filter(entry => entry.scope === question.scope) })),
       // Per-application answers are given on the application's page and counted there.
       unanswered: questions.unansweredCount({ perApplication: false }) };
+  });
+  /** An estimate for a salary question: from postings of the same seniority and kind that state pay. */
+  app.get<{ Params: { id: string } }>("/api/applications/:id/salary-estimate", async req => {
+    const estimate = estimateSalary(services.db, req.params.id, services.now);
+    if (!estimate) throw new AppError("application_missing", "Application not found", 404);
+    return estimate;
   });
   /** One application's own questions (scoped per application), with its answer or why it waits on you. */
   app.get<{ Params: { id: string } }>("/api/applications/:id/questions", async req => {

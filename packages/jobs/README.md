@@ -669,3 +669,13 @@ the library's kinds and "uncertain". The question lives in `packages/jobs/decisi
 Jev's choice is taken when its probability is at least the Jev threshold in Settings (80% by default); otherwise
 the application waits for you. The key is `openRouterKey` in service.json. Each exchange, request
 and reply, is kept in `model_decisions` and shown on the application's page.
+
+### Salary estimates
+
+A pay amount asked of you on an application's page is pre-filled. If the posting states its pay,
+the middle of that range is used. Otherwise it's the median of discovered postings that state pay
+(read once per posting into `posting_pay`) at the same seniority (entry, mid, senior or lead, from
+the title) and of the same kind (pega, ai or software). If there are fewer than five, other
+engineering roles at the same level are used, and that is called out. Postings are never compared
+across levels. The estimate, its middle half, and the closest comparable postings are shown with
+the box.

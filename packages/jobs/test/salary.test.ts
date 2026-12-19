@@ -1,0 +1,31 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { kindOf, levelOf, readPay } from "../src/salary.js";
+
+test("stated pay is read from how postings word it, and company figures are not pay", () => {
+  assert.deepEqual(readPay("US Salary Range $101,000 &mdash; $135,000 USD The salary range"), { low: 101000, high: 135000, period: "year", raw: "$101,000 – $135,000 USD" });
+  assert.equal(readPay("<p>The pay range for this position is $85.00 - $90.00/hr.</p>")!.period, "hour");
+  assert.deepEqual(readPay("Pay range: $80,000 - $102,000")?.high, 102000);
+  assert.equal(readPay("Base pay $120k-$150k per year")!.low, 120000);
+  assert.equal(readPay("iCapital has $1.2 trillion of assets serviced, including $327 billion"), null);
+  assert.equal(readPay("We raised a $100M Series C, valuing the company at $2B. We match up to $2000."), null);
+  assert.equal(readPay("candidates located in Canada is between: $140,000 &mdash; $192,500 CAD"), null);
+  assert.equal(readPay("The salary for this role is $73,600 annually")!.low, 73600);
+});
+
+test("seniority and kind come from the title, so a senior figure is never used for a non-senior role", () => {
+  assert.equal(levelOf("Pega Developer").level, "mid");
+  assert.equal(levelOf("Sr. Pega Developer").level, "senior");
+  assert.equal(levelOf("Senior Software Engineer").level, "senior");
+  assert.equal(levelOf("Pega Lead System Architect").level, "lead");
+  assert.equal(levelOf("Staff Engineer, AI").level, "lead");
+  assert.equal(levelOf("Associate Software Engineer-Hire-to-Train Program (Pega)").level, "entry");
+  assert.equal(levelOf("Software Engineer I").level, "entry");
+  assert.equal(levelOf("Pega Developer - Assistant Vice President").level, "senior");
+  assert.equal(levelOf("Software Engineer II").level, "mid");
+  assert.equal(levelOf("Software Engineer III").level, "senior");
+  assert.equal(kindOf("Pega + LLM Engineer"), "pega");
+  assert.equal(kindOf("Machine Learning Engineer"), "ai");
+  assert.equal(kindOf("Backend Developer"), "software");
+  assert.equal(kindOf("Account Executive"), null);
+});

@@ -56,6 +56,11 @@ export const decisionsTable = `CREATE TABLE model_decisions (
  choice TEXT, probability REAL, outcome TEXT NOT NULL, detail TEXT NOT NULL, created_at TEXT NOT NULL
 );
 CREATE INDEX model_decisions_application ON model_decisions(application_id, created_at);`;
+/** The pay each posting states, read from its text (null when none); a cache, read again when the reader changes. */
+export const postingPayTable = `CREATE TABLE posting_pay (
+ job_id TEXT PRIMARY KEY NOT NULL REFERENCES jobs(id), low REAL, high REAL, period TEXT, raw TEXT,
+ reader_version INTEGER NOT NULL, read_at TEXT NOT NULL
+);`;
 export const resumeFilesTable = `CREATE TABLE resume_files (
  hash BLOB PRIMARY KEY NOT NULL CHECK(typeof(hash)='blob' AND length(hash)=32),
  text_hash BLOB NOT NULL REFERENCES resume_texts(hash), layout TEXT NOT NULL,
@@ -215,6 +220,7 @@ ${scopedAnswersTable}
 ${jobMatchingTables}
 ${resumeFilesTable}
 ${decisionsTable}
+${postingPayTable}
 CREATE TABLE review_decisions (
  id TEXT PRIMARY KEY NOT NULL, subject_type TEXT NOT NULL, subject_id TEXT NOT NULL, subject_version TEXT NOT NULL,
  decision TEXT NOT NULL CHECK(decision IN('approve','deny','request_changes')), reason TEXT,

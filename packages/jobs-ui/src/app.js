@@ -313,6 +313,23 @@ function historyView(rows) {
  * revealed a new question) and the filled page and answers as they were then. The fill waiting
  * for your approval is shown in full under Waiting on you, so here it is only named.
  */
+const usd = value => value == null ? '—' : `$${Math.round(value).toLocaleString('en-US')}`;
+const payText = pay => `${usd(pay.low)}${pay.high !== pay.low ? `–${usd(pay.high)}` : ''}${pay.period === 'hour' ? '/hr' : ''}`;
+/** Where a pre-filled salary came from: this posting's stated pay, or comparable postings. */
+function salaryEstimate(estimate) {
+  const level = `${estimate.level} level (${estimate.levelWhy})`;
+  if (estimate.stated) return h('div', { class: 'estimate' }, h('strong', {}, `Pre-filled ${usd(estimate.suggestion)}`), ` — the middle of this posting's own stated pay, ${payText(estimate.stated)}.`);
+  if (!estimate.count) return h('div', { class: 'estimate' }, `No estimate: no ${level} postings with stated pay yet.`);
+  return h('div', { class: 'estimate' },
+    h('div', {}, h('strong', {}, `Pre-filled ${usd(estimate.suggestion)}`), ` — the median of ${estimate.count} ${estimate.basis} that state pay; the middle half is ${usd(estimate.p25)}–${usd(estimate.p75)} a year. This job reads as ${level}${estimate.kind ? `, a ${estimate.kind} role` : ''}.`),
+    estimate.widened ? h('div', { class: 'warn-text' }, 'Few postings of this kind at this level, so other engineering roles at the same level are included. Check it.') : null,
+    h('details', {}, h('summary', {}, `The closest ${estimate.examples.length} of them`),
+      table(['Company', 'Role', 'Location', 'Stated pay'], estimate.examples.map(example => h('tr', {},
+        h('td', {}, example.company), h('td', {}, example.applicationId ? h('a', { href: `#/app/${example.applicationId}` }, example.title) : example.title),
+        h('td', { class: 'muted' }, example.location ?? ''), h('td', { class: 'nowrap' }, payText(example)))))),
+    h('div', { class: 'muted' }, 'Hourly pay counts as 2,080 hours a year. Change the amount before saving if it is not what you want.'));
+}
+
 /** Close calls on the résumé kind put to Jev: the outcome, then the request and reply as exchanged. */
 function kindDecisions(record) {
   const rows = record.modelDecisions ?? [];
@@ -362,6 +379,9 @@ async function applicationPage(id) {
   ]);
   const own = (await api(`/api/applications/${id}/questions`).catch(() => ({ questions: [] }))).questions;
   const ownWaiting = own.filter(question => waitsOnYou(question.entry));
+  // A pay amount asked of you: pre-filled with an estimate, shown with where it came from.
+  const isAmount = question => MONEY.test(question.question) && !question.options.length;
+  const estimate = ownWaiting.some(isAmount) ? await api(`/api/applications/${id}/salary-estimate`).catch(() => null) : null;
   // Which kind of résumé to build: the recommendation is preselected, the choice is yours.
   const targetSelect = h('select', {}, advice.options.map(option => h('option', { value: option.target, selected: option.target === advice.recommended || undefined },
     `${option.target}${option.target === advice.recommended ? ' (recommended)' : ''} — ${option.matching}/${option.eligible} bullets match`)));
@@ -421,10 +441,12 @@ async function applicationPage(id) {
         entry.kind === 'questions' && ownWaiting.length ? h('div', { class: 'card' },
           h('p', {}, 'For this application (it carries on by itself once they are in):'),
           ownWaiting.map(question => {
-            const editor = answerEditor({ ...question, id: `own-${question.id}`, answer: null });
+            const amount = isAmount(question) && estimate?.suggestion ? estimate.suggestion : null;
+            const editor = answerEditor({ ...question, id: `own-${question.id}`, answer: amount === null ? null : String(amount) });
             const kind = question.options.length ? `${question.answerType} · choose from ${question.options.length} (${question.options.slice(0, 3).join(', ')}${question.options.length > 3 ? ', …' : ''})` : question.answerType;
             return h('div', { class: 'scoped unanswered' }, h('div', {}, h('strong', {}, question.question), ' ', h('span', { class: 'muted' }, `· ${kind}`)),
-              h('div', { class: 'muted' }, `Agent: ${question.entry.declined}`), editor.el,
+              h('div', { class: 'muted' }, `Agent: ${question.entry.declined}`),
+              isAmount(question) && estimate ? salaryEstimate(estimate) : null, editor.el,
               h('button', { class: 'primary', onclick: () => void act('Answer saved', () => api(`/api/questions/${question.id}/answer`, { answer: editor.read(), scopeKey: id }, 'PUT')) }, 'Save'));
           })) : null,
         entry.kind === 'questions' ? h('a', { href: '#/answers' }, ownWaiting.length ? 'Any others (for every application or this company) are on the Answers page' : 'Answer them (it carries on by itself once they are in)') : null,

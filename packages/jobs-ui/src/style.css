@@ -62,3 +62,6 @@ td.nowrap { white-space: nowrap; }
 .money-warning { border: 2px solid #c62828; background: #fdecea; color: #8e0000; padding: .6rem .8rem; border-radius: 6px; margin-bottom: .8rem; }
 .money-warning ul { margin: .3rem 0 0 1.2rem; }
 tr.money-flag td { background: #fdecea; color: #8e0000; font-weight: 600; }
+
+.estimate { border-left: 3px solid #1565c0; background: #eef4fc; padding: .4rem .6rem; margin: .4rem 0; }
+.warn-text { color: #8e0000; font-weight: 600; }
