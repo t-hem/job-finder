@@ -360,6 +360,8 @@ async function applicationPage(id) {
     api(`/api/work/${id}`), api(`/api/applications/${id}/record`), api(`/api/applications/${id}/package`), api('/api/application-adapters'), api('/api/settings'),
     api(`/api/work/${id}/targets`).catch(() => ({ options: [], recommended: null, ambiguous: true, reason: '' })),
   ]);
+  const own = (await api(`/api/applications/${id}/questions`).catch(() => ({ questions: [] }))).questions;
+  const ownWaiting = own.filter(question => waitsOnYou(question.entry));
   // Which kind of résumé to build: the recommendation is preselected, the choice is yours.
   const targetSelect = h('select', {}, advice.options.map(option => h('option', { value: option.target, selected: option.target === advice.recommended || undefined },
     `${option.target}${option.target === advice.recommended ? ' (recommended)' : ''} — ${option.matching}/${option.eligible} bullets match`)));
@@ -416,7 +418,14 @@ async function applicationPage(id) {
 
     item.waiting.length ? h('div', { class: 'card attention' }, h('h3', {}, 'Waiting on you'),
       item.waiting.map(entry => h('div', { class: 'row' }, pill(entry.kind.replace('-', ' '), 'warn'), entry.detail,
-        entry.kind === 'questions' ? h('a', { href: '#/answers' }, 'Answer them (it carries on by itself once they are in)') : null,
+        entry.kind === 'questions' && ownWaiting.length ? h('div', { class: 'card' },
+          h('p', {}, 'For this application (it carries on by itself once they are in):'),
+          ownWaiting.map(question => {
+            const editor = answerEditor({ ...question, id: `own-${question.id}`, answer: null });
+            return h('div', { class: 'scoped unanswered' }, h('div', {}, h('strong', {}, question.question), ' ', h('span', { class: 'muted' }, question.entry.declined)), editor.el,
+              h('button', { class: 'primary', onclick: () => void act('Answer saved', () => api(`/api/questions/${question.id}/answer`, { answer: editor.read(), scopeKey: id }, 'PUT')) }, 'Save'));
+          })) : null,
+        entry.kind === 'questions' ? h('a', { href: '#/answers' }, ownWaiting.length ? 'Any others (for every application or this company) are on the Answers page' : 'Answer them (it carries on by itself once they are in)') : null,
         entry.kind === 'questions' && entry.found ? h('div', { class: 'card' },
           h('p', {}, pill('new question found', 'warn'), ` While filling the form (${when(entry.found.at)}), an answer revealed: `, h('strong', {}, entry.found.questions.join('; ')),
             '. Once it is answered the form is filled again, with new screenshots.'),
@@ -532,14 +541,23 @@ function answerSource(source) {
  * The filled application as you approve it: the page as the browser left it (top to bottom),
  * every question with the answer put in and where it came from, and the file uploaded.
  */
+/** Anything about money expected or offered: salary, pay, rate, compensation, however the form words it. */
+const MONEY = /salar|compensat|remunerat|\bwages?\b|\bpay\b|\bpaid\b|pay ?rate|(hourly|daily|day|bill|billing|desired|expected|target) rate|\bOTE\b|on.target earn|earnings?|\bincome\b|\bstipend|\bbonus|\bequity\b|\$|\busd\b|per (hour|year|annum)|\bannual (base|pay|amount)|expectations? .*(money|financial)/i;
+/** An answer you gave yourself (in the answer bank); anything else was filled in for you. */
+const yours = source => source?.kind === 'bank' && (source.scope === 'everywhere' || source.answeredBy === 'you');
+
 function filledApplication(manifest, resumeId) {
   const values = new Map((manifest.filled ?? []).map(entry => [entry.field, entry.value]));
   const uploads = manifest.uploads ?? [];
+  // Money answers you did not give yourself: called out in red above everything else.
+  const money = (manifest.fields ?? []).filter(field => field.type !== 'file' && MONEY.test(`${field.label ?? ''} ${field.name}`)
+    && (values.get(field.name) ?? '') !== '' && !yours(manifest.answerSources?.[field.name]));
   const rows = (manifest.fields ?? []).map(field => {
     // A file field shows only what was uploaded to it.
     const value = field.type === 'file' ? (uploads.find(upload => upload.field === field.name)?.filename ?? '') : (values.get(field.name) ?? '');
     const empty = value === '';
-    return h('tr', { class: empty && field.required ? 'needs-you' : '' },
+    const flagged = money.includes(field);
+    return h('tr', { class: flagged ? 'money-flag' : empty && field.required ? 'needs-you' : '' },
       h('td', {}, field.label || field.name, field.required ? h('span', { class: 'required', title: 'Required' }, ' *') : null),
       h('td', {}, empty ? h('span', { class: 'muted' }, field.required ? 'not filled' : '—') : value,
         field.type === 'file' && resumeId && !empty ? [' ', h('a', { href: `/api/resumes/${resumeId}/pdf`, target: '_blank', rel: 'noopener' }, 'View PDF')] : null),
@@ -547,6 +565,9 @@ function filledApplication(manifest, resumeId) {
   });
   const shots = manifest.formScreenshots ?? [];
   return h('div', { class: 'card' },
+    money.length ? h('div', { class: 'money-warning' }, h('strong', {}, `⚠ Salary / pay filled in automatically (${money.length}) — check before approving`),
+      h('ul', {}, money.map(field => h('li', {}, h('strong', {}, field.label || field.name), ': ', values.get(field.name),
+        h('span', {}, ` (${answerSource(manifest.answerSources?.[field.name]) || 'no source recorded'})`))))) : null,
     h('p', {}, h('a', { href: manifest.finalUrl || manifest.formUrl, target: '_blank', rel: 'noopener noreferrer' }, 'The form'), h('span', { class: 'muted' }, ` · filled ${when(manifest.preparedAt)} · ${rows.length} question(s)`)),
     shots.length ? h('details', { open: true }, h('summary', {}, `The filled page (${shots.length} screenshot${shots.length === 1 ? '' : 's'}, top to bottom)`),
       shots.map((hash, index) => formImage(hash, `Part ${index + 1} of ${shots.length}`)))
@@ -850,6 +871,9 @@ async function answersPage() {
     } else {
       const entries = answersView === 'needed' ? question.scoped.filter(waitsOnYou) : question.scoped;
       answerCell = entries.length ? entries.map((entry, i) => {
+        if (question.scope === 'application' && waitsOnYou(entry)) return h('div', { class: 'scoped unanswered' },
+          h('div', {}, h('strong', {}, entry.label || entry.scopeKey), ' ', h('span', { class: 'muted' }, `waiting on you: ${entry.declined}`)),
+          h('a', { href: `#/app/${entry.scopeKey}` }, 'Answer it on the application\'s page'));
         const editor = answerEditor({ ...question, id: `${question.id}-${i}`, answer: entry.answer });
         const status = entry.answer !== null ? `answered by ${entry.answeredBy === 'agent' ? 'the agent' : entry.answeredBy}`
           : entry.declined !== null ? `waiting on you: ${entry.declined}` : 'waiting on the answering agent';
@@ -872,7 +896,7 @@ async function answersPage() {
   return [
     h('h1', {}, 'Answers'),
     h('p', { class: 'muted' }, 'Every question an application form has asked. Forms are filled from here. A question a form asks that is not here yet is added unanswered, and an application that needs it waits, then carries on by itself once it is answered (while jobs are enabled and not paused). The same question shown differently on another site (a dropdown instead of buttons, say) is a separate entry.'),
-    h('p', { class: 'muted' }, 'Each question has a scope. One that holds everywhere (your notice period) is answered once. One per company ("Why do you want to work here?") or per application (a question about the posting itself) is answered by the answering agent first, for that company or application; what it declines waits for you here and is counted in the badge. A new question gets its scope from its wording; change it if it is wrong.'),
+    h('p', { class: 'muted' }, 'Each question has a scope. One that holds everywhere (your notice period) is answered once. One per company ("Why do you want to work here?") or per application (a question about the posting itself) is answered by the answering agent first, for that company or application; what it declines waits for you, here for a company and on the application\'s own page for an application. A new question gets its scope from its wording; change it if it is wrong.'),
     h('div', { class: 'tabs' },
       h('button', { class: answersView === 'needed' ? 'active' : '', onclick: () => setView('needed') }, `Needs an answer (${unanswered})`),
       h('button', { class: answersView === 'all' ? 'active' : '', onclick: () => setView('all') }, `All (${questions.length})`)),

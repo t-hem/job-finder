@@ -117,10 +117,10 @@ export class QuestionBank {
    * What is waiting on you: questions that hold everywhere and have no answer, plus each
    * company's or application's answer the answering agent declined (or could not be asked for).
    */
-  unansweredCount(): number {
+  unansweredCount(options: { perApplication?: boolean } = {}): number {
     const everywhere = Number((this.db.prepare("SELECT count(*) AS n FROM questions WHERE answer_json IS NULL AND scope='everywhere'").get() as Record<string, unknown>)["n"]);
     const scoped = Number((this.db.prepare(`SELECT count(*) AS n FROM scoped_answers s JOIN questions q ON q.id=s.question_id AND q.scope=s.scope
-      WHERE s.answer_json IS NULL AND s.declined IS NOT NULL`).get() as Record<string, unknown>)["n"]);
+      WHERE s.answer_json IS NULL AND s.declined IS NOT NULL${options.perApplication === false ? " AND s.scope!='application'" : ""}`).get() as Record<string, unknown>)["n"]);
     return everywhere + scoped;
   }
   /** Every per-company or per-application answer a question has, newest first. */

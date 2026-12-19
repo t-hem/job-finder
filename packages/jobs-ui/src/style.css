@@ -57,3 +57,8 @@ tr.unanswered td:first-child { box-shadow: inset 3px 0 #c2410c; }
 td.nowrap { white-space: nowrap; }
 .form-shot img { width: 100%; max-width: 60rem; border: 1px solid #2c333e; border-radius: 5px; margin: 6px 0; display: block; }
 .required { color: #e0a04a; }
+
+/* Money answers filled in for you: hard to miss when approving. */
+.money-warning { border: 2px solid #c62828; background: #fdecea; color: #8e0000; padding: .6rem .8rem; border-radius: 6px; margin-bottom: .8rem; }
+.money-warning ul { margin: .3rem 0 0 1.2rem; }
+tr.money-flag td { background: #fdecea; color: #8e0000; font-weight: 600; }

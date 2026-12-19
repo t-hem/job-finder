@@ -47,7 +47,16 @@ export function questionsRoutes(app: FastifyInstance, services: Services): void 
   app.get("/api/questions", async () => {
     const questions = bank();
     return { questions: questions.list().map(question => ({ ...question, scoped: questions.scopedAnswers(question.id).filter(entry => entry.scope === question.scope) })),
-      unanswered: questions.unansweredCount() };
+      // Per-application answers are given on the application's page and counted there.
+      unanswered: questions.unansweredCount({ perApplication: false }) };
+  });
+  /** One application's own questions (scoped per application), with its answer or why it waits on you. */
+  app.get<{ Params: { id: string } }>("/api/applications/:id/questions", async req => {
+    const questions = bank();
+    return { questions: questions.list().filter(question => question.scope === "application").flatMap(question => {
+      const entry = questions.scopedAnswer(question.id, "application", req.params.id);
+      return entry ? [{ id: question.id, question: question.question, answerType: question.answerType, options: question.options, entry }] : [];
+    }) };
   });
   app.put<{ Params: { id: string }; Body: { scope: Scope } }>("/api/questions/:id/scope", {
     schema: { body: { type: "object", additionalProperties: false, required: ["scope"], properties: { scope: { enum: [...SCOPES] } } } },

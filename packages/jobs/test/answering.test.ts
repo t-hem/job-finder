@@ -163,6 +163,10 @@ test("what the agent declines waits for you, per application, and you answer it 
   assert.equal(f.store.db.prepare("SELECT block_reason FROM applications WHERE id=?").get(applicationId)!.block_reason!.toString().startsWith("unanswered_questions:"), true);
   const declined = f.bank.scopedAnswer(trap, "application", applicationId)!;
   assert.equal(declined.declined, "The first written answer does not start with the phrase");
+  // Asked on the application's page, not counted in the Answers badge.
+  const own = await f.request(`/api/applications/${applicationId}/questions`, "GET");
+  assert.deepEqual(own.body.questions.map((question: { id: number; entry: { declined: string } }) => [question.id, question.entry.declined]), [[trap, "The first written answer does not start with the phrase"]]);
+  assert.equal((await f.request("/api/questions", "GET")).body.unanswered, 0);
 
   const answered = await f.request(`/api/questions/${trap}/answer`, "PUT", { answer: "No", scopeKey: applicationId });
   assert.equal(answered.status, 200, JSON.stringify(answered.body));
