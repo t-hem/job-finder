@@ -319,7 +319,7 @@ function kindDecisions(record) {
   if (!rows.length) return null;
   const parse = text => { try { return JSON.parse(text); } catch { return text; } };
   return [h('h2', {}, 'Résumé kind: Jev'),
-    h('p', { class: 'muted' }, 'A close call on the kind of résumé goes to Jev, a decision model. Its choice is taken at 0.80 or more; below that, or "uncertain", the choice is yours.'),
+    h('p', { class: 'muted' }, 'A close call on the kind of résumé goes to Jev, a decision model. Its choice is taken at or above the Jev threshold in Settings (80% by default); below that, or "uncertain", the choice is yours.'),
     rows.map(row => h('details', { open: row === rows.at(-1) || undefined },
       h('summary', {}, when(row.created_at), ' ', pill(row.outcome, row.outcome === 'chosen' ? 'good' : 'warn'), ' ', row.detail),
       h('div', { class: 'row' }, h('strong', {}, 'Request'), ` ${row.model}`), json(parse(row.request_json)),
@@ -933,6 +933,7 @@ async function settingsPage() {
     h('div', { class: 'row' },
       text(value.autoStart, 'perRun', 'Start', { type: 'number', min: 0, max: 100, size: 4, placeholder: '0' }),
       text(value.autoStart, 'everyMinutes', 'jobs every (minutes; 0 jobs = off)', { type: 'number', min: 5, max: 1440, size: 5, placeholder: '30' })),
+    text(value, 'jevThresholdPercent', 'Jev threshold (%): on a close call about the résumé kind (no Pega in the title), Jev\'s pick is used at or above this; below it, the choice is yours', { type: 'number', min: 50, max: 100, size: 4, placeholder: '80' }),
     h('h2', {}, 'Agents'),
     h('label', {}, 'Provider ', h('select', { onchange: e => { value.spawner.provider = e.target.value; } },
       ['switchboard', 'manual'].concat(value.spawner.provider && !['switchboard', 'manual'].includes(value.spawner.provider) ? [value.spawner.provider] : [])

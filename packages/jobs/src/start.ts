@@ -60,7 +60,7 @@ export async function startApplication(deps: StartDeps, applicationId: string, i
     jev = await decideKind({ db, key: deps.config.openRouterKey, applicationId, kinds: advice.options.map(option => option.target),
       job: { title: String(application["title"]), company: String(application["company"]), descriptionText: String(snapshot["description_text"]) },
       scores: advice.options.map(option => `${option.target}: ${option.matching} of ${option.eligible} bullets match${option.skills.length ? `; names ${option.skills.join(", ")}` : ""}`).join("\n") + `\n${advice.reason}`,
-      now, ...(deps.jevFetch ? { send: deps.jevFetch } : {}) });
+      now, threshold: (deps.store.current().value.jevThresholdPercent ?? 80) / 100, ...(deps.jevFetch ? { send: deps.jevFetch } : {}) });
     if (jev.outcome === "chosen") target = jev.choice;
   }
   const time = new Date(now()).toISOString();

@@ -551,7 +551,7 @@ test("a close call goes to Jev: taken at 0.8 or more, else yours; every exchange
   const f = fixture(t, { applications: 1 });
   const db = f.services.db;
   const { applicationId } = f.applications[0]!;
-  const question = { model: "typesafe/jev-test", threshold: 0.8, state: "<<TITLE>> at <<COMPANY>>: <<SCORES>>", instructions: "Which kind?",
+  const question = { model: "typesafe/jev-test", state: "<<TITLE>> at <<COMPANY>>: <<SCORES>>", instructions: "Which kind?",
     criteria: { pega: "Pega", ai: "AI", software: "Software", uncertain: "Unclear" } };
   const reply = (choice: string, p: number) => (async (_url: unknown, init?: RequestInit) => {
     const sent = JSON.parse(String(init!.body));

@@ -13,7 +13,8 @@ import { paced } from "./adapters/spawner.js";
 export const JEV_ENDPOINT = "https://openrouter.ai/api/v1/systemone";
 const QUESTION_FILE = fileURLToPath(new URL("../decisions/resume-kind.json", import.meta.url));
 
-type KindQuestion = { model: string; threshold: number; state: string[] | string; instructions: string; criteria: Record<string, string> };
+export const DEFAULT_JEV_THRESHOLD = 0.8;
+type KindQuestion = { model: string; state: string[] | string; instructions: string; criteria: Record<string, string> };
 export type KindDecision = { id: string; choice: string | null; probability: number | null; outcome: "chosen" | "unsure" | "unavailable"; detail: string };
 
 const lines = (value: string[] | string) => Array.isArray(value) ? value.join("\n") : value;
@@ -25,12 +26,13 @@ export function loadKindQuestion(file = QUESTION_FILE): KindQuestion {
 
 export async function decideKind(input: {
   db: DatabaseSync; key: string | undefined; applicationId: string; kinds: string[];
-  job: { title: string; company: string; descriptionText: string }; scores: string;
+  job: { title: string; company: string; descriptionText: string }; scores: string; /** From Settings; 0.8 when absent. */ threshold?: number;
   now?: () => number; send?: typeof fetch; question?: KindQuestion;
 }): Promise<KindDecision> {
   const { db, applicationId } = input;
   const now = input.now ?? Date.now, send = input.send ?? fetch;
   const spec = input.question ?? loadKindQuestion();
+  const threshold = input.threshold ?? DEFAULT_JEV_THRESHOLD;
   // Only the kinds this library has, and "uncertain".
   const criteria = Object.fromEntries(Object.entries(spec.criteria).filter(([name]) => name === "uncertain" || input.kinds.includes(name)));
   const request = {
@@ -67,7 +69,7 @@ export async function decideKind(input: {
   const shown = probability === null ? "no probability" : probability.toFixed(2);
   if (choice === "uncertain" || !input.kinds.includes(choice))
     return record("unsure", `Jev answered ${choice} (${shown})`, { response: payload, status: response.status, choice, probability });
-  if (probability === null || probability < spec.threshold)
-    return record("unsure", `Jev leaned ${choice} at ${shown}, below ${spec.threshold}`, { response: payload, status: response.status, choice, probability });
+  if (probability === null || probability < threshold)
+    return record("unsure", `Jev leaned ${choice} at ${shown}, below ${threshold}`, { response: payload, status: response.status, choice, probability });
   return record("chosen", `Jev chose ${choice} at ${shown}`, { response: payload, status: response.status, choice, probability });
 }

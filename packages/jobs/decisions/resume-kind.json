@@ -4,10 +4,9 @@
     "résumé kinds fits. <<TITLE>>, <<COMPANY>>, <<DESCRIPTION>> and <<SCORES>> (what the keyword matching found)",
     "are filled in by the code. criteria: the answers Jev picks from; their names are the résumé kinds the code acts",
     "on, so keep them (and 'uncertain', which always sends the choice to you). Jev's answer is used when its",
-    "probability for one kind is at least threshold; otherwise the application waits for you to choose."
+    "probability for one kind is at least the threshold set in Settings (80% by default); otherwise the application waits for you to choose."
   ],
   "model": "typesafe/jev-1.13",
-  "threshold": 0.8,
   "state": [
     "A job posting, and which résumé to send with an application to it.",
     "",

@@ -27,6 +27,8 @@ export type Settings = {
   perStaffingFirm?: number;
   /** Start the next `perRun` jobs at the top of the queue every `everyMinutes` (capture, then tailor). Off when absent or 0. */
   autoStart?: { perRun: number; everyMinutes: number };
+  /** Jev's answer on a close call is taken when its probability is at least this (percent). Default 80. */
+  jevThresholdPercent?: number;
 };
 export const defaultSettings = (): Settings => ({
   schemaVersion: 1, enabled: false, paused: true, mode: "draft",
@@ -53,7 +55,8 @@ export const settingsSchema = object({
   perCompany:{type:"integer",minimum:1,maximum:100},
   perStaffingFirm:{type:"integer",minimum:1,maximum:500},
   autoStart: object({ perRun:{type:"integer",minimum:0,maximum:100}, everyMinutes:{type:"integer",minimum:5,maximum:1440} }),
-}, ["perCompany", "perStaffingFirm", "autoStart"]);
+  jevThresholdPercent: {type:"integer",minimum:50,maximum:100},
+}, ["perCompany", "perStaffingFirm", "autoStart", "jevThresholdPercent"]);
 export const settingsUpdateSchema = object({
   expectedRevision:{type:"integer",minimum:1}, value:settingsSchema,
 });
