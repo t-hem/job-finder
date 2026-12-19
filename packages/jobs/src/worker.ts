@@ -2,6 +2,7 @@ import { isReadOnly } from "./health.js";
 import type { SchedulerLease } from "./lease.js";
 import type { Services } from "./services.js";
 import { continueAfterAnswering } from "./answering.js";
+import { continueAnswered } from "./questions-api.js";
 import { prepareSelected } from "./applications-api.js";
 import { autoStart } from "./start.js";
 import { rebalanceNow } from "./priority.js";
@@ -59,7 +60,9 @@ export class JobsWorker {
       // Applications whose answering stage finished are prepared again, one pass at a time.
       // and applications whose résumé was just selected are prepared with it.
       // Starting the next jobs in the queue (when switched on) runs with them: captures use the browser.
-      if (!this.continuing) this.continuing = continueAfterAnswering(this.services).then(() => prepareSelected(this.services, this.now)).then(() => autoStart(this.services, this.now))
+      if (!this.continuing) this.continuing = continueAfterAnswering(this.services)
+        // Forms waiting on the bank, rechecked every cycle too (not only when an answer is saved).
+        .then(() => continueAnswered(this.services)).then(() => prepareSelected(this.services, this.now)).then(() => autoStart(this.services, this.now))
         .catch(error => console.error("[answering]", error)).finally(() => { this.continuing = null; });
       if (!this.discovery && this.now() - this.lastDiscovery >= this.discoveryMs) {
         this.lastDiscovery = this.now();

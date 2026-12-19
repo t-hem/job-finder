@@ -239,3 +239,16 @@ test("a question first seen as free text takes its choices when a form lists the
     assert.equal(bank.list().filter(question => question.question === "Please identify your race").length, 1);
   } finally { store.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("a question rescoped while a form waits on it sends the form to be filled again", async t => {
+  const f = fixture(t);
+  const notice = f.bank.add({ question: "Notice period", answerType: "text" }).question.id;
+  const need = { questionId: notice, scope: "everywhere" as const, scopeKey: null };
+  assert.equal(f.bank.isAnswered(need), false, "waiting on an answer everywhere");
+  f.bank.setScope(notice, "application");
+  assert.equal(f.bank.isAnswered(need), true, "no longer answerable as recorded: filled again, where it is asked per application");
+  f.bank.setScope(notice, "everywhere");
+  assert.equal(f.bank.isAnswered(need), false);
+  f.bank.answer(notice, "One month");
+  assert.equal(f.bank.isAnswered(need), true);
+});

@@ -422,7 +422,9 @@ async function applicationPage(id) {
           h('p', {}, 'For this application (it carries on by itself once they are in):'),
           ownWaiting.map(question => {
             const editor = answerEditor({ ...question, id: `own-${question.id}`, answer: null });
-            return h('div', { class: 'scoped unanswered' }, h('div', {}, h('strong', {}, question.question), ' ', h('span', { class: 'muted' }, question.entry.declined)), editor.el,
+            const kind = question.options.length ? `${question.answerType} · choose from ${question.options.length} (${question.options.slice(0, 3).join(', ')}${question.options.length > 3 ? ', …' : ''})` : question.answerType;
+            return h('div', { class: 'scoped unanswered' }, h('div', {}, h('strong', {}, question.question), ' ', h('span', { class: 'muted' }, `· ${kind}`)),
+              h('div', { class: 'muted' }, `Agent: ${question.entry.declined}`), editor.el,
               h('button', { class: 'primary', onclick: () => void act('Answer saved', () => api(`/api/questions/${question.id}/answer`, { answer: editor.read(), scopeKey: id }, 'PUT')) }, 'Save'));
           })) : null,
         entry.kind === 'questions' ? h('a', { href: '#/answers' }, ownWaiting.length ? 'Any others (for every application or this company) are on the Answers page' : 'Answer them (it carries on by itself once they are in)') : null,

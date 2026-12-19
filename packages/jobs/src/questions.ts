@@ -142,12 +142,11 @@ export class QuestionBank {
   isAnswered(need: { questionId: number; scope?: Scope; scopeKey?: string | null }): boolean {
     const question = this.get(need.questionId);
     if (!question) return true; // removed: the next preparation asks again if it is still there
-    // A scope changed since: answered only if the question is answered as it is scoped now.
-    if (!need.scope || need.scope === "everywhere" || need.scopeKey == null || question.scope !== need.scope) {
-      return question.scope === "everywhere" ? question.answer !== null : need.scope === question.scope && need.scopeKey != null
-        && this.scopedAnswer(question.id, question.scope, need.scopeKey)?.answer != null;
-    }
-    return this.scopedAnswer(question.id, question.scope, need.scopeKey)?.answer != null;
+    // Its scope changed since the wait began: the form is filled again, which asks it as it is
+    // scoped now (the answering agent first, then you, on the application's page or Answers).
+    if ((need.scope ?? "everywhere") !== question.scope) return true;
+    if (question.scope === "everywhere") return question.answer !== null;
+    return need.scopeKey != null && this.scopedAnswer(question.id, question.scope, need.scopeKey)?.answer != null;
   }
   setScope(id: number, scope: Scope): Question {
     const current = this.get(id);
