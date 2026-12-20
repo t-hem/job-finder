@@ -880,8 +880,30 @@ const SCOPES = [['everywhere', 'Everywhere'], ['company', 'Per company'], ['appl
 const waitsOnYou = entry => entry.answer === null && entry.declined !== null;
 const needsYou = question => question.scope === 'everywhere' ? question.answer === null : question.scoped.some(waitsOnYou);
 
+/** Two overlapping pages: the usual "copy" icon. */
+const COPY_ICON = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+async function copyText(value) {
+  try { await navigator.clipboard.writeText(value); }
+  catch {
+    // Without a secure context (an http address other than localhost) the clipboard API is missing.
+    const area = h('textarea', {}, value); document.body.append(area); area.select();
+    const ok = document.execCommand('copy'); area.remove();
+    if (!ok) return toast('Could not copy; select the text instead', true);
+  }
+  toast('Copied');
+}
+/** Settings → Quick copy: what you paste into forms often, each with a copy button. */
+function quickCopy(items) {
+  if (!items.length) return null;
+  return h('div', { class: 'quick-copy' }, items.map(item => {
+    const button = h('button', { class: 'icon', title: `Copy ${item.label}`, 'aria-label': `Copy ${item.label}`, onclick: () => void copyText(item.value) });
+    button.innerHTML = COPY_ICON;
+    return h('div', { class: 'row' }, h('span', { class: 'muted' }, item.label), /^https?:\/\//.test(item.value) ? h('a', { href: item.value, target: '_blank', rel: 'noopener' }, item.value) : h('span', {}, item.value), button);
+  }));
+}
+
 async function answersPage() {
-  const { questions, unanswered } = await api('/api/questions');
+  const [{ questions, unanswered }, settings] = await Promise.all([api('/api/questions'), api('/api/settings')]);
   const shown = answersView === 'needed' ? questions.filter(needsYou) : questions;
   const setView = view => { answersView = view; sessionStorage.setItem('jobs.answersView', view); void render(); };
   const rows = shown.map(question => {
@@ -924,6 +946,7 @@ async function answersPage() {
     h('h1', {}, 'Answers'),
     h('p', { class: 'muted' }, 'Every question an application form has asked. Forms are filled from here. A question a form asks that is not here yet is added unanswered, and an application that needs it waits, then carries on by itself once it is answered (while jobs are enabled and not paused). The same question shown differently on another site (a dropdown instead of buttons, say) is a separate entry.'),
     h('p', { class: 'muted' }, 'Each question has a scope. One that holds everywhere (your notice period) is answered once. One per company ("Why do you want to work here?") or per application (a question about the posting itself) is answered by the answering agent first, for that company or application; what it declines waits for you, here for a company and on the application\'s own page for an application. A new question gets its scope from its wording; change it if it is wrong.'),
+    quickCopy(settings.value.quickCopy ?? []),
     h('div', { class: 'tabs' },
       h('button', { class: answersView === 'needed' ? 'active' : '', onclick: () => setView('needed') }, `Needs an answer (${unanswered})`),
       h('button', { class: answersView === 'all' ? 'active' : '', onclick: () => setView('all') }, `All (${questions.length})`)),
@@ -985,6 +1008,15 @@ async function settingsPage() {
       text(value.autoStart, 'perRun', 'Start', { type: 'number', min: 0, max: 100, size: 4, placeholder: '0' }),
       text(value.autoStart, 'everyMinutes', 'jobs every (minutes; 0 jobs = off)', { type: 'number', min: 5, max: 1440, size: 5, placeholder: '30' })),
     text(value, 'jevThresholdPercent', 'Jev threshold (%): on a close call about the résumé kind (no Pega in the title), Jev\'s pick is used at or above this; below it, the choice is yours', { type: 'number', min: 50, max: 100, size: 4, placeholder: '80' }),
+    h('h2', {}, 'Quick copy'),
+    h('p', { class: 'muted' }, 'Shown at the top of the Answers page, each with a copy button. One per line: label | value (a profile link, say).'),
+    h('textarea', { rows: 4, spellcheck: false, placeholder: 'LinkedIn | https://www.linkedin.com/in/…', onchange: e => {
+      const items = e.target.value.split('\n').map(line => line.trim()).filter(Boolean).map(line => {
+        const at = line.indexOf('|');
+        return at < 0 ? { label: line.slice(0, 40), value: line } : { label: line.slice(0, at).trim().slice(0, 40), value: line.slice(at + 1).trim() };
+      }).filter(item => item.label && item.value);
+      if (items.length) value.quickCopy = items; else delete value.quickCopy;
+    } }, (value.quickCopy ?? []).map(item => `${item.label} | ${item.value}`).join('\n')),
     h('h2', {}, 'Agents'),
     h('label', {}, 'Provider ', h('select', { onchange: e => { value.spawner.provider = e.target.value; } },
       ['switchboard', 'manual'].concat(value.spawner.provider && !['switchboard', 'manual'].includes(value.spawner.provider) ? [value.spawner.provider] : [])

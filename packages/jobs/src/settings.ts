@@ -29,6 +29,8 @@ export type Settings = {
   autoStart?: { perRun: number; everyMinutes: number };
   /** Jev's answer on a close call is taken when its probability is at least this (percent). Default 80. */
   jevThresholdPercent?: number;
+  /** Things you paste into forms often (profile links), shown on the Answers page with a copy button. */
+  quickCopy?: { label: string; value: string }[];
 };
 export const defaultSettings = (): Settings => ({
   schemaVersion: 1, enabled: false, paused: true, mode: "draft",
@@ -56,7 +58,8 @@ export const settingsSchema = object({
   perStaffingFirm:{type:"integer",minimum:1,maximum:500},
   autoStart: object({ perRun:{type:"integer",minimum:0,maximum:100}, everyMinutes:{type:"integer",minimum:5,maximum:1440} }),
   jevThresholdPercent: {type:"integer",minimum:50,maximum:100},
-}, ["perCompany", "perStaffingFirm", "autoStart", "jevThresholdPercent"]);
+  quickCopy: {type:"array",maxItems:20,items:object({ label:{type:"string",minLength:1,maxLength:40}, value:{type:"string",minLength:1,maxLength:2000} })},
+}, ["perCompany", "perStaffingFirm", "autoStart", "jevThresholdPercent", "quickCopy"]);
 export const settingsUpdateSchema = object({
   expectedRevision:{type:"integer",minimum:1}, value:settingsSchema,
 });

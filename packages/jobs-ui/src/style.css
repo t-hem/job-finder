@@ -66,3 +66,6 @@ tr.money-flag td, tr.money-flag:hover td { background: #450a0a; color: #fecaca; 
 .estimate { border-left: 3px solid #3b82f6; background: #172033; color: #e6e8ec; padding: .4rem .6rem; margin: .4rem 0; }
 .warn-text { color: #fca5a5; font-weight: 600; }
 .money-warning strong { color: #fff; }
+.quick-copy { display: flex; flex-direction: column; align-items: flex-end; margin: 4px 0 0; }
+.quick-copy .row { margin: 2px 0; gap: 6px; }
+button.icon { padding: 3px 6px; line-height: 0; }
