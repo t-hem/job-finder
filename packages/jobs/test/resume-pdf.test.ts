@@ -7,7 +7,7 @@ import { SettingsStore } from "../src/store.js";
 import { Library } from "../src/library.js";
 import { Postings } from "../src/postings.js";
 import { ResumeTexts, hashKey } from "../src/texts.js";
-import { ResumeFiles, resumeFileName, resumeHtml } from "../src/resume-pdf.js";
+import { ResumeFiles, layoutKey, linkTarget, resumeFileName, resumeHtml } from "../src/resume-pdf.js";
 import type { StructuredResume } from "../src/resume.js";
 
 const NOW = 1_800_000_000_000;
@@ -102,4 +102,39 @@ test("an experience section prints each employer's positions with dates on the r
   assert.match(html, /<div class="org"><strong>Globex<\/strong> <span class="place">— Springfield<\/span><\/div><div class="entry position"><div class="what">Application Developer<\/div><div class="when">Feb 2021–Sep 2021<\/div><\/div><div class="entry position"><div class="what">Associate Engineer \(Staffco contractor\)<\/div><div class="when">May 2018–Jan 2021<\/div><\/div><p class="note">Converted from contract to direct employment\.<\/p><ul><li>Built it<\/li><\/ul>/);
   assert.match(html, /<strong>Initech<\/strong>.*Jan 2017–Jan 2018<\/div><\/div><\/div>/, "an employer with no bullets picked is still listed");
   assert.match(html, /<div class="org"><strong>Notes<\/strong> <span class="role">— Independent project<\/span><\/div><p class="summary">A note-taking engine\.<\/p><ul><li>Ran it<\/li><\/ul>/);
+});
+
+test("links show compactly and go to the full approved address; anything not a web link stays text", () => {
+  assert.equal(linkTarget("https://www.github.com/Ada-Example/Engine"), "https://www.github.com/Ada-Example/Engine", "path, case and www. kept");
+  assert.equal(linkTarget("github.com/Ada-Example"), "https://github.com/Ada-Example");
+  for (const unsafe of ["javascript:alert(1)", "ftp://files.example.test/x", "ada@example.test", "555-0100", "London, UK", "https://user:pw@example.test", "https://exa mple.test", 'https://example.test/"><script>'])
+    assert.equal(linkTarget(unsafe), null, unsafe);
+  const projects: StructuredResume = { ...resume, heading: { name: "Ada", contact: ["ada@example.test", "https://www.github.com/Ada-Example/"] }, sections: [{ id: "projects", title: "Projects", lines: [],
+    items: [{ revisionId: "r", bulletId: "b", sourceId: "project:engine", header: null, text: "Built it" }, { revisionId: "r2", bulletId: "b2", sourceId: "project:notes", header: null, text: "Ran it" }],
+    groups: [{ kind: "project", sourceId: "project:engine", name: "Engine", location: null, note: null, summary: null, link: "https://engine.example.test/Docs?a=1&b=2", items: [0], positions: [] },
+      { kind: "project", sourceId: "project:notes", name: "Notes", location: null, note: null, summary: null, link: "javascript:alert(1)", items: [1], positions: [] }] }] };
+  const html = resumeHtml(projects);
+  assert.match(html, /<a href="https:\/\/www\.github\.com\/Ada-Example\/">github\.com\/Ada-Example<\/a>/, "compact text, full destination");
+  assert.match(html, /<a href="https:\/\/engine\.example\.test\/Docs\?a=1&amp;b=2">engine\.example\.test\/Docs\?a=1&amp;b=2<\/a>/, "escaped destination");
+  assert.match(html, /<div class="when link">javascript:alert\(1\)<\/div>/, "an unsupported scheme is plain text");
+  assert.ok(!html.includes('href="javascript'));
+  assert.ok(!/<a [^>]*>ada@example\.test/.test(html), "an email address is not a web link");
+  // Same visible text, different destination: a different stored file.
+  const other: StructuredResume = { ...projects, heading: { ...projects.heading, contact: ["ada@example.test", "https://github.com/Ada-Example/"] } };
+  assert.notEqual(layoutKey(other), layoutKey(projects));
+  assert.equal(layoutKey({ ...resume, heading: { name: "Ada", contact: [] }, sections: [] }), "pdf-6");
+});
+
+test("a changed link target is a new PDF even when the text is the same", async (t) => {
+  const store = fixture(t);
+  let printed = 0;
+  const files = new ResumeFiles(store.db, async html => { printed++; return Buffer.from(`%PDF-1.7\n${html}`); }, () => NOW);
+  const first = await files.forResume("resume-1");
+  const changed = { ...resume, heading: { ...resume.heading, contact: ["ada@example.test", "https://github.com/ada-example/"] } };
+  store.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,stage_run_id,phase,source_json,selected_bullets_json,edits_json,text_hash,created_at)
+    SELECT 'resume-3',job_snapshot_id,profile_revision_id,template_revision_id,NULL,NULL,phase,?,selected_bullets_json,edits_json,text_hash,created_at FROM resume_versions WHERE id='resume-1'`).run(JSON.stringify(changed));
+  const second = await files.forResume("resume-3");
+  assert.equal(printed, 2);
+  assert.notEqual(second.hash, first.hash);
+  assert.deepEqual(new ResumeFiles(store.db, null).get(first.hash)!.bytes, first.bytes, "the earlier file is kept byte for byte");
 });

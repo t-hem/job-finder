@@ -11,13 +11,47 @@ import { linkText, type ExperienceGroup, type StructuredResume } from "./resume.
  * contact at the top, ruled section headings, entries with their dates on the right, bullets
  * grouped under each employer or project) and printed to PDF by headless Chrome.
  *
- * A PDF is made once per résumé text and layout version and stored in `resume_files`, keyed
- * by the SHA-256 of its bytes, so a send uploads exactly the file the review was made with.
+ * A PDF is made once per résumé text, layout version and link targets (see `layoutKey`) and
+ * stored in `resume_files`, keyed by the SHA-256 of its bytes, so a send uploads exactly the file
+ * the review was made with.
  */
-export const RESUME_LAYOUT = "pdf-5";
+export const RESUME_LAYOUT = "pdf-6";
 export const PDF_MIME = "application/pdf";
 
 const escape = (text: string): string => text.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+/**
+ * Where a link goes: the approved address itself (a bare "github.com/…" gets https://), only for
+ * http and https, with no spaces or control characters; null leaves it as plain text.
+ */
+export function linkTarget(value: string): string | null {
+  const text = value.trim();
+  if (!text || /[\s\u0000-\u001f\u007f<>"]/.test(text)) return null;
+  const withScheme = /^[a-z][a-z0-9+.-]*:/i.test(text) ? text : /^[a-z0-9-]+(\.[a-z0-9-]+)+(?::\d+)?(\/|$)/i.test(text) ? `https://${text}` : null;
+  if (!withScheme) return null;
+  try {
+    const url = new URL(withScheme);
+    if ((url.protocol !== "https:" && url.protocol !== "http:") || !url.hostname.includes(".") || url.username || url.password) return null;
+    // The address as approved (path and case kept), not the URL parser's rewrite of it.
+    return withScheme;
+  } catch { return null; }
+}
+/** The compact text shown, linked to the full address when that is a safe web link. */
+function linked(value: string, cssClass = ""): string {
+  const target = linkTarget(value);
+  const shown = escape(linkText(value));
+  return target ? `<a href="${escape(target)}"${cssClass ? ` class="${cssClass}"` : ""}>${shown}</a>` : cssClass ? `<span class="${cssClass}">${shown}</span>` : shown;
+}
+
+/**
+ * What a stored PDF is keyed by besides the résumé's text: the layout version, and the link
+ * targets, since the text shows links shortened and two targets can print the same.
+ */
+export function layoutKey(resume: StructuredResume): string {
+  const targets = [...resume.heading.contact, ...resume.sections.flatMap(section => (section.groups ?? []).map(group => group.link ?? ""))]
+    .map(value => linkTarget(value)).filter((target): target is string => target !== null);
+  return targets.length ? `${RESUME_LAYOUT}:${createHash("sha256").update(JSON.stringify(targets)).digest("hex").slice(0, 16)}` : RESUME_LAYOUT;
+}
+
 /** A date, a date range or "Present": what goes on the right of an entry. */
 const DATE = /\b(19|20)\d{2}\b|\bpresent\b/i;
 
@@ -45,7 +79,7 @@ function group(entryGroup: ExperienceGroup, items: string[], lead = ""): string 
   const [only] = entryGroup.positions;
   if (entryGroup.kind === "project") {
     const status = entryGroup.status ? ` <span class="role">(${escape(entryGroup.status)})</span>` : "";
-    const link = entryGroup.link ? `<div class="when link">${escape(linkText(entryGroup.link))}</div>` : "";
+    const link = entryGroup.link ? `<div class="when link">${linked(entryGroup.link)}</div>` : "";
     head.push(`<div class="entry org"><div class="what"><strong>${escape(entryGroup.name)}</strong>${status}</div>${link}</div>`);
   } else if (!entryGroup.location && entryGroup.positions.length === 1 && !only!.dates) {
     // A legacy project group: one undated role reads as one line.
@@ -63,14 +97,12 @@ function group(entryGroup: ExperienceGroup, items: string[], lead = ""): string 
   return `<div class="group">${kept}${rest.length ? `<ul class="more">${rest.map(text => `<li>${escape(text)}</li>`).join("")}</ul>` : ""}</div>`;
 }
 
-/** A contact value as shown: links without their scheme or "www.". */
-const contactText = linkText;
 
 /** The résumé as a self-contained HTML page (no scripts, no external resources). */
 export function resumeHtml(resume: StructuredResume): string {
   const body: string[] = [];
   body.push(`<header><h1>${escape(resume.heading.name)}</h1>`);
-  if (resume.heading.contact.length) body.push(`<div class="contact">${resume.heading.contact.map(value => `<span>${escape(contactText(value))}</span>`).join('<span class="sep">|</span>')}</div>`);
+  if (resume.heading.contact.length) body.push(`<div class="contact">${resume.heading.contact.map(value => `<span>${linked(value)}</span>`).join('<span class="sep">|</span>')}</div>`);
   body.push("</header>");
   for (const section of resume.sections) {
     if (!section.lines.length && !section.groups?.length) continue;
@@ -136,6 +168,7 @@ p { margin: 0 0 3pt; }
 .tech { color: #333; font-size: 9.5pt; margin: 1pt 0 1pt; }
 .entry.org { margin-top: 0; }
 .when.link { font-size: 9pt; color: #1f3a5f; }
+a { color: inherit; text-decoration: none; }
 .keep { break-inside: avoid; page-break-inside: avoid; }
 .keep ul { margin-bottom: 0; }
 ul.more { margin-top: 0; }
@@ -191,20 +224,21 @@ export class ResumeFiles {
   async forResume(resumeVersionId: string): Promise<ResumeFile> {
     const row = this.db.prepare("SELECT lower(hex(text_hash)) AS text_hash, source_json FROM resume_versions WHERE id=?").get(resumeVersionId) as { text_hash: string; source_json: string } | undefined;
     if (!row) throw new AppError("resume_missing", "Résumé version not found", 404);
+    const structured = JSON.parse(row.source_json) as StructuredResume;
+    const layout = layoutKey(structured);
     const existing = this.db.prepare("SELECT lower(hex(hash)) AS hash FROM resume_files WHERE text_hash=? AND layout=? ORDER BY created_at LIMIT 1")
-      .get(hashKey(row.text_hash), RESUME_LAYOUT) as { hash: string } | undefined;
+      .get(hashKey(row.text_hash), layout) as { hash: string } | undefined;
     if (existing) return this.get(existing.hash)!;
     if (!this.printer) throw new AppError("browser_unavailable", "No browser is configured to make a PDF résumé", 409);
-    const structured = JSON.parse(row.source_json) as StructuredResume;
     const bytes = await this.printer(resumeHtml(structured));
     if (!isPdf(bytes)) throw new AppError("resume_render_failed", "The résumé did not print as a PDF", 500);
     const key = createHash("sha256").update(bytes).digest();
     const filename = resumeFileName(structured.heading.name);
     this.db.prepare("INSERT INTO resume_files(hash,text_hash,layout,filename,mime_type,file,created_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(hash) DO NOTHING")
-      .run(key, hashKey(row.text_hash), RESUME_LAYOUT, filename, PDF_MIME, bytes, new Date(this.now()).toISOString());
+      .run(key, hashKey(row.text_hash), layout, filename, PDF_MIME, bytes, new Date(this.now()).toISOString());
     // Two concurrent renders of the same text both store; the first one made is the one used.
     const first = this.db.prepare("SELECT lower(hex(hash)) AS hash FROM resume_files WHERE text_hash=? AND layout=? ORDER BY created_at, rowid LIMIT 1")
-      .get(hashKey(row.text_hash), RESUME_LAYOUT) as { hash: string };
+      .get(hashKey(row.text_hash), layout) as { hash: string };
     return this.get(first.hash)!;
   }
 }
