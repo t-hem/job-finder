@@ -3,7 +3,7 @@ import test from "node:test";
 import { kindOf, levelOf, readPay } from "../src/salary.js";
 
 test("stated pay is read from how postings word it, and company figures are not pay", () => {
-  assert.deepEqual(readPay("US Salary Range $101,000 &mdash; $135,000 USD The salary range"), { low: 101000, high: 135000, period: "year", raw: "$101,000 – $135,000 USD" });
+  assert.deepEqual(readPay("US Salary Range $101,000 &mdash; $135,000 USD The salary range"), { low: 101000, high: 135000, period: "year", periodInferred: true, raw: "$101,000 — $135,000 USD" });
   assert.equal(readPay("<p>The pay range for this position is $85.00 - $90.00/hr.</p>")!.period, "hour");
   assert.deepEqual(readPay("Pay range: $80,000 - $102,000")?.high, 102000);
   assert.equal(readPay("Base pay $120k-$150k per year")!.low, 120000);

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { SettingsStore } from '../src/store.js';
+import { SCHEMA_VERSION } from '../src/database.js';
 import { ResumeTexts } from '../src/texts.js';
 import { inspectDatabase } from '../src/health.js';
 import { SchedulerLock } from '../src/lease.js';
@@ -27,7 +28,7 @@ function preRelease(file:string,version:number) {
 }
 test('a new database gets the whole schema; pre-release layouts are refused untouched', t => {
   const {root,store}=fixture(t);
-  assert.equal(store.db.prepare("PRAGMA user_version").get()!.user_version,19);
+  assert.equal(store.db.prepare("PRAGMA user_version").get()!.user_version,SCHEMA_VERSION);
   assert.equal(store.current().revision,1);
   assert.throws(()=>store.db.exec("UPDATE settings_revisions SET actor='changed'"),/immutable/);
   for(const version of [1,8]){
@@ -59,7 +60,7 @@ test("both version 10 layouts upgrade without rebuilding the existing table", t=
     old.close();
     const upgraded=new SettingsStore(file);
     try {
-      assert.equal(upgraded.db.prepare("PRAGMA user_version").get()!.user_version,19);
+      assert.equal(upgraded.db.prepare("PRAGMA user_version").get()!.user_version,SCHEMA_VERSION);
       for(const name of [existing,missing,"migration_marker"]){
         assert.ok(upgraded.db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(name));
       }
@@ -78,7 +79,7 @@ test("version 12 upgrades to stage prompts: the persona columns are renamed and 
     JSON.stringify({...current.value,personaDirectory:"/home/someone/.switchboard/personas"}));
   store.close();store=new SettingsStore(file);
   try{
-    assert.equal(store.db.prepare("PRAGMA user_version").get()!.user_version,19);
+    assert.equal(store.db.prepare("PRAGMA user_version").get()!.user_version,SCHEMA_VERSION);
     const columns=(store.db.prepare("SELECT name FROM pragma_table_info('stage_runs')").all() as {name:string}[]).map(row=>row.name);
     assert.ok(columns.includes("prompt_id")&&columns.includes("prompt_text")&&!columns.includes("persona_id"));
     assert.ok(store.db.prepare("SELECT 1 FROM pragma_table_info('questions') WHERE name='scope'").get());
@@ -97,7 +98,7 @@ test("version 13 upgrades to job matching: existing jobs get their posting keys 
   store.db.exec(`DROP TABLE job_matches; DROP TABLE job_keys; DROP INDEX jobs_match_key; ALTER TABLE jobs DROP COLUMN match_key; PRAGMA user_version=13`);
   store.close();store=new SettingsStore(file);
   try{
-    assert.equal(store.db.prepare("PRAGMA user_version").get()!.user_version,19);
+    assert.equal(store.db.prepare("PRAGMA user_version").get()!.user_version,SCHEMA_VERSION);
     assert.deepEqual(store.db.prepare("SELECT key,job_id FROM job_keys").all().map(row=>({...row})),[{key:"greenhouse:123",job_id:"j1"}]);
     assert.equal(store.db.prepare("SELECT match_key FROM jobs WHERE id='j1'").get()!.match_key,"acme|site reliability engineer");
   }finally{store.close();}
@@ -175,7 +176,7 @@ test("version 14 upgrades to job priorities: applications gain an empty priority
   store.db.exec(`ALTER TABLE applications DROP COLUMN priority; ALTER TABLE applications DROP COLUMN priority_json; PRAGMA user_version=14`);
   store.close();store=new SettingsStore(file);
   try{
-    assert.equal(store.db.prepare("PRAGMA user_version").get()!.user_version,19);
+    assert.equal(store.db.prepare("PRAGMA user_version").get()!.user_version,SCHEMA_VERSION);
     assert.deepEqual(store.db.prepare("SELECT name FROM pragma_table_info('applications') WHERE name LIKE 'priority%' ORDER BY name").all().map(row=>row.name),["priority","priority_json"]);
   }finally{store.close();}
 });

@@ -4,9 +4,10 @@ import type { DatabaseSync } from "node:sqlite";
 import { transaction } from "./database.js";
 import { event } from "./events.js";
 import { AppError } from "./errors.js";
-import { extractSalaryText, normalizeSalary, screenJob, type Decision, type Reason, type ScreeningResult, type Filters } from "./filtering.js";
+import { normalizeSalary, screenJob, type Decision, type Reason, type ScreeningResult, type Filters } from "./filtering.js";
 import { enterStage } from "./history.js";
 import { cancelCodeOf } from "./case-states.js";
+import { PAY_READER_VERSION } from "./pay.js";
 
 export type ScreeningRow = {
   id: string; jobId: string; sourceId: string | null; decision: Decision; score: number;
@@ -31,7 +32,8 @@ export class Screening {
     return { sourceId: String(row["id"]), filters: config.filters ?? {} };
   }
 
-  record(input: { jobId: string; sourceId?: string | null; settingsRevision: number; actor: string } & ScreeningResult): string {
+  /** `keepState`: recorded for the history and the reasons shown, without moving the case (the verdict is unchanged). */
+  record(input: { jobId: string; sourceId?: string | null; settingsRevision: number; actor: string; keepState?: boolean } & ScreeningResult): string {
     const decisionId = randomUUID();
     const time = new Date(this.now()).toISOString();
     return transaction(this.db, () => {
@@ -45,7 +47,7 @@ export class Screening {
       this.db.prepare(`INSERT INTO screening_decisions(id,job_id,source_id,settings_revision,decision,score,reasons_json,actor,created_at)
         VALUES(?,?,?,?,?,?,?,?,?)`).run(decisionId, input.jobId, input.sourceId ?? null, input.settingsRevision,
         input.decision, input.score, JSON.stringify(input.reasons), input.actor, time);
-      if (!overruled) this.#applyState(input.jobId, input.decision, input.reasons, time, decisive);
+      if (!overruled && !input.keepState) this.#applyState(input.jobId, input.decision, input.reasons, time, decisive);
       event(this.db, "screening.decided", "job", input.jobId, { decision: input.decision, actor: input.actor, score: input.score }, this.now());
       return decisionId;
     });
@@ -81,16 +83,45 @@ export class Screening {
 
   /** Screen from stored data: latest snapshot text when present, else nothing invented. */
   screenStored(jobId: string, input: { sourceId?: string | null; settingsRevision: number; actor?: string }): ScreeningResult {
+    const { sourceId, result } = this.#evaluateStored(jobId, input.sourceId);
+    this.record({ jobId, sourceId, settingsRevision: input.settingsRevision, actor: input.actor ?? "filter", ...result });
+    return result;
+  }
+
+  #evaluateStored(jobId: string, explicitSourceId?: string | null): { sourceId: string | null; result: ScreeningResult } {
     const job = this.db.prepare(`SELECT j.title,j.location,j.normalized_json FROM jobs j WHERE j.id=?`).get(jobId) as Record<string, unknown> | undefined;
     if (!job) throw new AppError("job_missing", "Job not found", 404);
     const snapshot = this.db.prepare("SELECT description_text FROM job_snapshots WHERE job_id=? ORDER BY captured_at DESC LIMIT 1").get(jobId) as Record<string, unknown> | undefined;
     // Without a capture, the description the source listed (as discovery screened it).
     const listed = JSON.parse(String(job["normalized_json"] ?? "{}")) as { descriptionHtml?: string | null; descriptionText?: string | null };
     const descriptionText = snapshot ? String(snapshot["description_text"]) : listed.descriptionHtml ? htmlToText(listed.descriptionHtml) : listed.descriptionText ?? "";
-    const { sourceId, filters } = this.filtersFor(jobId, input.sourceId);
-    const result = this.evaluate({ title: String(job["title"]), descriptionText, location: job["location"] === null ? null : String(job["location"]), filters });
-    this.record({ jobId, sourceId, settingsRevision: input.settingsRevision, actor: input.actor ?? "filter", ...result });
-    return result;
+    const { sourceId, filters } = this.filtersFor(jobId, explicitSourceId);
+    return { sourceId, result: this.evaluate({ title: String(job["title"]), descriptionText, location: job["location"] === null ? null : String(job["location"]), filters }) };
+  }
+
+  /**
+   * After the pay reader changes: each job the filter screened last is read again from its stored
+   * text, and where only what it says about pay differs, a new screening row records the corrected
+   * reason (the history keeps the old one). A verdict that would change is left for a rescreen of
+   * its source; nothing moves. Runs once per pay reader version.
+   */
+  refreshPayReasons(settingsRevision: number): { checked: number; updated: number; verdictWouldChange: number } | null {
+    const done = this.db.prepare("SELECT 1 FROM events WHERE kind='screening.pay_refreshed' AND json_extract(payload_json,'$.version')=? LIMIT 1").get(PAY_READER_VERSION);
+    if (done) return null;
+    const rows = this.db.prepare(`SELECT d.job_id, d.decision, d.reasons_json FROM screening_decisions d
+      WHERE d.rowid=(SELECT rowid FROM screening_decisions e WHERE e.job_id=d.job_id ORDER BY e.created_at DESC, e.rowid DESC LIMIT 1) AND d.actor='filter'`).all() as Record<string, unknown>[];
+    const pay = (reasons: Reason[]) => JSON.stringify(reasons.filter(reason => reason.code.startsWith("salary")));
+    const counts = { checked: rows.length, updated: 0, verdictWouldChange: 0 };
+    for (const row of rows) {
+      const jobId = String(row["job_id"]);
+      const { sourceId, result } = this.#evaluateStored(jobId);
+      if (pay(result.reasons) === pay(JSON.parse(String(row["reasons_json"])) as Reason[])) continue;
+      if (result.decision !== row["decision"]) { counts.verdictWouldChange++; continue; }
+      this.record({ jobId, sourceId, settingsRevision, actor: "filter", keepState: true, ...result });
+      counts.updated++;
+    }
+    event(this.db, "screening.pay_refreshed", "system", "screening", { version: PAY_READER_VERSION, ...counts }, this.now());
+    return counts;
   }
 
   /**
@@ -111,7 +142,7 @@ export class Screening {
   }
 
   evaluate(input: { title: string; descriptionText: string; location: string | null; filters: Filters }): ScreeningResult {
-    return screenJob({ ...input, salary: extractSalaryText(input.descriptionText) });
+    return screenJob(input);
   }
 
   latest(jobId: string): ScreeningRow | null {

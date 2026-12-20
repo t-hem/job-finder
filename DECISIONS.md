@@ -106,3 +106,22 @@ later decisions added.)
 - Three résumé kinds to start (Pega/BPM, general software, AI engineering), one template
   each, grouped by employer and project.
 - Test fixtures use clearly fictional applicant facts, never used in a real application.
+
+## One pay reader for screening and salary estimates (2026-12-20)
+
+- `pay.ts` reads stated pay for both. Screening's reader missed an em dash, so a range written
+  in separate elements (Greenhouse: `$132,000` `&mdash;` `$198,000 USD`) was shown as its first
+  figure twice; about 11,000 screening rows read that way.
+- A complete range wins over its first figure; a range that visibly stops is flagged
+  (`salary_incomplete`), never given an invented upper end; two currencies in one range are
+  refused. A figure counts as pay only with a pay word before it, a stated period or a currency
+  code; words before or right after it can make it a bonus, equity, a deal size or a company figure.
+- A bare `$` is US dollars unless a code says otherwise or the text names another dollar country
+  (Canada, "CAN", Mexico…); then it is left out of the US estimator. A base range is preferred to
+  an OTE/total-cash range in the same posting.
+- Screening says "period unstated" when the posting gives none; the estimator infers yearly or
+  hourly from the size of the figures and says so (`posting_pay.period_inferred`). A figure that
+  could be weekly or monthly is not annualized.
+- When the reader changes (`PAY_READER_VERSION`), the pay cache is read again and each job the
+  filter screened last gets a new screening row where only its pay reason changed (history kept,
+  no case moved; a verdict that would change is left for a rescreen of its source).

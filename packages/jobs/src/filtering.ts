@@ -1,5 +1,6 @@
 import { containsTerm } from "./terms.js";
 import { countriesIn, type Country } from "./countries.js";
+import { describePay, findPay, payText, type PayRead } from "./pay.js";
 
 /**
  * Deterministic, explainable candidate screening. It never invents a value: a filter that
@@ -42,30 +43,28 @@ export function normalizeLocation(raw: string | null | undefined): LocationValue
   return { known: true, value };
 }
 
-/** Best-effort pull of a salary phrase out of posting text; absence stays absent. */
+/** The salary phrase in posting text (HTML or plain), as posted; absence stays absent. */
 export function extractSalaryText(text: string): string | null {
-  const match = text.match(/(?:[$\u20ac\u00a3\u20b9]|\b(?:usd|eur|gbp|cad|aud|inr)\b)\s?\d[\d,]*(?:\.\d+)?\s?k?(?:\s?(?:-|\u2013|to)\s?(?:[$\u20ac\u00a3\u20b9])?\s?\d[\d,]*(?:\.\d+)?\s?k?)?(?:\s?(?:per\s*(?:hour|day|week|month|year|annum)|hourly|annually|yearly|\/hr|\/year))?/i);
-  return match ? match[0].trim() : null;
+  const read = findPay(payText(text));
+  return read.status === "found" ? read.pay.raw : read.status === "conflict" ? read.raw : null;
 }
 
+/** A salary field's text read on its own (it is known to be about pay). Currency is never converted. */
 export function normalizeSalary(raw: string | null | undefined): NormalizedSalary {
   const text = (raw ?? "").trim();
   const empty: NormalizedSalary = { known: false, currency: null, period: null, min: null, max: null, raw: text || null };
   if (!text) return empty;
-  const lower = text.toLowerCase();
-  const found = new Set<string>();
-  for (const [token, code] of Object.entries(CURRENCIES)) if (lower.includes(token)) found.add(code);
-  const period = PERIODS.find(([pattern]) => pattern.test(lower))?.[1] ?? null;
-  const amounts: number[] = [];
-  for (const match of lower.matchAll(/(\d[\d,]*(?:\.\d+)?)\s*(k\b)?/g)) {
-    const base = Number(match[1]!.replace(/,/g, ""));
-    if (!Number.isFinite(base)) continue;
-    amounts.push(match[2] ? base * 1000 : base);
-  }
-  // A single currency and at least one plausible amount are required to claim a value.
-  if (found.size !== 1 || amounts.length === 0 || amounts.some(amount => amount <= 0)) return empty;
-  const min = Math.min(...amounts), max = Math.max(...amounts);
-  return { known: true, currency: [...found][0]!, period, min, max, raw: text };
+  const read = findPay(payText(text), { salaryText: true });
+  if (read.status !== "found" || read.pay.max === null) return empty;
+  return { known: true, currency: read.pay.currency, period: read.pay.period, min: read.pay.min, max: read.pay.max, raw: text };
+}
+
+/** The screening reason for a posting's pay: what was read and the text it came from, or why nothing is claimed. */
+export function salaryReason(read: PayRead): Reason | null {
+  if (read.status === "none") return null;
+  if (read.status === "conflict") return { code: "salary_unknown", detail: `Salary text names more than one currency (${read.currencies.join(", ")}); not normalized; posted as "${read.raw}"` };
+  if (read.pay.kind === "incomplete") return { code: "salary_incomplete", detail: `${describePay(read.pay)}: the range's upper end is missing` };
+  return { code: "salary", detail: describePay(read.pay) };
 }
 
 const FAMILIES: [string, RegExp][] = [
@@ -125,7 +124,8 @@ export function titleWanted(title: string, filters: Filters | undefined): boolea
  * posting is silent marks needs-review.
  */
 export function screenJob(input: {
-  title: string; descriptionText: string; location: string | null | undefined; salary?: string | null; filters: Filters;
+  title: string; descriptionText: string; location: string | null | undefined;
+  /** A salary field, when the source lists one; otherwise pay is read from the description. */ salary?: string | null; filters: Filters;
 }): ScreeningResult {
   const reasons: Reason[] = [];
   const haystack = `${input.title}\n${input.descriptionText}`.toLowerCase();
@@ -201,9 +201,9 @@ export function screenJob(input: {
   if (!family) { unknown = true; reasons.push({ code: "family_unknown", detail: "Role family is ambiguous" }); }
   else reasons.push({ code: "family", detail: family });
 
-  const salary = normalizeSalary(input.salary);
-  if (salary.known) reasons.push({ code: "salary", detail: `${salary.currency} ${salary.min}–${salary.max}${salary.period ? ` per ${salary.period}` : " (period unstated)"}` });
-  else if (salary.raw) reasons.push({ code: "salary_unknown", detail: "Salary text present but not safely normalized" });
+  const pay = input.salary?.trim() ? findPay(payText(input.salary), { salaryText: true }) : findPay(payText(input.descriptionText));
+  const salary = salaryReason(pay);
+  if (salary) reasons.push(salary);
 
   // Exclusion wins over needs-review: a definite mismatch is not made ambiguous by a
   // separate unknown field.

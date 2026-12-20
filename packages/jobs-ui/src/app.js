@@ -482,7 +482,8 @@ function historyView(rows) {
  * for your approval is shown in full under Waiting on you, so here it is only named.
  */
 const usd = value => value == null ? '—' : `$${Math.round(value).toLocaleString('en-US')}`;
-const payText = pay => `${usd(pay.low)}${pay.high !== pay.low ? `–${usd(pay.high)}` : ''}${pay.period === 'hour' ? '/hr' : ''}`;
+// A period the posting does not state is read from the size of the figures, and says so.
+const payText = pay => `${usd(pay.low)}${pay.high !== pay.low ? `–${usd(pay.high)}` : ''}${pay.period === 'hour' ? '/hr' : ' a year'}${pay.periodInferred ? ` (no period stated: read as ${pay.period === 'hour' ? 'hourly' : 'yearly'})` : ''}`;
 /** Where a pre-filled salary came from: this posting's stated pay, or comparable postings. */
 function salaryEstimate(estimate) {
   const level = `${estimate.level} level (${estimate.levelWhy})`;
@@ -495,7 +496,7 @@ function salaryEstimate(estimate) {
       table(['Company', 'Role', 'Location', 'Stated pay'], estimate.examples.map(example => h('tr', {},
         h('td', {}, example.company), h('td', {}, example.applicationId ? h('a', { href: `#/app/${example.applicationId}` }, example.title) : example.title),
         h('td', { class: 'muted' }, example.location ?? ''), h('td', { class: 'nowrap' }, payText(example)))))),
-    h('div', { class: 'muted' }, 'Hourly pay counts as 2,080 hours a year. Change the amount before saving if it is not what you want.'));
+    h('div', { class: 'muted' }, `Hourly pay counts as 2,080 hours a year.${estimate.inferredPeriods ? ` ${estimate.inferredPeriods} of these state no period, so it was read from the size of the figures (yearly from $20,000 up, hourly up to $500).` : ''} Change the amount before saving if it is not what you want.`));
 }
 
 /** Close calls on the résumé kind put to Jev: the outcome, then the request and reply as exchanged. */

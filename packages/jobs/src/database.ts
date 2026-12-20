@@ -8,7 +8,7 @@ import { matchKey, postingKeys } from "./matching.js";
  * from the old task/agent-run model) are refused rather than migrated: start a fresh data
  * directory and re-import the library.
  */
-export const SCHEMA_VERSION = 19;
+export const SCHEMA_VERSION = 20;
 /**
  * Runs `action` atomically. Nested calls join the enclosing transaction, so composite
  * workflow steps (accept a result, open its review, queue the next stage) commit together.
@@ -85,6 +85,8 @@ export function openDatabase(file:string): DatabaseSync {
             UPDATE applications SET state='error', state_code='terminal_failure', state_reason=coalesce(block_reason,'It failed and could not carry on') WHERE state='terminal_failure';`);
         }
         if(!tableExists.get("interviews"))db.exec(interviewsTable);
+        // Version 20: whether a posting's pay period was stated or inferred (read again by the next pay reader).
+        if(!db.prepare("SELECT 1 FROM pragma_table_info('posting_pay') WHERE name='period_inferred'").get())db.exec("ALTER TABLE posting_pay ADD COLUMN period_inferred INTEGER");
         db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`);
         return;
       }

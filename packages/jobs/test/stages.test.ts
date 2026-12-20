@@ -761,3 +761,26 @@ test("a job whose boards are all switched off is parked, and screened again when
   assert.deepEqual(syncSwitchedOffBoards(f.services), { parked: 0, unparked: 1 });
   assert.equal(state(parked), "screened", "screened again: eligible, so back in the queue");
 });
+
+test("after the pay reader changes, screening reasons are read again without moving any case", async t => {
+  const f = fixture(t, { applications: 2 });
+  const db = f.services.db;
+  const [first, second] = f.applications.map(a => String(db.prepare("SELECT job_id FROM applications WHERE id=?").get(a.applicationId)!["job_id"]));
+  f.advance(1000);
+  f.services.postings.recordSnapshot({ jobId: first!, purpose: "discovery", fetchedUrl: "u", finalUrl: "u", descriptionText: "Platform Engineer\nGo\nUS Salary Range\n$132,000 — $198,000 USD",
+    screenshot: Buffer.from("RIFF\u0000\u0000\u0000\u0000WEBPfixture"), captureVersion: "browser:1", capture: {}, completeness: "complete" });
+  const old = [{ code: "family", detail: "software" }, { code: "salary", detail: "USD 132000–132000 (period unstated)" }];
+  for (const jobId of [first!, second!]) f.services.screening.record({ jobId, settingsRevision: 1, actor: "filter", decision: "eligible", score: 1, family: "software", reasons: jobId === first ? old : [{ code: "family", detail: "software" }] });
+  db.prepare("UPDATE applications SET state='held'").run();
+  const rows = () => Number(db.prepare("SELECT count(*) AS n FROM screening_decisions").get()!["n"]);
+  const before = rows();
+  f.advance(1000);
+  const counts = f.services.screening.refreshPayReasons(1);
+  assert.equal(counts?.updated, 1, "only the job whose pay reading changed gets a new row");
+  assert.equal(rows(), before + 1);
+  assert.deepEqual(f.services.screening.latest(first!)!.reasons.find(reason => reason.code === "salary"),
+    { code: "salary", detail: 'USD 132,000–198,000 (period unstated); posted as "$132,000 — $198,000 USD"' });
+  assert.equal(db.prepare("SELECT count(*) AS n FROM screening_decisions WHERE job_id=? AND reasons_json LIKE '%132000–132000%'").get(first!)!["n"], 1, "the old reading stays in the history");
+  assert.deepEqual(db.prepare("SELECT DISTINCT state FROM applications").all().map(row => row["state"]), ["held"], "no case moved");
+  assert.equal(f.services.screening.refreshPayReasons(1), null, "once per reader version");
+});

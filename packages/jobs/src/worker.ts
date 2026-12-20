@@ -7,6 +7,7 @@ import { prepareSelected } from "./applications-api.js";
 import { autoStart } from "./start.js";
 import { rebalanceNow } from "./priority.js";
 import { dailyClosedCheck, syncSwitchedOffBoards } from "./closed-postings.js";
+import { refreshPostingPay } from "./salary.js";
 
 /**
  * The service's background loop. It holds the scheduler lease, and each tick it runs one
@@ -71,6 +72,11 @@ export class JobsWorker {
         try { dailyClosedCheck(this.services); } catch (error) { console.error("[closed postings]", error); }
         // Jobs whose boards are all switched off are parked; switched back on, they are screened again.
         try { syncSwitchedOffBoards(this.services); } catch (error) { console.error("[boards]", error); }
+        // Once per pay reader: stated pay read again, for screening reasons and salary estimates.
+        try {
+          const refreshed = this.services.screening.refreshPayReasons(this.services.store.current().revision);
+          if (refreshed) { refreshPostingPay(this.services.db, this.now); console.log("[pay] screening reasons refreshed", JSON.stringify(refreshed)); }
+        } catch (error) { console.error("[pay]", error); }
         // Each cycle: what ended frees a place for a held job, then discovery adds new ones.
         try { rebalanceNow(this.services); } catch (error) { console.error("[priority]", error); }
         this.discovery = this.services.scheduler.runOnce({ signal: this.stopping.signal })

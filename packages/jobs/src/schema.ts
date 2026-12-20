@@ -58,7 +58,9 @@ export const decisionsTable = `CREATE TABLE model_decisions (
 CREATE INDEX model_decisions_application ON model_decisions(application_id, created_at);`;
 /** The pay each posting states, read from its text (null when none); a cache, read again when the reader changes. */
 export const postingPayTable = `CREATE TABLE posting_pay (
- job_id TEXT PRIMARY KEY NOT NULL REFERENCES jobs(id), low REAL, high REAL, period TEXT, raw TEXT,
+ job_id TEXT PRIMARY KEY NOT NULL REFERENCES jobs(id), low REAL, high REAL, period TEXT,
+ -- 1 when the posting states no period and it was read from the size of the figures.
+ period_inferred INTEGER, raw TEXT,
  reader_version INTEGER NOT NULL, read_at TEXT NOT NULL
 );`;
 export const resumeFilesTable = `CREATE TABLE resume_files (
