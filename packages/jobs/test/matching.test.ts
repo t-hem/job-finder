@@ -106,7 +106,7 @@ test("a possible duplicate waits on you, holds the send, and your decision skips
 
   const decide = (id: string, matchId: string, same: boolean) => app.inject({ method: "POST", url: `/api/work/${id}/duplicates/${matchId}`, payload: { same } });
   assert.equal((await decide(second.applicationId, waiting[0].matchId, true)).statusCode, 200);
-  assert.equal((await work(second.applicationId)).state, "skipped");
+  assert.equal((await work(second.applicationId)).state, "cancelled");
   assert.equal((await decide(second.applicationId, waiting[0].matchId, false)).statusCode, 409, "decided once");
 
   // The third listing matches both earlier ones; "different" closes each question and skips nothing.

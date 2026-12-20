@@ -1,3 +1,4 @@
+import { ENDED_STATES } from "./case-states.js";
 import type { FastifyInstance } from "fastify";
 import { AppError } from "./errors.js";
 import { event } from "./events.js";
@@ -49,7 +50,7 @@ export function preparationTarget(db: Services["store"]["db"], applicationId: st
 }
 
 /** Applications that are no longer worked on. */
-const CLOSED = ["submitted", "rejected", "skipped", "cancelled", "terminal_failure"];
+const CLOSED = [...ENDED_STATES, "error"];
 
 /**
  * Prepares every application whose résumé was just selected (approved by you or by policy): the

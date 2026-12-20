@@ -1,4 +1,5 @@
 import { withdrawnFromResume } from "./resume.js";
+import { enterError } from "./cases.js";
 import type { DatabaseSync } from "node:sqlite";
 import type { SettingsStore } from "./store.js";
 import { transaction } from "./database.js";
@@ -158,15 +159,17 @@ export class SubmissionService {
       db.prepare("UPDATE application_attempts SET state=?, finished_at=?, outcome_json=?, receipt_hash=?, receipt_screenshot_hash=? WHERE id=?").run(state, finishedAt,
         JSON.stringify({ outcome: result.outcome, externalId: result.externalId ?? null, detail: result.detail ?? null,
           receiptTextHash: textHash, receiptImageHash: imageHash, observedAt: finishedAt, observedBy: "service" }), receiptHash === null ? null : hashKey(receiptHash), imageHash === null ? null : screenshotKey(imageHash), attemptId);
-      db.prepare("UPDATE applications SET state=?, block_reason=NULL, updated_at=? WHERE id=?")
-        .run(state === "submitted" ? "submitted" : state === "rejected" ? "rejected" : "submission_unknown", finishedAt, applicationId);
-      const stage = state === "submitted" ? "submitted" : state === "rejected" ? "rejected" : "outcome_unknown";
+      db.prepare("UPDATE applications SET state=?, block_reason=NULL, state_code=NULL, state_reason=NULL, updated_at=? WHERE id=?").run(state === "submitted" ? "submitted" : "error", finishedAt, applicationId);
+      const stage = state === "submitted" ? "submitted" : state === "rejected" ? "send_refused" : "outcome_unknown";
       finishStage(db, { applicationId, producedBy: "browser send", outcome: state === "unknown" ? "failed" : "done", result: `Send ${stage.replace("_", " ")}`,
         resultData: { attemptId, externalId: result.externalId ?? null }, artifacts: receiptHash ? [receiptArtifact(receiptHash)] : [], at: this.now() });
       enterStage(db, { applicationId, stage, by: "browser send", detail: result.detail ?? undefined, at: this.now() });
     });
     event(db, state === "submitted" ? "application.submitted" : state === "rejected" ? "application.rejected" : "application.submission_unknown",
       "application", applicationId, { attemptId, externalId: result.externalId ?? null, receiptHash }, this.now());
+    // Anything but a confirmed send is an error that waits on you, and is logged as one.
+    if (state === "rejected") enterError(db, applicationId, "send_refused", `The site refused the send${result.detail ? `: ${result.detail}` : ""}`, this.now(), { attemptId, confirmationText: result.confirmationText ?? null });
+    if (state === "unknown") enterError(db, applicationId, "outcome_unknown", `Outcome unknown: ${result.detail ?? "the send could not be confirmed"}`, this.now(), { attemptId });
     if (state === "unknown") this.#openReconciliation(applicationId, attemptId, result.detail ?? "The send outcome could not be confirmed", this.deps.store.current().revision);
     return { attemptId, state, outcome: result.outcome, receiptHash, externalId: result.externalId ?? null, blocked: null };
   }
@@ -189,10 +192,12 @@ export class SubmissionService {
       db.prepare("UPDATE application_attempts SET state=?, finished_at=?, outcome_json=?, receipt_hash=? WHERE id=? AND state='unknown'").run(input.outcome, time,
         JSON.stringify({ ...previous, outcome: input.outcome, reconciledBy: input.actor, reconciledAt: time, detail: input.detail,
           externalId: input.externalId ?? previous["externalId"] ?? null, receiptTextHash: textHash, observedBy: "operator" }), receiptHash === null ? null : hashKey(receiptHash), attemptId);
-      db.prepare("UPDATE applications SET state=?, updated_at=? WHERE id=?").run(input.outcome, time, applicationId);
-      finishStage(db, { applicationId, producedBy: input.actor === "operator" ? "you" : input.actor, outcome: "done", result: `Outcome recorded: ${input.outcome}`,
+      // Submitted ends the case; not sent fills the form again (with the selected résumé) for another send.
+      const sent = input.outcome === "submitted";
+      db.prepare("UPDATE applications SET state=?, state_code=NULL, state_reason=NULL, block_reason=NULL, updated_at=? WHERE id=?").run(sent ? "submitted" : "review_required", time, applicationId);
+      finishStage(db, { applicationId, producedBy: input.actor === "operator" ? "you" : input.actor, outcome: "done", result: sent ? "Outcome recorded: submitted" : "Outcome recorded: not sent",
         resultData: { attemptId, detail: input.detail }, artifacts: receiptHash ? [receiptArtifact(receiptHash)] : [], at: this.now() });
-      enterStage(db, { applicationId, stage: input.outcome, by: "you", detail: input.detail, at: this.now() });
+      enterStage(db, { applicationId, stage: sent ? "submitted" : "ready_to_prepare", by: "you", detail: sent ? input.detail : `Not sent (${input.detail}): the form is filled again`, at: this.now() });
       // The reconciliation item is closed by this decision, not by the passage of time.
       db.prepare("UPDATE attention_items SET state='resolved', version=version+1, updated_at=? WHERE subject_type='submission-reconcile' AND subject_id=? AND state='open'").run(time, applicationId);
       event(db, "application.reconciled", "application", applicationId, { attemptId, outcome: input.outcome, actor: input.actor, receiptHash }, this.now());
@@ -241,8 +246,8 @@ export class SubmissionService {
       transaction(db, () => {
         db.prepare("UPDATE application_attempts SET state='unknown', finished_at=?, outcome_json=? WHERE id=? AND state='submitting'").run(time,
           JSON.stringify({ outcome: "unknown", detail: "The service stopped after the send began; the outcome is unconfirmed", interruptedAt: row["send_started_at"], observedBy: "service" }), attemptId);
-        db.prepare("UPDATE applications SET state='submission_unknown', updated_at=? WHERE id=?").run(time, applicationId);
         enterStage(db, { applicationId, stage: "outcome_unknown", by: "system", detail: "The service stopped after the send began", at: this.now() });
+        enterError(db, applicationId, "outcome_unknown", "Outcome unknown: the service stopped after the send began", this.now(), { attemptId });
       });
       event(db, "application.submission_unknown", "application", applicationId, { attemptId, swept: true }, this.now());
       this.#openReconciliation(applicationId, attemptId, "The service stopped after the send began; confirm the outcome before another attempt", revision);
@@ -252,7 +257,7 @@ export class SubmissionService {
 
   #gates(attempt: Record<string, unknown>, applicationId: string, formUrl: string, adapter: ApplicationAdapter, db: DatabaseSync, claimed = false): Gate | null {
     const application = db.prepare("SELECT state,selected_resume_id FROM applications WHERE id=?").get(applicationId);
-    if (!application || ["submitted", "rejected"].includes(String(application["state"])) ||
+    if (!application || application["state"] === "submitted" ||
         db.prepare("SELECT 1 FROM application_attempts WHERE application_id=? AND state='submitted' LIMIT 1").get(applicationId))
       return { code: "application_finished", detail: "This application already has a recorded outcome; nothing is sent again" };
     // One job listed twice must not be applied to twice: an undecided pair holds the send.
@@ -337,7 +342,7 @@ export class SubmissionService {
   #recordRefusal(attemptId: string, applicationId: string, gate: Gate, actor: string): void {
     const db = this.deps.db, time = new Date(this.now()).toISOString();
     transaction(db, () => {
-      db.prepare("UPDATE applications SET block_reason=?, updated_at=? WHERE id=? AND state NOT IN('submitted','rejected')")
+      db.prepare("UPDATE applications SET block_reason=?, updated_at=? WHERE id=? AND state NOT IN('submitted','error')")
         .run(`${gate.code}: ${gate.detail}`.slice(0, 500), time, applicationId);
       event(db, "application.send_refused", "application", applicationId, { attemptId, code: gate.code, detail: gate.detail, actor }, this.now());
     });

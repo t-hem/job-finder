@@ -1,3 +1,4 @@
+import { ENDED_STATES, sqlList } from "./case-states.js";
 import type { DatabaseSync } from "node:sqlite";
 
 /**
@@ -29,7 +30,7 @@ export function adapterTodoSummary(db: DatabaseSync): { site: string; applicatio
   const out = new Map<string, { site: string; applications: number; unique: number }>();
   for (const prefix of Object.keys(ADAPTER_TODO)) {
     const jobs = db.prepare(`SELECT DISTINCT k.job_id FROM job_keys k JOIN applications a ON a.job_id=k.job_id
-      WHERE k.key LIKE ? AND a.state NOT IN('submitted','rejected','skipped','cancelled','terminal_failure')`).all(`${prefix}:%`) as { job_id: string }[];
+      WHERE k.key LIKE ? AND a.state NOT IN(${sqlList(ENDED_STATES)})`).all(`${prefix}:%`) as { job_id: string }[];
     for (const { job_id } of jobs) {
       const todo = adapterTodo(db, job_id);
       if (!todo) continue;

@@ -96,7 +96,7 @@ test("screening decisions persist, drive application state, and are immutable", 
   const row = screening.latest(jobId)!;
   assert.equal(row.actor, "filter");
   assert.ok(row.reasons.some(reason => reason.code === "keywords_mismatch"));
-  assert.equal(store.db.prepare("SELECT state FROM applications WHERE job_id=?").get(jobId)!.state, "skipped");
+  assert.equal(store.db.prepare("SELECT state FROM applications WHERE job_id=?").get(jobId)!.state, "excluded");
   assert.throws(() => store.db.prepare("UPDATE screening_decisions SET decision='eligible'").run(), /immutable/);
   assert.throws(() => store.db.prepare("DELETE FROM screening_decisions").run(), /immutable/);
   // Re-screening without a capture uses the text the source listed, as discovery did.
@@ -109,7 +109,7 @@ test("operator skip and requeue are audited and reversible", (t) => {
   screening.skip(jobId, "wrong seniority", 1);
   assert.equal(screening.latest(jobId)!.decision, "skipped");
   assert.equal(screening.latest(jobId)!.actor, "operator");
-  assert.equal(store.db.prepare("SELECT state FROM applications WHERE job_id=?").get(jobId)!.state, "skipped");
+  assert.equal(store.db.prepare("SELECT state FROM applications WHERE job_id=?").get(jobId)!.state, "cancelled");
   screening.requeue(jobId, 1);
   assert.equal(screening.latest(jobId)!.decision, "eligible");
   assert.equal(store.db.prepare("SELECT state FROM applications WHERE job_id=?").get(jobId)!.state, "screened");
@@ -146,8 +146,8 @@ test("re-screening a source applies its new filters to the listed text and leave
   sources.upsert({ id: "board", adapterId: "fixture", sourceKey: "board", config: { companyName: "Board", boardId: "board", filters: { ...loose, titleKeywords: ["engineer"] } } });
   assert.deepEqual(screening.rescreenSource("board", 1), { screened: 2, eligible: 1, excluded: 1, needsReview: 0 });
   const state = (jobId: string) => store.db.prepare("SELECT state FROM applications WHERE job_id=?").get(jobId)!.state;
-  assert.equal(state(counsel), "skipped");
-  assert.notEqual(state(engineer), "skipped");
+  assert.equal(state(counsel), "excluded");
+  assert.notEqual(state(engineer), "excluded");
   assert.ok(!screening.latest(engineer)!.reasons.some(reason => reason.code === "keywords_unknown"), "the listed description is screened, not treated as missing");
   assert.equal(screening.latest(mine)!.actor, "operator", "your skip is not redone");
 });

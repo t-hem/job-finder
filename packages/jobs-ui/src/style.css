@@ -72,3 +72,9 @@ button.icon { padding: 3px 6px; line-height: 0; }
 th.sortable { cursor: pointer; user-select: none; }
 th.sortable:hover { color: #d6dde6; }
 .filters input[type=text] { width: 12rem; }
+.case-ids { margin-left: auto; display: inline-flex; gap: 14px; flex-wrap: wrap; align-items: center; }
+.case-id code { font-size: .8rem; }
+td.check-mark { color: #6fd08c; font-weight: 600; }
+.error-text { color: #f08a8a; font-size: .85rem; margin-top: 4px; }
+table.interviews td.notes { min-width: 260px; }
+table.interviews td.notes textarea { font-family: inherit; }

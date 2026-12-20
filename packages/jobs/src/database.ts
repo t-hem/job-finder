@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { defaultSettings } from "./settings.js";
-import { schema, immutableTables, pendingSubmissions, questionsTable, scopedAnswersTable, jobMatchingTables, resumeFilesTable, decisionsTable, postingPayTable } from "./schema.js";
+import { schema, immutableTables, pendingSubmissions, questionsTable, scopedAnswersTable, jobMatchingTables, resumeFilesTable, decisionsTable, postingPayTable, interviewsTable } from "./schema.js";
 import { matchKey, postingKeys } from "./matching.js";
 
 /**
@@ -8,7 +8,7 @@ import { matchKey, postingKeys } from "./matching.js";
  * from the old task/agent-run model) are refused rather than migrated: start a fresh data
  * directory and re-import the library.
  */
-export const SCHEMA_VERSION = 18;
+export const SCHEMA_VERSION = 19;
 /**
  * Runs `action` atomically. Nested calls join the enclosing transaction, so composite
  * workflow steps (accept a result, open its review, queue the next stage) commit together.
@@ -72,6 +72,19 @@ export function openDatabase(file:string): DatabaseSync {
         if(!tableExists.get("model_decisions"))db.exec(decisionsTable);
         // Version 18: the pay each posting states, for salary estimates.
         if(!tableExists.get("posting_pay"))db.exec(postingPayTable);
+        // Version 19: a case ends as submitted, cancelled (with a reason) or excluded; an error waits on you.
+        if(!db.prepare("SELECT 1 FROM pragma_table_info('applications') WHERE name='state_code'").get()){
+          db.exec("ALTER TABLE applications ADD COLUMN state_code TEXT; ALTER TABLE applications ADD COLUMN state_reason TEXT;");
+          db.exec(`UPDATE applications SET state='excluded', state_code='screening', state_reason=coalesce(block_reason,'Excluded by screening'), block_reason=NULL
+            WHERE state='skipped' AND coalesce(current_stage,'')<>'skipped'`);
+          db.exec(`UPDATE applications SET state='cancelled', state_code='by_you', state_reason='Cancelled by you: '||coalesce((SELECT json_extract(d.reasons_json,'$[0].detail') FROM screening_decisions d
+              WHERE d.job_id=applications.job_id AND d.decision='skipped' ORDER BY d.created_at DESC, d.rowid DESC LIMIT 1),'Skipped'), block_reason=NULL WHERE state='skipped'`);
+          db.exec(`UPDATE applications SET state_code='duplicate', state_reason=substr(state_reason,length('Cancelled by you: ')+1) WHERE state='cancelled' AND state_reason LIKE 'Cancelled by you: Same job as %'`);
+          db.exec(`UPDATE applications SET state='error', state_code='send_refused', state_reason='The site refused the send' WHERE state='rejected';
+            UPDATE applications SET state='error', state_code='outcome_unknown', state_reason='Outcome unknown: the send began but was never confirmed' WHERE state='submission_unknown';
+            UPDATE applications SET state='error', state_code='terminal_failure', state_reason=coalesce(block_reason,'It failed and could not carry on') WHERE state='terminal_failure';`);
+        }
+        if(!tableExists.get("interviews"))db.exec(interviewsTable);
         db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`);
         return;
       }

@@ -19,6 +19,25 @@ later decisions added.)
   deliberately, per kind and per application; bulk approval and a recorded lazy pass are fine
   as long as every decision is auditable. No confidence score grants autonomy by itself.
 
+## How a case ends (2026-12-20)
+
+- **Ended:** *submitted* (went through the whole lifecycle and was sent), *cancelled* (always with
+  a reason: "Job posting no longer available", "Cancelled by you: <reason>", or "Same job as
+  <other case>"), and *excluded* (screening excluded the job; kept only so it is never screened
+  again, and hidden from History unless "Show excluded" is ticked).
+- **Error** is not an ending: a refused send, an unconfirmed send or a terminal failure waits on
+  you on the main list, with its reason, and is written to the journal at error priority so the
+  log monitor picks it up. Trying again fills the form again; an unconfirmed send is settled first.
+- **Held** jobs sit only on the Held page. Cancelling a case at its company's limit lets the best
+  held job in; above the limit nothing moves. "Add to queue" (was "Put back") takes a job past
+  the limit, but never one whose posting is gone.
+- **Closed postings** are found daily at 4am: a job missing from the last two complete scans of
+  every board it came from is cancelled, held ones included. Start (and Tailor again) also cancel
+  a case whose page says the job is gone. A page that merely lacks the title is not taken as
+  closed (it may be a reading problem); for Greenhouse jobs the board's own page is tried.
+- **Interviews** are kept on a submitted case: a time and a type each, notes optional. A round
+  without both is refused, and only a round with both counts as an interview scheduled.
+
 ## Agents
 
 - **Harness-agnostic requests.** Job finder sends a generic request (harness, model, prompt,

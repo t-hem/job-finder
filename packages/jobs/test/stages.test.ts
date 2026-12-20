@@ -300,13 +300,13 @@ test("a per-application required review opens an item, and approving it puts the
   assert.equal((await f.api(`/api/work/${applicationId}/policy`, { resume: null })).body.overrides.resume, undefined, "null returns it to the global setting");
 });
 
-test("skipping an application cancels its stage and closes its session; the list is sorted by last update", async t => {
+test("cancelling an application cancels its stage and closes its session; the list is sorted by last update", async t => {
   const f = fixture(t, { applications: 3 });
   const id = await f.tailor(1);
   await f.engine.dispatch();
   const token = tokenOf(f.spawner.created[0]!);
   f.advance(1000);
-  const skipped = await f.api(`/api/work/${f.applications[1]!.applicationId}/skip`, { reason: "Not a fit" });
+  const skipped = await f.api(`/api/work/${f.applications[1]!.applicationId}/cancel`, { reason: "Not a fit" });
   assert.equal(skipped.body.cancelledStages, 1);
   assert.equal(f.stage(id).state, "cancelled");
   assert.deepEqual(f.spawner.stopped, ["ext-1"]);
@@ -319,9 +319,10 @@ test("skipping an application cancels its stage and closes its session; the list
   assert.equal(active.counts.history, 1);
   const history = (await f.api("/api/work?view=history")).body;
   assert.equal(history.items[0].company, "Acme 1");
-  assert.equal(history.items[0].stage.stage, "skipped");
+  assert.equal(history.items[0].stage.stage, "cancelled");
+  assert.equal(history.items[0].stateReason, "Cancelled by you: Not a fit");
   const rows = (await f.api(`/api/work/${f.applications[1]!.applicationId}`)).body.history;
-  assert.deepEqual(rows.map((row: { stage: string; outcome: string }) => `${row.stage}:${row.outcome}`), ["new:done", "captured:left", "assemble:cancelled", "skipped:null"]);
+  assert.deepEqual(rows.map((row: { stage: string; outcome: string }) => `${row.stage}:${row.outcome}`), ["new:done", "captured:left", "assemble:cancelled", "cancelled:null"]);
 });
 
 test("results are checked against the stage's stored inputs: invented content and undeclared edits are refused", async t => {
@@ -460,31 +461,31 @@ test("skip works at any point short of a send, put back returns it to the queue,
   db.exec("PRAGMA foreign_keys=ON");
   f.services.reviews.open({ applicationId, subjectType: "resume", subjectId: "resume-x", subjectVersion: "v1", title: "Review résumé", detail: "", context: {}, settingsRevision: f.store.current().revision });
 
-  const skipped = await f.api(`/api/work/${applicationId}/skip`, { reason: "Not for me" });
+  const skipped = await f.api(`/api/work/${applicationId}/cancel`, { reason: "Not for me" });
   assert.equal(skipped.status, 200, JSON.stringify(skipped.body));
   assert.equal(skipped.body.cancelledAttempts, 1);
-  assert.equal(db.prepare("SELECT state FROM applications WHERE id=?").get(applicationId)!["state"], "skipped");
+  assert.equal(db.prepare("SELECT state FROM applications WHERE id=?").get(applicationId)!["state"], "cancelled");
   assert.equal(db.prepare("SELECT state FROM application_attempts WHERE id='attempt-1'").get()!["state"], "cancelled", "the unsent form cannot be sent any more");
   assert.equal(db.prepare("SELECT count(*) AS n FROM attention_items WHERE application_id=? AND state='open'").get(applicationId)!["n"], 0, "nothing waits on you for it");
 
   // An automatic pass that finds it eligible again does not bring it back.
   f.services.screening.record({ jobId, settingsRevision: 1, actor: "filter", decision: "eligible", score: 1, family: null, reasons: [{ code: "country_matched", detail: "US" }] });
-  assert.equal(db.prepare("SELECT state FROM applications WHERE id=?").get(applicationId)!["state"], "skipped");
+  assert.equal(db.prepare("SELECT state FROM applications WHERE id=?").get(applicationId)!["state"], "cancelled");
 
   // Put back: in the queue again, saying so in its history; an automatic exclusion then changes nothing.
-  const back = await f.api(`/api/work/${applicationId}/put-back`, {});
-  assert.equal(back.body.putBack, true);
+  const back = await f.api(`/api/work/${applicationId}/add-to-queue`, {});
+  assert.equal(back.body.added, true);
   const row = db.prepare("SELECT state,current_stage FROM applications WHERE id=?").get(applicationId)!;
   assert.deepEqual([row["state"], row["current_stage"]], ["screened", "screened"]);
   const last = (await f.api(`/api/work/${applicationId}`)).body.history.at(-1);
-  assert.equal(last.detail, "Put back in the queue by you");
+  assert.equal(last.detail, "Added to the queue by you");
   f.services.screening.record({ jobId, settingsRevision: 1, actor: "filter", decision: "excluded", score: 0, family: null, reasons: [{ code: "location_mismatch", detail: "No" }] });
   assert.equal(db.prepare("SELECT state FROM applications WHERE id=?").get(applicationId)!["state"], "screened");
 
   // A sent application can be neither skipped nor put back.
   db.prepare("UPDATE applications SET state='submitted' WHERE id=?").run(applicationId);
-  assert.equal((await f.api(`/api/work/${applicationId}/skip`, { reason: "late" })).status, 409);
-  assert.equal((await f.api(`/api/work/${applicationId}/put-back`, {})).status, 409);
+  assert.equal((await f.api(`/api/work/${applicationId}/cancel`, { reason: "late" })).status, 409);
+  assert.equal((await f.api(`/api/work/${applicationId}/add-to-queue`, {})).status, 409);
 });
 
 test("tailoring again cancels a form filled or approved with the old résumé, so only the new résumé waits on you", async t => {
@@ -527,7 +528,7 @@ test("a held job you put back stays in the queue past its company's limit", asyn
   rebalance(db, 1);
   const held = ids.filter(({ applicationId }) => db.prepare("SELECT state FROM applications WHERE id=?").get(applicationId)!["state"] === "held");
   assert.equal(held.length, 2);
-  assert.equal((await f.api(`/api/work/${held[0]!.applicationId}/put-back`, {})).body.putBack, true);
+  assert.equal((await f.api(`/api/work/${held[0]!.applicationId}/add-to-queue`, {})).body.added, true);
   rebalance(db, 1);
   assert.equal(db.prepare("SELECT state FROM applications WHERE id=?").get(held[0]!.applicationId)!["state"], "screened");
   assert.equal(db.prepare("SELECT state FROM applications WHERE id=?").get(held[1]!.applicationId)!["state"], "held");
@@ -637,4 +638,107 @@ test("a task Switchboard reports as stalled is resent after a couple of quiet mi
   const row = (await f.api(`/api/work/${f.applications[0]!.applicationId}`)).body.history.find((entry: { stageRunId: string | null }) => entry.stageRunId === id);
   assert.equal(row.resends[0].by, "automatic");
   assert.equal(row.resends[0].why, "Stalled (error): Upstream error from InferenceNet: Inference request failed");
+});
+
+test("cancelling a case at its company's limit lets the best held job in; above the limit nothing moves", async t => {
+  const f = fixture(t, { applications: 0 });
+  const db = f.services.db;
+  const { rebalance } = await import("../src/priority.js");
+  const ids = [0, 1, 2, 3].map(n => {
+    const { jobId, applicationId } = f.services.postings.ingest({ adapterId: "fixture", company: "Cap Co", title: `Engineer ${n}`, originalUrl: `https://cap.example/${n}`, descriptionText: "Body", provenance: "browser" });
+    f.services.screening.record({ jobId, settingsRevision: 1, actor: "filter", decision: "eligible", score: 1, family: null, reasons: [] });
+    return applicationId;
+  });
+  rebalance(db, 2);
+  const state = (id: string) => String(db.prepare("SELECT state FROM applications WHERE id=?").get(id)!["state"]);
+  const queued = ids.filter(id => state(id) === "screened"), held = ids.filter(id => state(id) === "held");
+  assert.deepEqual([queued.length, held.length], [2, 2]);
+  // Added by hand past the limit: three in the queue, one held.
+  assert.equal((await f.api(`/api/work/${held[0]}/add-to-queue`, {})).body.added, true);
+  assert.equal(state(held[0]!), "screened");
+  // Cancelling one of three leaves two: at the limit, so the last held job stays held.
+  // (Settings say 3 by default; this test ranks with 2 by asking rebalance directly.)
+  const store = f.store, current = store.current();
+  store.update(current.revision, { ...current.value, perCompany: 2 });
+  const cancelled = await f.api(`/api/work/${queued[0]}/cancel`, { reason: "Not this one" });
+  assert.equal(cancelled.status, 200, JSON.stringify(cancelled.body));
+  assert.equal(state(held[1]!), "held", "above the limit, a cancel moves nothing up");
+  // Cancelling another brings it below the limit: the held job moves into the queue.
+  await f.api(`/api/work/${queued[1]}/cancel`, { reason: "Nor this one" });
+  assert.equal(state(held[1]!), "screened");
+  const row = db.prepare("SELECT state,state_code,state_reason FROM applications WHERE id=?").get(queued[1]!)!;
+  assert.deepEqual([row["state"], row["state_code"], row["state_reason"]], ["cancelled", "by_you", "Cancelled by you: Nor this one"]);
+});
+
+test("a posting missing from the last two complete scans of its board is closed, held ones too; a closed posting cannot be added back", async t => {
+  const f = fixture(t, { applications: 2 });
+  const db = f.services.db;
+  f.services.sources.upsert({ id: "board", adapterId: "fixture", sourceKey: "board", config: { companyName: "Acme", boardId: "board" } });
+  const jobOf = (id: string) => String(db.prepare("SELECT job_id FROM applications WHERE id=?").get(id)!["job_id"]);
+  const [gone, live] = f.applications.map(a => a.applicationId) as [string, string];
+  for (const id of [gone, live]) db.prepare("INSERT INTO job_aliases(id,job_id,source_id,external_id,original_url,discovered_at) VALUES(?,?,?,?,?,?)").run(`alias-${id}`, jobOf(id), "board", id.slice(0, 6), "u", "2026-01-01T00:00:00Z");
+  db.prepare("UPDATE jobs SET discovered_at='2026-01-01T00:00:00Z', last_seen_at='2026-01-01T00:00:00Z'").run();
+  db.prepare("UPDATE jobs SET last_seen_at='2026-01-03T00:00:00Z' WHERE id=?").run(jobOf(live));
+  db.prepare("UPDATE applications SET state='held' WHERE id=?").run(gone);
+  const { closedPostingCases } = await import("../src/closed-postings.js");
+  const run = (at: string, state = "completed") => db.prepare("INSERT INTO search_runs(id,source_id,settings_revision,state,created_at,finished_at) VALUES(?,?,1,?,?,?)").run(`run-${at}`, "board", state, at, at);
+  run("2026-01-02T00:00:00Z");
+  assert.equal(closedPostingCases(db).length, 0, "one scan is not enough");
+  run("2026-01-02T06:00:00Z", "blocked");
+  assert.equal(closedPostingCases(db).length, 0, "a scan that stopped early closes nothing");
+  run("2026-01-02T12:00:00Z");
+  assert.deepEqual(closedPostingCases(db).map(row => row.applicationId), [gone]);
+  const checked = await f.api("/api/postings/check-closed", {});
+  assert.equal(checked.body.cancelled, 1);
+  const row = db.prepare("SELECT state,state_code,state_reason FROM applications WHERE id=?").get(gone)!;
+  assert.deepEqual([row["state"], row["state_code"], row["state_reason"]], ["cancelled", "posting_closed", "Job posting no longer available"]);
+  assert.equal(String(db.prepare("SELECT state FROM applications WHERE id=?").get(live)!["state"]) === "cancelled", false);
+  assert.equal((await f.api(`/api/work/${gone}/add-to-queue`, {})).status, 409);
+  // Automatic screening never brings it back.
+  f.services.screening.record({ jobId: jobOf(gone), settingsRevision: 1, actor: "filter", decision: "eligible", score: 1, family: null, reasons: [] });
+  assert.equal(String(db.prepare("SELECT state FROM applications WHERE id=?").get(gone)!["state"]), "cancelled");
+  const { closedCheckDue } = await import("../src/closed-postings.js");
+  const at = (hour: number) => new Date(2030, 0, 5, hour).getTime();
+  db.prepare("INSERT INTO events(occurred_at,kind,subject_type,subject_id,payload_json) VALUES(?,?,?,?,?)").run(new Date(at(5) - 86400000).toISOString(), "postings.closed_checked", "system", "x", "{}");
+  assert.equal(closedCheckDue(db, at(3)), false, "not before 4am");
+  assert.equal(closedCheckDue(db, at(4)), true, "once a day from 4am");
+});
+
+test("interviews on a submitted case need a time and a type; an empty round is refused and never counts", async t => {
+  const f = fixture(t, { applications: 1 });
+  const db = f.services.db;
+  const { applicationId } = f.applications[0]!;
+  const send = (method: "PUT" | "DELETE", url: string, payload?: unknown) => f.app.inject({ url, method, headers: { authorization: `Bearer ${TOKEN}` }, ...(payload ? { payload } : {}) });
+  assert.equal((await f.api(`/api/work/${applicationId}/interviews`, { scheduledAt: "2030-01-02T10:00", type: "HR Screening" })).status, 409, "only on a submitted case");
+  db.prepare("UPDATE applications SET state='submitted' WHERE id=?").run(applicationId);
+  const empty = await f.api(`/api/work/${applicationId}/interviews`, { scheduledAt: "", type: "", notes: "" });
+  assert.equal(empty.status, 400);
+  assert.match(empty.body.error.message, /date and time.*interview type/);
+  const submitted = async () => (await f.api("/api/work?view=submitted")).body.items[0];
+  assert.equal((await submitted()).interviewScheduled, false);
+  const added = await f.api(`/api/work/${applicationId}/interviews`, { scheduledAt: "2030-01-02T10:00", type: "Technical Interview" });
+  assert.equal(added.status, 200, JSON.stringify(added.body));
+  assert.equal((await submitted()).interviewScheduled, true);
+  assert.equal((await send("PUT", `/api/interviews/${added.body.id}`, { scheduledAt: "2030-01-03T10:00", type: "Team Interview", notes: "Panel of four" })).statusCode, 200);
+  assert.equal((await f.api(`/api/work/${applicationId}`)).body.interviews[0].notes, "Panel of four");
+  assert.equal((await send("DELETE", `/api/interviews/${added.body.id}`)).statusCode, 200);
+  assert.equal((await submitted()).interviewScheduled, false);
+});
+
+test("a case in error waits on you; trying again fills the form again", async t => {
+  const f = fixture(t, { applications: 1 });
+  const db = f.services.db;
+  const { applicationId } = f.applications[0]!;
+  const { enterError } = await import("../src/cases.js");
+  const logged: string[] = [];
+  t.mock.method(console, "error", (line: string) => { logged.push(String(line)); });
+  enterError(db, applicationId, "send_refused", "The site refused the send: already applied", Date.now());
+  assert.match(logged[0]!, /^<3>ERROR job-finder case error \[send_refused\]/, "logged plainly as an error");
+  const item = (await f.api(`/api/work/${applicationId}`)).body;
+  assert.equal(item.needsYou, true);
+  assert.deepEqual(item.waiting.map((entry: { kind: string }) => entry.kind), ["error"]);
+  assert.ok((await f.api("/api/work")).body.items.some((one: { id: string }) => one.id === applicationId), "an error is on the main list");
+  assert.equal((await f.api(`/api/work/${applicationId}/retry`, {})).body.retried, true);
+  const row = db.prepare("SELECT state,current_stage,state_code FROM applications WHERE id=?").get(applicationId)!;
+  assert.deepEqual([row["state"], row["current_stage"], row["state_code"]], ["review_required", "ready_to_prepare", null]);
 });

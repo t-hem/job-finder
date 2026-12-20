@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { htmlToText } from "./html.js";
 import { event } from "./events.js";
 import { employmentOf, type Employment } from "./employment.js";
+import { ENDED_UNSENT_STATES, UNSTARTED_STATES, sqlList } from "./case-states.js";
 
 /**
  * Which eligible jobs get worked first, and how many per company.
@@ -10,7 +11,7 @@ import { employmentOf, type Employment } from "./employment.js";
  *   Pega (real experience, the most replies) > Python, Java or databases > anything else,
  *   and within each, junior to senior roles ahead of staff, principal and distinguished ones.
  * Per company only the best `limit` are kept in the queue (`screened`); the rest wait as
- * `held`, and move up when one ahead of them is skipped, rejected or cancelled. Applications
+ * `held`, and move up when one ahead of them is cancelled. Applications
  * already under way, or sent, count against the company's limit. A staffing firm (a company whose
  * jobs come from a staffing source, such as TEKsystems or Apex) posts for many clients at once,
  * so it has its own, higher limit.
@@ -68,8 +69,8 @@ export function priorityOf(title: string, descriptionText: string, employmentTyp
 }
 
 /** States that hold no place in a company's limit: not started, set aside, or ended without sending. */
-const OPEN = ["discovered", "captured", "screened", "held"];
-const ENDED = ["skipped", "cancelled", "rejected", "terminal_failure"];
+const OPEN = UNSTARTED_STATES;
+const ENDED = ENDED_UNSENT_STATES;
 /** Work has started on it: a stage was run, or its state moved past screening. */
 const STARTED = `(EXISTS (SELECT 1 FROM stage_runs r WHERE r.application_id=a.id) OR a.state NOT IN(${[...OPEN, ...ENDED].map(s => `'${s}'`).join(",")}))`;
 const NOT_STARTED = `NOT EXISTS (SELECT 1 FROM stage_runs r WHERE r.application_id=a.id)`;
@@ -106,7 +107,7 @@ export function rebalance(db: DatabaseSync, limit: number, now: () => number = D
     FROM applications a JOIN jobs j ON j.id=a.job_id
     WHERE a.state IN('screened','held') AND ${NOT_STARTED} ORDER BY a.priority DESC, j.discovered_at DESC, a.rowid`).all() as Row[];
   const counted = new Map((db.prepare(`SELECT lower(trim(j.company)) AS company,count(*) AS n FROM applications a JOIN jobs j ON j.id=a.job_id
-    WHERE ${STARTED} AND a.state NOT IN('skipped','cancelled','rejected','terminal_failure') GROUP BY 1`).all() as Row[]).map(row => [String(row["company"]), Number(row["n"])]));
+    WHERE ${STARTED} AND a.state NOT IN(${sqlList(ENDED)}) GROUP BY 1`).all() as Row[]).map(row => [String(row["company"]), Number(row["n"])]));
   const staffing = new Set((db.prepare(`SELECT DISTINCT lower(trim(j.company)) AS company FROM jobs j JOIN job_aliases al ON al.job_id=j.id
     JOIN sources s ON s.id=al.source_id WHERE s.adapter_id IN(${STAFFING_ADAPTERS.map(() => "?").join(",")})`).all(...STAFFING_ADAPTERS) as Row[]).map(row => String(row["company"])));
   const taken = new Map<string, number>();

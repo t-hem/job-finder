@@ -6,6 +6,7 @@ import { continueAnswered } from "./questions-api.js";
 import { prepareSelected } from "./applications-api.js";
 import { autoStart } from "./start.js";
 import { rebalanceNow } from "./priority.js";
+import { dailyClosedCheck } from "./closed-postings.js";
 
 /**
  * The service's background loop. It holds the scheduler lease, and each tick it runs one
@@ -66,6 +67,8 @@ export class JobsWorker {
         .catch(error => console.error("[answering]", error)).finally(() => { this.continuing = null; });
       if (!this.discovery && this.now() - this.lastDiscovery >= this.discoveryMs) {
         this.lastDiscovery = this.now();
+        // Once a day (4am): cases whose posting was taken down are cancelled.
+        try { dailyClosedCheck(this.services); } catch (error) { console.error("[closed postings]", error); }
         // Each cycle: what ended frees a place for a held job, then discovery adds new ones.
         try { rebalanceNow(this.services); } catch (error) { console.error("[priority]", error); }
         this.discovery = this.services.scheduler.runOnce({ signal: this.stopping.signal })

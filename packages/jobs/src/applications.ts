@@ -23,7 +23,7 @@ export type HandoffContext = { applicationId: string; adapterId?: string; formUr
 export function assertApplicationEditable(db: DatabaseSync, id: string): Record<string, unknown> {
   const application = db.prepare("SELECT * FROM applications WHERE id=?").get(id);
   if (!application) throw new AppError("application_missing", "Application not found", 404);
-  if (["submitted", "rejected", "submission_unknown"].includes(String(application["state"])) ||
+  if (application["state"] === "submitted" ||
       db.prepare("SELECT 1 FROM application_attempts WHERE application_id=? AND state IN('submitting','unknown','submitted') LIMIT 1").get(id)) {
     throw new AppError("application_locked", "This application has a completed or unresolved send; reconcile its outcome before changing it", 409);
   }

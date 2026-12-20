@@ -4,6 +4,7 @@ import { MAX_CAPTURE_AGE_MS } from "./evidence.js";
 import { adviseTarget, resolveTarget } from "./targets.js";
 import type { Services } from "./services.js";
 import { decideKind } from "./jev.js";
+import { cancelCase, POSTING_CLOSED } from "./cases.js";
 
 /**
  * Starting an application: what turns a job in the queue into work. The posting is captured
@@ -14,12 +15,20 @@ import { decideKind } from "./jev.js";
  * Tailoring only creates the stage; sending it to Switchboard is the dispatcher's, one request
  * a second for everything, so a Start button and the background job queue up the same way.
  */
-export type StartDeps = Pick<Services, "db" | "store" | "capture" | "postings" | "library" | "engine" | "config"> & { jevFetch?: typeof fetch };
+export type StartDeps = Pick<Services, "db" | "store" | "capture" | "postings" | "library" | "engine" | "config" | "screening" | "reviews"> & { jevFetch?: typeof fetch };
 export type StartOutcome =
   | { state: "tailoring"; stageRunId: string; created: boolean; target: string; captured: boolean }
-  | { state: "needs_kind"; detail: string; captured: boolean };
+  | { state: "needs_kind"; detail: string; captured: boolean }
+  /** The posting is gone: the case was cancelled. */
+  | { state: "cancelled"; detail: string; captured: boolean };
 
 const GONE = /\b(no longer (open|available|active|accepting applications)|(was|is|were) not found|job not found|(has|have) been (filled|closed|removed))\b/i;
+/** Why a captured page says the posting itself is gone (closed, filled, not found), or null. */
+export function postingGone(text: string, finalUrl: string): string | null {
+  if (/[?&]error=true\b/.test(finalUrl)) return "The job board sent the posting to its error page: it is probably closed";
+  if (GONE.test(text.slice(0, 3000))) return "The page says the job is no longer open or was not found";
+  return null;
+}
 const words = (text: string) => text.toLowerCase().match(/[a-z0-9+#]{3,}/g) ?? [];
 /**
  * Why a captured page is not this job's posting, or null if it is: the page says the job is
@@ -27,8 +36,8 @@ const words = (text: string) => text.toLowerCase().match(/[a-z0-9+#]{3,}/g) ?? [
  * of its words), as a careers search page or a site's home page does not.
  */
 export function notThePosting(title: string, text: string, finalUrl: string): string | null {
-  if (/[?&]error=true\b/.test(finalUrl)) return "The job board sent the posting to its error page: it is probably closed";
-  if (GONE.test(text.slice(0, 3000))) return "The page says the job is no longer open or was not found";
+  const gone = postingGone(text, finalUrl);
+  if (gone) return gone;
   const wanted = words(title), shown = new Set(words(text));
   if (wanted.length && wanted.filter(word => shown.has(word)).length / wanted.length < 0.7)
     return "The page does not show this job's title: it may be a careers search page, or the posting was taken down";
@@ -45,26 +54,22 @@ function greenhouseEmbed(db: StartDeps["db"], jobId: string): string | null {
 /** Applications that can be started: in the queue or held, never sent or closed. */
 const STARTABLE = ["discovered", "captured", "screened", "held"];
 
-export async function startApplication(deps: StartDeps, applicationId: string, input: { target?: string; by: "you" | "automatic" }, now: () => number = Date.now): Promise<StartOutcome> {
-  const { db, library, engine } = deps;
-  const application = db.prepare(`SELECT a.id,a.job_id,a.state,j.title,j.company,j.canonical_url FROM applications a JOIN jobs j ON j.id=a.job_id WHERE a.id=?`)
-    .get(applicationId) as Record<string, unknown> | undefined;
+/**
+ * A recent, complete capture of this job's posting: the stored one if it is the posting and not
+ * too old, else taken now (falling back to the Greenhouse board's own page). A page that says the
+ * posting is gone cancels the case.
+ */
+export async function ensureCapture(deps: StartDeps, applicationId: string, now: () => number = Date.now, force = false): Promise<{ snapshot: Record<string, unknown>; captured: boolean } | { cancelled: string }> {
+  const { db } = deps;
+  const application = db.prepare(`SELECT a.job_id,j.title,j.canonical_url FROM applications a JOIN jobs j ON j.id=a.job_id WHERE a.id=?`).get(applicationId) as Record<string, unknown> | undefined;
   if (!application) throw new AppError("application_missing", "Application not found", 404);
-  const active = db.prepare("SELECT id FROM stage_runs WHERE application_id=? AND state IN('pending','dispatched') ORDER BY created_at DESC LIMIT 1").get(applicationId);
-  if (active) return { state: "tailoring", stageRunId: String(active["id"]), created: false, target: "", captured: false };
-  if (!STARTABLE.includes(String(application["state"])))
-    throw new AppError("not_startable", `This application is ${String(application["state"])}; only one in the queue or held can be started (put it back first)`, 409);
-  const profile = library.profiles().at(-1);
-  if (!profile || !library.templates().length) throw new AppError("library_missing", "Import a career library first", 409);
-
-  // 1. A recent, complete capture of the posting, made now if there is none.
   const jobId = String(application["job_id"]);
   const latest = () => db.prepare(`SELECT id,description_text,captured_at FROM job_snapshots WHERE job_id=? AND completeness='complete' ORDER BY captured_at DESC, rowid DESC LIMIT 1`)
     .get(jobId) as Record<string, unknown> | undefined;
   let snapshot = latest(), captured = false;
   const title = String(application["title"]);
   // A capture of some other page (a careers search, "job not found") is no capture: take it again.
-  if (!snapshot || now() - Date.parse(String(snapshot["captured_at"])) > MAX_CAPTURE_AGE_MS || notThePosting(title, String(snapshot["description_text"]), "")) {
+  if (!snapshot || now() - Date.parse(String(snapshot["captured_at"])) > MAX_CAPTURE_AGE_MS || notThePosting(title, String(snapshot["description_text"]), "") || force) {
     if (!deps.capture) throw new AppError("browser_unavailable", "No browser is configured to capture the posting", 409);
     const take = async (url: string) => {
       const outcome = await deps.capture!.capture(url, { allowPrivate: deps.config.allowPrivateImport === true });
@@ -72,6 +77,7 @@ export async function startApplication(deps: StartDeps, applicationId: string, i
       return wrongPage ? { ...outcome, completeness: "partial" as const, warning: wrongPage } : outcome;
     };
     let outcome = await take(String(application["canonical_url"]));
+    const gone = postingGone(outcome.descriptionText, outcome.finalUrl);
     // A company's own careers page can lose a posting its Greenhouse board still has: the board's
     // embed page shows the posting itself.
     const embed = outcome.completeness === "complete" ? null : greenhouseEmbed(db, jobId);
@@ -82,10 +88,35 @@ export async function startApplication(deps: StartDeps, applicationId: string, i
     deps.postings.recordSnapshot({ jobId, purpose: "discovery", fetchedUrl: outcome.fetchedUrl, finalUrl: outcome.finalUrl,
       descriptionText: outcome.descriptionText, screenshot: outcome.screenshot, captureVersion: `browser:${outcome.captureJson.captureVersion}`,
       capture: outcome.captureJson, completeness: outcome.completeness, failureDetail: outcome.warning });
+    // The posting says it is gone (and its board has no copy): the case is cancelled, not retried.
+    if (outcome.completeness !== "complete" && gone) {
+      cancelCase(deps, applicationId, { code: "posting_closed", reason: POSTING_CLOSED });
+      return { cancelled: `${POSTING_CLOSED}: ${gone}` };
+    }
     if (outcome.completeness !== "complete") throw new AppError("capture_incomplete", `The posting could not be captured completely${outcome.warning ? `: ${outcome.warning}` : ""}`, 409);
     snapshot = latest(); captured = true;
   }
   if (!snapshot) throw new AppError("capture_incomplete", "The posting could not be captured", 409);
+
+  return { snapshot, captured };
+}
+
+export async function startApplication(deps: StartDeps, applicationId: string, input: { target?: string; by: "you" | "automatic" }, now: () => number = Date.now): Promise<StartOutcome> {
+  const { db, library, engine } = deps;
+  const application = db.prepare(`SELECT a.id,a.job_id,a.state,j.title,j.company,j.canonical_url FROM applications a JOIN jobs j ON j.id=a.job_id WHERE a.id=?`)
+    .get(applicationId) as Record<string, unknown> | undefined;
+  if (!application) throw new AppError("application_missing", "Application not found", 404);
+  const active = db.prepare("SELECT id FROM stage_runs WHERE application_id=? AND state IN('pending','dispatched') ORDER BY created_at DESC LIMIT 1").get(applicationId);
+  if (active) return { state: "tailoring", stageRunId: String(active["id"]), created: false, target: "", captured: false };
+  if (!STARTABLE.includes(String(application["state"])))
+    throw new AppError("not_startable", `This application is ${String(application["state"])}; only one in the queue or held can be started (add it to the queue first)`, 409);
+  const profile = library.profiles().at(-1);
+  if (!profile || !library.templates().length) throw new AppError("library_missing", "Import a career library first", 409);
+
+  // 1. A recent, complete capture of the posting, made now if there is none.
+  const captureResult = await ensureCapture(deps, applicationId, now);
+  if ("cancelled" in captureResult) return { state: "cancelled", detail: captureResult.cancelled, captured: true };
+  const { snapshot, captured } = captureResult;
 
   // 2. Which kind of résumé: the one asked for, else the recommendation unless it is a close call.
   const advice = adviseTarget(library, profile, { title: String(application["title"]), descriptionText: String(snapshot["description_text"]) });

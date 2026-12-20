@@ -75,7 +75,7 @@ const table = (headers, rows) => rows.length
 // ---------- router ----------
 
 const routes = [
-  [/^#?\/?$/, () => workPage('active')], [/^#\/history$/, () => workPage('history')], [/^#\/held$/, () => workPage('held')], [/^#\/app\/(.+)$/, applicationPage],
+  [/^#?\/?$/, () => workPage('active')], [/^#\/history$/, () => workPage('history')], [/^#\/held$/, () => workPage('held')], [/^#\/submitted$/, () => workPage('submitted')], [/^#\/app\/(.+)$/, applicationPage],
   [/^#\/stage\/(.+)$/, stagePage], [/^#\/stats$/, statsPage], [/^#\/sources$/, sourcesPage], [/^#\/library$/, libraryPage],
   [/^#\/activity$/, activityPage], [/^#\/answers$/, answersPage], [/^#\/settings$/, settingsPage],
 ];
@@ -156,13 +156,23 @@ async function approveWaiting(item, reason, settingsRevision) {
   }
   return any;
 }
-const skipItem = (item, reason) => api(`/api/work/${item.id}/skip`, { reason });
-/** Back into the queue: anything skipped, excluded, held, cancelled or failed that was never sent. */
-const SENT = ['submitted', 'rejected', 'submitting', 'unknown'];
+const cancelItem = (item, reason) => api(`/api/work/${item.id}/cancel`, { reason });
+/** Asks for the reason, then cancels. Returns null if you changed your mind. */
+const askCancelReason = (what = 'this application') => {
+  const reason = prompt(`Why cancel ${what}? (kept with the case)`);
+  return reason === null ? null : reason.trim() || 'No reason given';
+};
+/** Sent, or a send whose outcome is in doubt: never cancelled or added back. */
+const SENT = ['submitted', 'submitting'];
 const STARTABLE = ['discovered', 'captured', 'screened', 'held'];
-const putBackButton = item => SENT.includes(item.state) ? h('span', { class: 'muted', title: 'Sent applications are not put back' }, 'sent')
-  : h('button', { title: 'Put it back in the queue; it starts again from tailoring and stays in the queue past its company\'s limit',
-    onclick: () => void act('Put back in the queue', () => api(`/api/work/${item.id}/put-back`, {})) }, 'Put back');
+/** Into the queue: anything cancelled, excluded or held that was never sent, unless its posting is gone. */
+const addToQueueButton = item => SENT.includes(item.state) ? h('span', { class: 'muted' }, 'sent')
+  : item.stateCode === 'posting_closed' ? h('span', { class: 'muted', title: 'The job posting is no longer available' }, 'posting gone')
+  : h('button', { title: 'Add it to the queue; it starts again from tailoring and stays in the queue past its company\'s limit',
+    onclick: () => void act('Added to the queue', () => api(`/api/work/${item.id}/add-to-queue`, {})) }, 'Add to queue');
+/** How a case ended, in words. */
+const ENDED_AS = { posting_closed: 'Cancelled: posting no longer available', by_you: 'Cancelled by you', duplicate: 'Cancelled: same job', excluded: 'Excluded by screening' };
+const endedKey = item => item.state === 'excluded' ? 'excluded' : item.stateCode ?? 'by_you';
 const policyLabel = item => `résumé ${item.policies.resume} · application ${item.policies.application}`;
 
 function waitingLine(item) {
@@ -179,8 +189,8 @@ function waitingLine(item) {
 // The pipeline's stages, furthest along first: the list's default order.
 const STAGE_ORDER = ['ready_to_send', 'approve', 'needs_input', 'answer', 'resume_review', 'edit', 'assemble', 'ready_to_prepare', 'screened', 'captured', 'new'];
 const stageRank = item => { const at = STAGE_ORDER.indexOf(item.stage?.stage); return at < 0 ? STAGE_ORDER.length : at; };
-// What an application can be waiting on you for, in full, nearest to sending first.
-const WAITING_LABELS = { send: 'Approved and ready to send', 'application-approval': 'Approve the filled application', resume: 'Review résumé',
+// What an application can be waiting on you for, in full: an error first, then nearest to sending.
+const WAITING_LABELS = { error: 'Error (needs a look)', send: 'Approved and ready to send', 'application-approval': 'Approve the filled application', resume: 'Review résumé',
   questions: 'Answer questions', screening: 'Screening could not decide', 'choose-kind': 'Choose the kind of résumé', 'start-failed': 'Start failed', 'agent-failed': 'Agent could not be sent',
   'agent-idle': 'Agent gone quiet', 'possible-duplicate': 'Possible duplicate' };
 const WAITING_ORDER = Object.keys(WAITING_LABELS);
@@ -189,37 +199,55 @@ const waitingRank = item => item.waiting.length
   ? Math.min(...item.waiting.map(entry => { const at = WAITING_ORDER.indexOf(entry.kind); return at < 0 ? WAITING_ORDER.length : at; })) : WAITING_ORDER.length + 1;
 const NOT_WAITING = '__none';
 const timeOf = value => typeof value === 'number' ? value : Date.parse(value) || 0;
-const SORTS = { company: item => item.company.toLowerCase(), role: item => item.title.toLowerCase(), stage: stageRank, waiting: waitingRank, updated: item => -timeOf(item.updatedAt) };
+const SORTS = { company: item => item.company.toLowerCase(), role: item => item.title.toLowerCase(), stage: stageRank, waiting: waitingRank, updated: item => -timeOf(item.updatedAt),
+  interview: item => item.interviewScheduled ? 0 : 1, stages: item => -Number(item.stages ?? 0), ended: item => ENDED_AS[endedKey(item)] ?? '' };
 const order = (a, b) => typeof a === 'string' ? a.localeCompare(b) : a - b;
-/** Filters and sort order on the Applications list, kept for this browser tab. */
-const listState = Object.assign({ company: '', role: '', stage: '', waiting: '', duplicate: false, sort: null }, JSON.parse(sessionStorage.getItem('jobs.list') ?? '{}'));
-const saveListState = () => sessionStorage.setItem('jobs.list', JSON.stringify(listState));
+/** Filters and sort order on each list, kept for this browser tab. */
+const LIST_DEFAULTS = { company: '', role: '', id: '', stage: '', waiting: '', duplicate: false, interview: '', ended: '', excluded: false, sort: null };
+const listStates = {};
+const listStateFor = view => listStates[view] ??= Object.assign({ ...LIST_DEFAULTS }, JSON.parse(sessionStorage.getItem(`jobs.list.${view}`) ?? (view === 'active' ? sessionStorage.getItem('jobs.list') : null) ?? '{}'));
+const saveListState = view => sessionStorage.setItem(`jobs.list.${view}`, JSON.stringify(listStates[view]));
+const idMatches = (item, needle) => [item.id, item.jobId, ...(item.postingIds ?? [])].some(value => String(value ?? '').toLowerCase().includes(needle));
+const VIEW_TITLES = { active: 'Applications', held: 'Held', submitted: 'Submitted', history: 'History' };
+let workFetch = 0;
 
 async function workPage(view) {
-  const [data, settings] = await Promise.all([api(`/api/work?view=${view}`), api('/api/settings')]);
-  const title = h('h1', {}, view === 'active' ? `Applications (${data.counts.active})` : view === 'held' ? `Held (${data.counts.held})` : `History (${data.counts.history})`);
-  if (view !== 'active') return [title,
-    view === 'held' ? h('p', { class: 'muted' }, `Eligible jobs past the per-company limit (${settings.value.perCompany ?? 3}; ${settings.value.perStaffingFirm ?? 25} for staffing firms), best first. Each moves into Applications when one ahead of it at the same company is skipped, rejected or cancelled, or now with Put back. Change the limit in Settings.`) : null,
-    table(view === 'held' ? ['Company', 'Role', 'Updated', ''] : ['Company', 'Role', 'Ended as', 'Stages', 'Updated', ''], data.items.map(item => {
-      const role = roleCell(item);
-      if (view === 'held') return h('tr', {}, h('td', {}, item.company), role, h('td', { class: 'muted' }, when(item.updatedAt)), h('td', {}, putBackButton(item)));
-      return h('tr', {}, h('td', {}, item.company), role, stageCell(item), h('td', {}, item.stages), h('td', { class: 'muted' }, when(item.updatedAt)), h('td', {}, putBackButton(item)));
-    }))];
-
-  const items = onlyNeedsYou ? data.items.filter(item => item.needsYou) : data.items;
+  const state = listStateFor(view);
+  const save = () => saveListState(view);
+  // Long lists (Held, and History with its thousands of excluded jobs) are narrowed on the server
+  // as well, so a search finds jobs past the first page; the rest are filtered in the browser.
+  const serverSide = () => view === 'held' || (view === 'history' && state.excluded);
+  const query = () => {
+    const params = new URLSearchParams({ view });
+    if (view === 'history' && state.excluded) params.set('excluded', '1');
+    if (serverSide()) for (const key of ['company', 'role', 'id', 'ended']) if (state[key].trim()) params.set(key, state[key].trim());
+    return `/api/work?${params}`;
+  };
+  const [first, settings] = await Promise.all([api(query()), api('/api/settings')]);
+  let data = first;
+  const title = h('h1', {}, `${VIEW_TITLES[view]} (${view === 'history' ? data.counts.history + (state.excluded ? data.counts.excluded : 0) : data.counts[view]})`);
+  const itemsOf = () => view === 'active' && onlyNeedsYou ? data.items.filter(item => item.needsYou) : data.items;
+  let items = itemsOf();
   const selected = new Set();
   let visible = [];
   const shown = () => {
-    const company = listState.company.trim().toLowerCase(), role = listState.role.trim().toLowerCase();
+    const company = state.company.trim().toLowerCase(), role = state.role.trim().toLowerCase(), id = state.id.trim().toLowerCase();
     const kept = items.filter(item => (!company || item.company.toLowerCase().includes(company))
       && (!role || item.title.toLowerCase().includes(role))
-      && (!listState.stage || item.stage?.stage === listState.stage)
-      && (!listState.waiting || (listState.waiting === NOT_WAITING ? !item.waiting.length : item.waiting.some(entry => entry.kind === listState.waiting)))
-      && (!listState.duplicate || item.waiting.some(entry => entry.kind === 'possible-duplicate')));
-    const { key, dir } = listState.sort ?? {};
-    // Unsorted: furthest along first, then most recently updated. A chosen column breaks ties by most recently updated.
+      && (!id || idMatches(item, id))
+      && (view !== 'active' || !state.stage || item.stage?.stage === state.stage)
+      && (view !== 'active' || !state.waiting || (state.waiting === NOT_WAITING ? !item.waiting.length : item.waiting.some(entry => entry.kind === state.waiting)))
+      && (view !== 'active' || !state.duplicate || item.waiting.some(entry => entry.kind === 'possible-duplicate'))
+      && (view !== 'submitted' || !state.interview || (state.interview === 'yes') === item.interviewScheduled)
+      && (view !== 'history' || !state.ended || endedKey(item) === state.ended));
+    const { key, dir } = state.sort ?? {};
+    const position = new Map(data.items.map((item, index) => [item.id, index]));
+    // Unsorted: the main list furthest along first, Held best first, the others most recently updated.
+    // A chosen column breaks ties by most recently updated.
     const compare = key && SORTS[key] ? (a, b) => dir * order(SORTS[key](a), SORTS[key](b)) || order(SORTS.updated(a), SORTS.updated(b))
-      : (a, b) => order(stageRank(a), stageRank(b)) || order(SORTS.updated(a), SORTS.updated(b));
+      : view === 'active' ? (a, b) => order(stageRank(a), stageRank(b)) || order(SORTS.updated(a), SORTS.updated(b))
+      : view === 'held' ? (a, b) => position.get(a.id) - position.get(b.id)
+      : (a, b) => order(SORTS.updated(a), SORTS.updated(b));
     return kept.sort(compare);
   };
   const checkAll = h('input', { type: 'checkbox', onchange: () => {
@@ -232,36 +260,86 @@ async function workPage(view) {
     const picked = opts.all ? visible : chosen();
     if (!picked.length) return toast(opts.all ? 'Nothing to do.' : 'Select at least one application.', true);
     if (opts.confirm && !confirm(opts.confirm(picked.length))) return;
-    void act(null, () => runBulk(label, picked, fn));
+    const extra = opts.ask ? opts.ask(picked.length) : undefined;
+    if (opts.ask && extra === null) return;
+    void act(null, () => runBulk(label, picked, item => fn(item, extra)));
   } }, label);
   const lazy = bulk('Lazy pass', item => approveWaiting(item, LAZY_REASON, settings.revision), {
     class: 'lazy', all: true, confirm: () => `Approve everything waiting on ${waitingApprovals().length} application(s)${visible.length < items.length ? ' shown' : ''} without reviewing it? Each is recorded as a lazy pass.` });
 
-  const set = (field, value) => { listState[field] = value; saveListState(); refresh(); };
+  // ----- filters -----
+  const set = (field, value) => { state[field] = value; save(); refresh(); };
+  let reloadTimer;
+  // A long list is fetched again as the text filters change.
+  const reload = () => { clearTimeout(reloadTimer); reloadTimer = setTimeout(async () => {
+    const mine = ++workFetch;
+    const next = await api(query()).catch(error => { toast(error.message, true); return null; });
+    if (!next || mine !== workFetch) return;
+    data = next; items = itemsOf(); refresh();
+  }, 300); };
+  const text = (field, placeholder) => h('input', { type: 'text', placeholder, value: state[field], oninput: e => {
+    state[field] = e.target.value; save(); refresh();
+    if (serverSide()) reload();
+  } });
   const countBy = (list, keyOf) => list.reduce((counts, item) => { for (const key of keyOf(item)) counts.set(key, (counts.get(key) ?? 0) + 1); return counts; }, new Map());
-  const stages = countBy(items, item => [item.stage?.stage ?? '']);
-  const waitingKinds = countBy(items, item => item.waiting.length ? [...new Set(item.waiting.map(entry => entry.kind))].filter(kind => kind !== 'possible-duplicate') : [NOT_WAITING]);
-  const kindLabels = new Map(items.flatMap(item => item.waiting.map(entry => [entry.kind, waitingLabel(entry)])));
   const option = (value, label, current) => h('option', { value, selected: value === current || undefined }, label);
-  const stageSelect = h('select', { onchange: e => set('stage', e.target.value) }, option('', 'Any stage', listState.stage),
-    [...stages.keys()].sort((a, b) => order(stageRank({ stage: { stage: a } }), stageRank({ stage: { stage: b } }))).map(stage => option(stage, `${stageName(stage || null)} (${stages.get(stage)})`, listState.stage)));
-  const waitingSelect = h('select', { onchange: e => set('waiting', e.target.value) }, option('', 'Waiting on anything', listState.waiting),
-    [...waitingKinds.keys()].sort((a, b) => order(a === NOT_WAITING ? 99 : WAITING_ORDER.indexOf(a) >>> 0, b === NOT_WAITING ? 99 : WAITING_ORDER.indexOf(b) >>> 0))
-      .map(kind => option(kind, `${kind === NOT_WAITING ? 'Nothing (not waiting on me)' : kindLabels.get(kind)} (${waitingKinds.get(kind)})`, listState.waiting)));
-  const duplicates = items.filter(item => item.waiting.some(entry => entry.kind === 'possible-duplicate')).length;
-  const text = (field, placeholder) => h('input', { type: 'text', placeholder, value: listState[field], oninput: e => set(field, e.target.value) });
+  const extras = [];
+  if (view === 'active') {
+    const stages = countBy(items, item => [item.stage?.stage ?? '']);
+    const waitingKinds = countBy(items, item => item.waiting.length ? [...new Set(item.waiting.map(entry => entry.kind))].filter(kind => kind !== 'possible-duplicate') : [NOT_WAITING]);
+    const kindLabels = new Map(items.flatMap(item => item.waiting.map(entry => [entry.kind, waitingLabel(entry)])));
+    const rank = kind => kind === NOT_WAITING ? 99 : WAITING_ORDER.indexOf(kind) >>> 0;
+    extras.push(h('select', { onchange: e => set('stage', e.target.value) }, option('', 'Any stage', state.stage),
+        [...stages.keys()].sort((a, b) => order(stageRank({ stage: { stage: a } }), stageRank({ stage: { stage: b } }))).map(stage => option(stage, `${stageName(stage || null)} (${stages.get(stage)})`, state.stage))),
+      h('select', { onchange: e => set('waiting', e.target.value) }, option('', 'Waiting on anything', state.waiting),
+        [...waitingKinds.keys()].sort((a, b) => order(rank(a), rank(b)))
+          .map(kind => option(kind, `${kind === NOT_WAITING ? 'Nothing (not waiting on me)' : kindLabels.get(kind)} (${waitingKinds.get(kind)})`, state.waiting))),
+      h('label', { class: 'inline' }, h('input', { type: 'checkbox', checked: state.duplicate, onchange: e => set('duplicate', e.target.checked) }),
+        `Possible duplicate (${items.filter(item => item.waiting.some(entry => entry.kind === 'possible-duplicate')).length})`));
+  }
+  if (view === 'submitted') extras.push(h('select', { onchange: e => set('interview', e.target.value) }, option('', 'Interview: any', state.interview),
+    option('yes', `Interview scheduled (${items.filter(item => item.interviewScheduled).length})`, state.interview),
+    option('no', `No interview (${items.filter(item => !item.interviewScheduled).length})`, state.interview)));
+  if (view === 'history') {
+    const ended = countBy(items, item => [endedKey(item)]);
+    // Counts only when the whole list is here (with excluded jobs it comes a page at a time).
+    extras.push(h('select', { onchange: e => { set('ended', e.target.value); if (serverSide()) reload(); } }, option('', 'Ended as: any', state.ended),
+        Object.entries(ENDED_AS).filter(([key]) => key !== 'excluded' || state.excluded).map(([key, label]) => option(key, `${label}${!serverSide() && ended.has(key) ? ` (${ended.get(key)})` : ''}`, state.ended))),
+      h('label', { class: 'inline', title: 'Jobs screening excluded: kept only so they are not screened again' },
+        h('input', { type: 'checkbox', checked: state.excluded, onchange: e => { state.excluded = e.target.checked; if (!state.excluded && state.ended === 'excluded') state.ended = ''; save(); void render(); } }),
+        `Show excluded (${data.counts.excluded})`));
+  }
   const showing = h('span', { class: 'muted' });
-  const clear = h('button', { onclick: () => { Object.assign(listState, { company: '', role: '', stage: '', waiting: '', duplicate: false }); saveListState(); void render(); } }, 'Clear filters');
-  const filters = h('div', { class: 'row filters' }, text('company', 'Company'), text('role', 'Role'), stageSelect, waitingSelect,
-    h('label', { class: 'inline' }, h('input', { type: 'checkbox', checked: listState.duplicate, onchange: e => set('duplicate', e.target.checked) }), `Possible duplicate (${duplicates})`),
-    clear, showing);
+  const filterFields = ['company', 'role', 'id', 'stage', 'waiting', 'duplicate', 'interview', 'ended'];
+  const clear = h('button', { onclick: () => { for (const field of filterFields) state[field] = LIST_DEFAULTS[field]; save(); void render(); } }, 'Clear filters');
+  const filters = h('div', { class: 'row filters' }, text('company', 'Company'), text('role', 'Role'), text('id', 'Job id'), extras, clear, showing);
 
+  // ----- the table -----
   const holder = h('div', {});
   const heading = (label, key) => {
-    const current = listState.sort?.key === key;
+    const current = state.sort?.key === key;
     return h('th', { class: 'sortable', title: 'Sort by this column; again to reverse', onclick: () => {
-      listState.sort = current ? { key, dir: -listState.sort.dir } : { key, dir: 1 }; saveListState(); refresh();
-    } }, label, current ? (listState.sort.dir > 0 ? ' ▲' : ' ▼') : '');
+      state.sort = current ? { key, dir: -state.sort.dir } : { key, dir: 1 }; save(); refresh();
+    } }, label, current ? (state.sort.dir > 0 ? ' ▲' : ' ▼') : '');
+  };
+  const updated = item => h('td', { class: 'muted' }, when(item.updatedAt));
+  const columns = {
+    active: [h('th', { class: 'check' }), heading('Company', 'company'), heading('Role', 'role'), heading('Stage', 'stage'), heading('Waiting on', 'waiting'), heading('Updated', 'updated')],
+    held: [heading('Company', 'company'), heading('Role', 'role'), heading('Updated', 'updated'), h('th', {})],
+    submitted: [heading('Company', 'company'), heading('Role', 'role'), heading('Interview scheduled', 'interview'), heading('Updated', 'updated')],
+    history: [heading('Company', 'company'), heading('Role', 'role'), heading('Ended as', 'ended'), heading('Stages', 'stages'), heading('Updated', 'updated'), h('th', {})],
+  }[view];
+  const row = item => {
+    if (view === 'held') return h('tr', {}, h('td', {}, item.company), roleCell(item), updated(item), h('td', {}, addToQueueButton(item)));
+    if (view === 'submitted') return h('tr', {}, h('td', {}, item.company), roleCell(item), h('td', { class: 'check-mark' }, item.interviewScheduled ? '✓' : ''), updated(item));
+    if (view === 'history') return h('tr', {}, h('td', {}, item.company), roleCell(item),
+      h('td', {}, pill(ENDED_AS[endedKey(item)] ?? item.state, endedKey(item) === 'posting_closed' ? 'bad' : ''), item.stateReason && item.stateCode !== 'posting_closed' ? h('div', { class: 'muted' }, item.stateReason) : null),
+      h('td', {}, item.stages), updated(item), h('td', {}, addToQueueButton(item)));
+    const box = h('input', { type: 'checkbox', checked: selected.has(item.id) || undefined, onchange: () => {
+      if (box.checked) selected.add(item.id); else selected.delete(item.id);
+      checkAll.checked = visible.every(one => selected.has(one.id));
+    } });
+    return h('tr', { class: item.needsYou ? 'needs-you' : '' }, h('td', { class: 'check' }, box), h('td', {}, item.company), roleCell(item), stageCell(item), h('td', {}, waitingLine(item)), updated(item));
   };
   function refresh() {
     visible = shown();
@@ -269,32 +347,29 @@ async function workPage(view) {
     checkAll.checked = visible.length > 0 && visible.every(item => selected.has(item.id));
     const filtered = visible.length < items.length;
     lazy.textContent = `Lazy pass: approve all ${waitingApprovals().length} waiting${filtered ? ' shown' : ''}`;
-    showing.textContent = filtered ? `Showing ${visible.length} of ${items.length}` : '';
-    clear.hidden = !(listState.company || listState.role || listState.stage || listState.waiting || listState.duplicate);
-    holder.replaceChildren(!visible.length ? h('p', { class: 'empty' }, 'Nothing here.') : h('table', {},
-      h('thead', {}, h('tr', {}, h('th', { class: 'check' }), heading('Company', 'company'), heading('Role', 'role'), heading('Stage', 'stage'), heading('Waiting on', 'waiting'), heading('Updated', 'updated'))),
-      h('tbody', {}, visible.map(item => {
-        const box = h('input', { type: 'checkbox', checked: selected.has(item.id) || undefined, onchange: () => {
-          if (box.checked) selected.add(item.id); else selected.delete(item.id);
-          checkAll.checked = visible.every(one => selected.has(one.id));
-        } });
-        return h('tr', { class: item.needsYou ? 'needs-you' : '' }, h('td', { class: 'check' }, box), h('td', {}, item.company), roleCell(item), stageCell(item), h('td', {}, waitingLine(item)), h('td', { class: 'muted' }, when(item.updatedAt)));
-      }))));
+    const more = data.total > data.items.length ? ` (the first ${data.items.length} of ${data.total}: narrow it down to see the rest)` : '';
+    showing.textContent = filtered ? `Showing ${visible.length} of ${items.length}${more}` : more.trim();
+    clear.hidden = !filterFields.some(field => state[field] !== LIST_DEFAULTS[field]);
+    holder.replaceChildren(!visible.length ? h('p', { class: 'empty' }, 'Nothing here.')
+      : h('table', {}, h('thead', {}, h('tr', {}, columns)), h('tbody', {}, visible.map(row))));
   }
   refresh();
 
   return [title,
-    data.counts.held ? h('p', { class: 'muted' }, `${data.counts.held} more `, h('a', { href: '#/held' }, 'held'), ' behind the per-company limit.') : null,
-    h('div', { class: 'row' },
+    view === 'held' ? h('p', { class: 'muted' }, `Eligible jobs past the per-company limit (${settings.value.perCompany ?? 3}; ${settings.value.perStaffingFirm ?? 25} for staffing firms), best first. Each moves into Applications when one ahead of it at the same company is cancelled, or now with Add to queue. A posting that is taken down is cancelled (checked daily at 4am). Change the limit in Settings.`) : null,
+    view === 'history' ? h('p', { class: 'muted' }, 'Cancelled cases, each with its reason. Jobs screening excluded are kept only so they are never screened again: show them with the box below.') : null,
+    view === 'submitted' ? h('p', { class: 'muted' }, 'Sent applications. Add interview rounds on each one\'s page.') : null,
+    view === 'active' && data.counts.held ? h('p', { class: 'muted' }, `${data.counts.held} more `, h('a', { href: '#/held' }, 'held'), ' behind the per-company limit.') : null,
+    view === 'active' ? h('div', { class: 'row' },
       h('label', { class: 'inline' }, h('input', { type: 'checkbox', checked: onlyNeedsYou, onchange: e => { onlyNeedsYou = e.target.checked; sessionStorage.setItem('jobs.needsYou', onlyNeedsYou ? '1' : '0'); void render(); } }),
         `Only what needs me (${data.needsYou})`),
-      h('span', { class: 'muted' }, `Default reviews: résumé ${settings.value.reviews.resume}, application ${settings.value.reviews.application}. Furthest along first, then most recently updated; click a column heading to sort by it.`)),
-    h('div', { class: 'row' },
+      h('span', { class: 'muted' }, `Default reviews: résumé ${settings.value.reviews.resume}, application ${settings.value.reviews.application}. Furthest along first, then most recently updated; click a column heading to sort by it.`)) : null,
+    view === 'active' ? h('div', { class: 'row' },
       h('label', { class: 'inline' }, checkAll, 'Select all'),
       bulk('Start', item => api(`/api/work/${item.id}/start`, {}), { class: 'primary' }),
       bulk('Approve', item => approveWaiting(item, 'Approved from the list', settings.revision)),
-      bulk('Skip', item => skipItem(item, 'Skipped from the list'), { confirm: n => `Skip ${n} application(s)?` }),
-      lazy),
+      bulk('Cancel', (item, reason) => cancelItem(item, reason), { ask: n => askCancelReason(`${n} application(s)`) }),
+      lazy) : null,
     filters,
     holder,
   ];
@@ -500,11 +575,14 @@ async function applicationPage(id) {
   const snapshot = record.snapshots?.at(-1);
 
   return [
-    h('p', {}, h('a', { href: item.closed ? '#/history' : '#/' }, item.closed ? '← History' : '← Applications')),
+    h('p', {}, item.state === 'submitted' ? h('a', { href: '#/submitted' }, '← Submitted') : item.state === 'held' ? h('a', { href: '#/held' }, '← Held')
+      : item.closed ? h('a', { href: '#/history' }, '← History') : h('a', { href: '#/' }, '← Applications')),
     h('h1', {}, `${item.company} — ${item.title}`),
-    h('div', { class: 'row' }, pill(stageName(item.stage?.stage), item.needsYou ? 'warn' : ''), pill(item.state),
+    h('div', { class: 'row' }, pill(stageName(item.stage?.stage), item.needsYou ? 'warn' : ''), pill(item.state, item.state === 'error' ? 'bad' : ''),
       item.url ? h('a', { href: item.url, target: '_blank', rel: 'noopener noreferrer' }, 'Posting') : null,
-      item.blockReason ? h('span', { class: 'muted' }, item.blockReason) : null),
+      item.blockReason ? h('span', { class: 'muted' }, item.blockReason) : null,
+      caseIds(item)),
+    item.closed && item.stateReason ? h('div', { class: 'row' }, pill(ENDED_AS[endedKey(item)] ?? item.state, item.stateCode === 'posting_closed' ? 'bad' : ''), h('span', { class: 'muted' }, item.stateReason)) : null,
     item.adapterTodo ? h('div', { class: 'row' }, pill('adapter todo', item.adapterTodo.unique ? 'warn' : ''), item.adapterTodo.note) : null,
     h('div', { class: 'row' },
       h('label', { class: 'inline' }, 'Résumé review ', policySelect('resume')),
@@ -514,11 +592,15 @@ async function applicationPage(id) {
       open && !agent && !captured && STARTABLE.includes(item.state) ? h('button', { class: 'primary', title: 'Capture the posting, then tailor a résumé of the recommended kind (a close call waits for you to choose)',
         onclick: () => void act(null, async () => { toast('Capturing the posting…'); const result = await api(`/api/work/${id}/start`, {}); toast(result.state === 'tailoring' ? `Started: tailoring a ${result.target} résumé` : result.detail, result.state !== 'tailoring'); return result; }) }, 'Start') : null,
       open && !agent && captured ? h('button', { class: item.selectedResumeId ? '' : 'primary', disabled: !advice.options.length || undefined, title: advice.options.length ? advice.reason : 'Import a career library with targeted templates first',
-        onclick: () => void act('Tailoring started', () => item.selectedResumeId ? api(`/api/work/${id}/tailor`, { target: targetSelect.value }) : api(`/api/work/${id}/start`, { target: targetSelect.value })) },
+        onclick: () => void act(null, async () => {
+          const result = item.selectedResumeId ? await api(`/api/work/${id}/tailor`, { target: targetSelect.value }) : await api(`/api/work/${id}/start`, { target: targetSelect.value });
+          toast(result.cancelled || result.state === 'cancelled' ? result.detail : result.state === 'needs_kind' ? result.detail : 'Tailoring started', Boolean(result.cancelled || result.state === 'cancelled'));
+          return result;
+        }) },
         item.selectedResumeId ? 'Tailor again' : 'Start') : null,
-      open && item.state !== 'held' && !SENT.includes(item.state) ? h('button', { title: 'Don\'t apply: stops any work, cancels an unsent filled form and moves it to History (Put back undoes it)',
-        onclick: () => { const reason = prompt('Reason for skipping?'); if (reason !== null) void act('Skipped', () => skipItem(item, reason || 'Skipped')); } }, 'Skip') : null,
-      !open || item.state === 'held' ? putBackButton(item) : null),
+      open && !SENT.includes(item.state) && item.attempt?.state !== 'unknown' ? h('button', { title: 'Don\'t apply: stops any work, cancels an unsent filled form and moves it to History with your reason (Add to queue undoes it)',
+        onclick: () => { const reason = askCancelReason(); if (reason !== null) void act('Cancelled', () => cancelItem(item, reason)); } }, 'Cancel') : null,
+      (item.closed && item.state !== 'submitted') || item.state === 'held' ? addToQueueButton(item) : null),
 
     item.waiting.length ? h('div', { class: 'card attention' }, h('h3', {}, 'Waiting on you'),
       item.waiting.map(entry => h('div', { class: 'row' }, pill(entry.kind.replace('-', ' '), 'warn'), entry.detail,
@@ -564,6 +646,9 @@ async function applicationPage(id) {
           pkg.changesSinceReview ? h('details', {}, h('summary', {}, 'Changes since the last approval'), json(pkg.changesSinceReview)) : null,
           h('button', { class: 'primary', onclick: () => void act('Approved', () => api(`/api/attempts/${entry.attemptId}/approve`, { expectedManifestHash: entry.manifestHash, reason: 'Approved individually' })) }, 'Approve'),
           h('button', { class: 'lazy', onclick: () => void act('Approved (lazy pass)', () => api(`/api/attempts/${entry.attemptId}/approve`, { expectedManifestHash: entry.manifestHash, reason: LAZY_REASON })) }, 'Lazy pass'),
+        ] : entry.kind === 'error' ? [
+          item.attempt?.state === 'unknown' ? reconcileControls(item.attempt.id)
+            : h('button', { class: 'primary', title: 'Fill the form again with the selected résumé, for you to approve and send', onclick: () => void act('Filling the form again', () => api(`/api/work/${id}/retry`, {})) }, 'Fill and send again'),
         ] : entry.kind === 'send' ? h('button', { class: 'primary', onclick: () => {
           // A refused send (draft mode, site policy…) comes back as a result, not an error: say why, never "Sent".
           if (confirm('Send this application to the employer now?')) void act(null, async () => {
@@ -573,6 +658,8 @@ async function applicationPage(id) {
             return result;
           });
         } }, 'Send application') : entry.stageRunId ? h('a', { href: `#/stage/${entry.stageRunId}` }, 'Open stage') : null))) : null,
+
+    item.state === 'submitted' ? interviewsCard(item) : null,
 
     agent ? h('div', { class: 'card' }, h('h3', {}, `Agent: ${agent.label}`),
       h('p', {}, pill(agent.state, agent.idle ? 'bad' : 'warn'), ` session ${agent.sessions || '—'} · ${agent.toolCalls} tool calls · last activity ${when(agent.lastActivityAt)}`,
@@ -691,10 +778,57 @@ function parseAnswers(text) {
   catch { /* fall through */ }
   throw new Error('Answers must be a JSON object of field name → value');
 }
+/** The case's own id and the job board's posting id, at the top right, each with a copy button. */
+function caseIds(item) {
+  const id = (label, value, title) => h('span', { class: 'case-id', title }, h('span', { class: 'muted' }, `${label} `), h('code', {}, value), copyIcon(value));
+  return h('span', { class: 'case-ids' }, id('Case', item.id, 'This application\'s id'),
+    (item.postingIds ?? []).map(value => id('Posting', value, 'The job board\'s id for the posting')));
+}
+function copyIcon(value) {
+  const button = h('button', { class: 'icon', title: 'Copy', onclick: () => void copyText(value) });
+  button.innerHTML = COPY_ICON;
+  return button;
+}
+
+const INTERVIEW_TYPES = ['HR Screening', 'Hiring Manager Interview', 'Technical Interview', 'Team Interview'];
+/** Interview rounds on a submitted case: a time and a type each, notes if you like. Saved one row at a time. */
+function interviewsCard(item) {
+  const body = h('tbody', {});
+  const toLocal = value => { const date = new Date(value); return Number.isNaN(date.getTime()) ? '' : new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16); };
+  const addRow = (round = null) => {
+    let saved = round;
+    const at = h('input', { type: 'datetime-local', value: round ? toLocal(round.scheduledAt) : '' });
+    const type = h('select', {}, h('option', { value: '' }, 'Choose…'), INTERVIEW_TYPES.map(name => h('option', { value: name, selected: round?.type === name || undefined }, name)));
+    const notes = h('textarea', { rows: 2 }, round?.notes ?? '');
+    const problem = h('div', { class: 'error-text' });
+    const tr = h('tr', {}, h('td', {}, at), h('td', {}, type), h('td', { class: 'notes' }, notes), h('td', {},
+      h('button', { class: 'primary', onclick: async () => {
+        const missing = [!at.value && 'the date and time', !type.value && 'the interview type'].filter(Boolean);
+        problem.textContent = missing.length ? `Fill in ${missing.join(' and ')} (notes are optional).` : '';
+        if (missing.length) return;
+        const payload = { scheduledAt: new Date(at.value).toISOString(), type: type.value, notes: notes.value };
+        try {
+          if (saved) await api(`/api/interviews/${saved.id}`, payload, 'PUT');
+          else saved = { id: (await api(`/api/work/${item.id}/interviews`, payload)).id };
+          toast('Interview saved.');
+        } catch (error) { problem.textContent = error.message; }
+      } }, 'Save'),
+      h('button', { onclick: async () => {
+        if (saved && !confirm('Delete this interview round?')) return;
+        try { if (saved) await api(`/api/interviews/${saved.id}`, undefined, 'DELETE'); tr.remove(); } catch (error) { toast(error.message, true); }
+      } }, 'Delete'), problem));
+    body.append(tr);
+  };
+  for (const round of item.interviews ?? []) addRow(round);
+  return h('div', { class: 'card' }, h('h3', {}, 'Interviews'),
+    h('table', { class: 'interviews' }, h('thead', {}, h('tr', {}, h('th', {}, 'Scheduled'), h('th', {}, 'Type'), h('th', {}, 'Notes'), h('th', {}))), body),
+    h('button', { onclick: () => addRow() }, 'Add a round'));
+}
+
 function reconcileControls(attemptId) {
   const detail = h('input', { size: 40, placeholder: 'What you found (e.g. confirmation email)' });
   const go = outcome => void act('Recorded', () => api(`/api/attempts/${attemptId}/reconcile`, { outcome, detail: detail.value || outcome }));
-  return [h('span', {}, 'The send outcome is unknown. '), detail, h('button', { onclick: () => go('submitted') }, 'It was submitted'), h('button', { onclick: () => go('rejected') }, 'It was not')];
+  return [h('span', {}, 'The send outcome is unknown. '), detail, h('button', { onclick: () => go('submitted') }, 'It was submitted'), h('button', { title: 'It never reached the employer: the form is filled again for another send', onclick: () => go('rejected') }, 'It was not sent (fill it again)')];
 }
 function manualCompletion(id) {
   const detail = h('input', { size: 50, placeholder: 'Where and how you applied' });

@@ -133,7 +133,9 @@ test("a known rejection is recorded as a rejection, not a success", async (t) =>
   const f = await prepared(t, { adapter: () => new ScriptedAdapter({ outcome: "rejected", confirmationText: "You are not eligible in this region" }) });
   const result = await f.submission.submit(f.attemptId, { actor: "operator" });
   assert.equal(result.state, "rejected");
-  assert.equal(f.store.db.prepare("SELECT state FROM applications WHERE id=?").get(f.applicationId)!.state, "rejected");
+  const app = f.store.db.prepare("SELECT state,state_code,state_reason FROM applications WHERE id=?").get(f.applicationId)!;
+  assert.deepEqual([app.state, app.state_code], ["error", "send_refused"], "a refused send is an error that waits on you");
+  assert.match(String(app.state_reason), /refused the send/);
 });
 
 test("draft-only, disabled, paused, unapproved, manual-only and forbidden policies send nothing", async (t) => {
@@ -247,7 +249,7 @@ test("a failure after submit was pressed is unknown, never a return to approved"
   const result = await f.submission.submit(f.attemptId, { actor: "operator" });
   assert.equal(result.state, "unknown", "the site may have received it, so it must not be re-sendable");
   assert.equal(f.store.db.prepare("SELECT state FROM application_attempts WHERE id=?").get(f.attemptId)!.state, "unknown");
-  assert.equal(f.store.db.prepare("SELECT state FROM applications WHERE id=?").get(f.applicationId)!.state, "submission_unknown");
+  assert.equal(f.store.db.prepare("SELECT state FROM applications WHERE id=?").get(f.applicationId)!.state, "error");
   assert.equal(f.store.db.prepare("SELECT count(*) AS n FROM attention_items WHERE subject_type='submission-reconcile' AND state='open'").get()!.n, 1);
   assert.equal((await f.submission.submit(f.attemptId, { actor: "operator" })).blocked?.code, "submission_unknown");
   assert.equal(adapterOf(f).calls, 1);
@@ -265,7 +267,7 @@ test("an unconfirmable send is unknown and requires operator reconciliation", as
   const f = await prepared(t, { adapter: () => new ScriptedAdapter({ outcome: "unknown", detail: "The request was accepted but no confirmation page loaded" }) });
   const result = await f.submission.submit(f.attemptId, { actor: "operator" });
   assert.equal(result.state, "unknown");
-  assert.equal(f.store.db.prepare("SELECT state FROM applications WHERE id=?").get(f.applicationId)!.state, "submission_unknown");
+  assert.equal(f.store.db.prepare("SELECT state FROM applications WHERE id=?").get(f.applicationId)!.state, "error");
   assert.equal(f.store.db.prepare("SELECT count(*) AS n FROM attention_items WHERE subject_type='submission-reconcile' AND state='open'").get()!.n, 1);
   assert.equal(f.store.db.prepare("SELECT state FROM attention_items WHERE subject_type='submission-reconcile'").get()!.state, "open");
   // Another attempt must not be sent while the outcome is unconfirmed.
@@ -288,7 +290,7 @@ test("a crash after the intent becomes unknown at startup, never a silent retry"
   const swept = f.submission.sweepStale();
   assert.equal(swept.swept, 1);
   assert.equal(f.store.db.prepare("SELECT state FROM application_attempts WHERE id=?").get(f.attemptId)!.state, "unknown");
-  assert.equal(f.store.db.prepare("SELECT state FROM applications WHERE id=?").get(f.applicationId)!.state, "submission_unknown");
+  assert.equal(f.store.db.prepare("SELECT state FROM applications WHERE id=?").get(f.applicationId)!.state, "error");
   assert.equal(f.store.db.prepare("SELECT count(*) AS n FROM attention_items WHERE subject_type='submission-reconcile' AND state='open'").get()!.n, 1);
   assert.equal(adapterOf(f).calls, 0, "recovery never resends");
   assert.equal(f.submission.sweepStale().swept, 0, "a swept attempt is not swept twice");

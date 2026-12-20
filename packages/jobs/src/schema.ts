@@ -69,6 +69,14 @@ export const resumeFilesTable = `CREATE TABLE resume_files (
  created_at TEXT NOT NULL
 );
 CREATE INDEX resume_files_text ON resume_files(text_hash, layout);`;
+/** Version 19: interview rounds on a submitted case. A round has a time and a type; notes are optional. */
+export const INTERVIEW_TYPES = ["HR Screening", "Hiring Manager Interview", "Technical Interview", "Team Interview"] as const;
+export const interviewsTable = `CREATE TABLE interviews (
+ id TEXT PRIMARY KEY NOT NULL, application_id TEXT NOT NULL REFERENCES applications(id),
+ scheduled_at TEXT NOT NULL CHECK(length(scheduled_at)>0), type TEXT NOT NULL CHECK(type IN(${INTERVIEW_TYPES.map(type => `'${type}'`).join(",")})),
+ notes TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE INDEX interviews_application ON interviews(application_id);`;
 export const schema = `
 CREATE TABLE settings_revisions (
  revision INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL,
@@ -202,7 +210,8 @@ CREATE TABLE applications (
  block_reason TEXT,
  review_overrides_json TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(review_overrides_json)),
  priority INTEGER, priority_json TEXT CHECK(priority_json IS NULL OR json_valid(priority_json)),
- created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+ created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+ state_code TEXT, state_reason TEXT
 );
 CREATE TABLE application_attempts (
  id TEXT PRIMARY KEY NOT NULL, application_id TEXT NOT NULL REFERENCES applications(id),
@@ -221,6 +230,7 @@ ${jobMatchingTables}
 ${resumeFilesTable}
 ${decisionsTable}
 ${postingPayTable}
+${interviewsTable}
 CREATE TABLE review_decisions (
  id TEXT PRIMARY KEY NOT NULL, subject_type TEXT NOT NULL, subject_id TEXT NOT NULL, subject_version TEXT NOT NULL,
  decision TEXT NOT NULL CHECK(decision IN('approve','deny','request_changes')), reason TEXT,

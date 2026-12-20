@@ -1,5 +1,11 @@
 import { event } from "./events.js";
-import { startApplication } from "./start.js";
+import { cancelCase, ENDED_STATES, hasSend, sqlList } from "./cases.js";
+import { enterStage } from "./history.js";
+import { rebalanceNow } from "./priority.js";
+import { INTERVIEW_TYPES } from "./schema.js";
+import { randomUUID } from "node:crypto";
+import { cancelClosedPostings } from "./closed-postings.js";
+import { ensureCapture, notThePosting, startApplication } from "./start.js";
 import { adapterTodo } from "./adapter-todo.js";
 import { adviseTarget, resolveTarget } from "./targets.js";
 import type { AgentEdit } from "./agent-result.js";
@@ -20,15 +26,14 @@ import type { Settings } from "./settings.js";
 
 type Row = Record<string, unknown>;
 
-const CLOSED_STATES = ["submitted", "rejected", "skipped", "cancelled", "terminal_failure"];
+const CLOSED_STATES: readonly string[] = ENDED_STATES;
 const decidedBy = (reason: unknown): "auto" | "lazy" | "you" => reason === AUTO_REASON ? "auto" : reason === LAZY_REASON ? "lazy" : "you";
 
 /** An application that was never sent, else a refusal: a sent one is never skipped or redone. */
 function notSentIn(db: DatabaseSync, id: string, verb: string): Row {
-  const application = db.prepare("SELECT id,job_id,state,current_stage FROM applications WHERE id=?").get(id) as Row | undefined;
+  const application = db.prepare("SELECT id,job_id,state,state_code,current_stage FROM applications WHERE id=?").get(id) as Row | undefined;
   if (!application) throw new AppError("application_missing", "Application not found", 404);
-  const sent = ["submitted", "rejected", "submitting", "unknown"].includes(String(application["state"]))
-    || db.prepare("SELECT 1 FROM application_attempts WHERE application_id=? AND state IN('submitted','submitting','unknown') LIMIT 1").get(id) !== undefined;
+  const sent = application["state"] === "submitted" || hasSend(db, id);
   if (sent) throw new AppError("application_sent", `This application was sent (or its send is unconfirmed), so it cannot be ${verb}`, 409);
   return application;
 }
@@ -37,24 +42,75 @@ export function workRoutes(app: FastifyInstance, services: Services): void {
   const { db, store, engine, library, screening } = services;
   const notSent = (id: string, verb: string) => notSentIn(db, id, verb);
 
-  app.get<{ Querystring: { view?: string; limit?: string } }>("/api/work", async req => {
+  /**
+   * The lists: active (queued, under way, or in error), held (behind the per-company limit),
+   * submitted, and history (cancelled; excluded too when asked). Company, role and id narrow it
+   * on the server, for history's thousands of excluded jobs.
+   */
+  app.get<{ Querystring: { view?: string; limit?: string; excluded?: string; ended?: string; company?: string; role?: string; id?: string } }>("/api/work", async req => {
     const view = req.query.view ?? "active";
-    if (!["active", "held", "history", "all"].includes(view)) throw new AppError("invalid_request", "view must be active, held, history or all", 400);
+    if (!["active", "held", "submitted", "history", "all"].includes(view)) throw new AppError("invalid_request", "view must be active, held, submitted, history or all", 400);
     const limit = req.query.limit === undefined ? 500 : Number(req.query.limit);
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 2000) throw new AppError("invalid_request", "limit must be 1–2000", 400);
-    const placeholders = CLOSED_STATES.map(() => "?").join(",");
-    // Active is what is queued or under way, best first; held waits behind the per-company limit.
-    const filter = view === "active" ? `WHERE a.state NOT IN(${placeholders}) AND a.state<>'held'` : view === "held" ? "WHERE a.state='held'"
-      : view === "history" ? `WHERE a.state IN(${placeholders})` : "";
+    const excluded = req.query.excluded === "1" || req.query.excluded === "true";
+    const where: Record<string, string> = {
+      active: `a.state NOT IN(${sqlList(ENDED_STATES)}) AND a.state<>'held'`, held: "a.state='held'", submitted: "a.state='submitted'",
+      history: excluded ? "a.state IN('cancelled','excluded')" : "a.state='cancelled'", all: "1=1" };
+    const clauses = [where[view]!], params: string[] = [];
+    // How it ended: excluded by screening, or cancelled for one reason.
+    if (req.query.ended === "excluded") clauses.push("a.state='excluded'");
+    else if (["posting_closed", "by_you", "duplicate"].includes(req.query.ended ?? "")) { clauses.push("a.state='cancelled' AND a.state_code=?"); params.push(req.query.ended!); }
+    if (req.query.company?.trim()) { clauses.push("lower(j.company) LIKE ?"); params.push(`%${req.query.company.trim().toLowerCase()}%`); }
+    if (req.query.role?.trim()) { clauses.push("lower(j.title) LIKE ?"); params.push(`%${req.query.role.trim().toLowerCase()}%`); }
+    if (req.query.id?.trim()) {
+      clauses.push("(a.id LIKE ? OR j.id LIKE ? OR EXISTS (SELECT 1 FROM job_aliases al WHERE al.job_id=j.id AND al.external_id LIKE ?))");
+      const like = `%${req.query.id.trim()}%`; params.push(like, like, like);
+    }
     const order = view === "active" || view === "held" ? "a.priority IS NULL, a.priority DESC, a.updated_at DESC" : "a.updated_at DESC";
-    const rows = db.prepare(`SELECT a.id FROM applications a ${filter} ORDER BY ${order}, a.rowid DESC LIMIT ?`)
-      .all(...(view === "active" || view === "history" ? CLOSED_STATES : []), limit) as Row[];
+    const rows = db.prepare(`SELECT a.id FROM applications a JOIN jobs j ON j.id=a.job_id WHERE ${clauses.join(" AND ")} ORDER BY ${order}, a.rowid DESC LIMIT ?`)
+      .all(...params, limit) as Row[];
+    const total = Number((db.prepare(`SELECT count(*) AS n FROM applications a JOIN jobs j ON j.id=a.job_id WHERE ${clauses.join(" AND ")}`).get(...params) as Row)["n"]);
     const settings = store.current().value;
     const items = rows.map(row => summary(db, engine, settings, String(row["id"])));
-    const counts = Object.fromEntries(["active", "history"].map(name => [name, Number((db.prepare(`SELECT count(*) AS n FROM applications WHERE state ${name === "active" ? "NOT " : ""}IN(${placeholders})${name === "active" ? " AND state<>'held'" : ""}`)
-      .get(...CLOSED_STATES) as Row)["n"])]));
-    counts["held"] = Number((db.prepare("SELECT count(*) AS n FROM applications WHERE state='held'").get() as Row)["n"]);
-    return { view, counts, needsYou: items.filter(item => item.needsYou).length, items };
+    const count = (clause: string) => Number((db.prepare(`SELECT count(*) AS n FROM applications a WHERE ${clause}`).get() as Row)["n"]);
+    const counts = { active: count(where["active"]!), held: count("a.state='held'"), submitted: count("a.state='submitted'"),
+      history: count("a.state='cancelled'"), excluded: count("a.state='excluded'") };
+    return { view, counts, total, needsYou: items.filter(item => item.needsYou).length, items };
+  });
+
+  /** Cancels now every case whose posting was taken down (the daily check, run by hand). */
+  app.post("/api/postings/check-closed", async () => cancelClosedPostings(services));
+
+  /** Interview rounds on a submitted case: each needs a time and a type; notes are optional. */
+  const interviewBody = { type: "object", additionalProperties: false, required: ["scheduledAt", "type"], properties: {
+    scheduledAt: { type: "string", maxLength: 40 }, type: { type: "string", maxLength: 60 }, notes: { type: "string", maxLength: 10000 } } };
+  const checkInterview = (body: { scheduledAt: string; type: string }) => {
+    const fields = [
+      ...(!body.scheduledAt.trim() || Number.isNaN(Date.parse(body.scheduledAt)) ? [{ path: "/scheduledAt", message: "Choose the date and time" }] : []),
+      ...(!(INTERVIEW_TYPES as readonly string[]).includes(body.type) ? [{ path: "/type", message: "Choose the interview type" }] : []),
+    ];
+    if (fields.length) throw new AppError("invalid_interview", fields.map(field => field.message).join("; "), 400, fields);
+  };
+  app.post<{ Params: { id: string }; Body: { scheduledAt: string; type: string; notes?: string } }>("/api/work/:id/interviews", { schema: { body: interviewBody } }, async req => {
+    const application = db.prepare("SELECT state FROM applications WHERE id=?").get(req.params.id) as Row | undefined;
+    if (!application) throw new AppError("application_missing", "Application not found", 404);
+    if (application["state"] !== "submitted") throw new AppError("not_submitted", "Interviews are kept on a submitted application", 409);
+    checkInterview(req.body);
+    const id = randomUUID(), time = new Date(engine.now()).toISOString();
+    db.prepare("INSERT INTO interviews(id,application_id,scheduled_at,type,notes,created_at,updated_at) VALUES(?,?,?,?,?,?,?)")
+      .run(id, req.params.id, req.body.scheduledAt.trim(), req.body.type, req.body.notes?.trim() || null, time, time);
+    return { id };
+  });
+  app.put<{ Params: { id: string }; Body: { scheduledAt: string; type: string; notes?: string } }>("/api/interviews/:id", { schema: { body: interviewBody } }, async req => {
+    checkInterview(req.body);
+    const changed = db.prepare("UPDATE interviews SET scheduled_at=?, type=?, notes=?, updated_at=? WHERE id=?")
+      .run(req.body.scheduledAt.trim(), req.body.type, req.body.notes?.trim() || null, new Date(engine.now()).toISOString(), req.params.id).changes;
+    if (!Number(changed)) throw new AppError("interview_missing", "Interview not found", 404);
+    return { id: req.params.id };
+  });
+  app.delete<{ Params: { id: string } }>("/api/interviews/:id", async req => {
+    if (!Number(db.prepare("DELETE FROM interviews WHERE id=?").run(req.params.id).changes)) throw new AppError("interview_missing", "Interview not found", 404);
+    return { deleted: true };
   });
 
   app.get<{ Params: { id: string } }>("/api/work/:id", async req => detail(db, engine, store.current().value, req.params.id));
@@ -85,7 +141,13 @@ export function workRoutes(app: FastifyInstance, services: Services): void {
     schema: { body: { type: "object", additionalProperties: false, properties: { profileRevisionId: { type: "string", minLength: 1 }, templateRevisionId: { type: "string", minLength: 1 },
       target: { type: "string", pattern: "^[a-z0-9-]+$" } } } },
   }, async req => {
-    const { snapshot, profile } = tailoringInputs(req.params.id);
+    let { snapshot, profile } = tailoringInputs(req.params.id);
+    // A stored capture of some other page (a careers search, a closed posting) is taken again first.
+    if (snapshot && services.capture && notThePosting(String(snapshot["title"]), String(snapshot["description_text"]), "")) {
+      const fresh = await ensureCapture(services, req.params.id, engine.now, true);
+      if ("cancelled" in fresh) return { cancelled: true, detail: fresh.cancelled };
+      ({ snapshot, profile } = tailoringInputs(req.params.id));
+    }
     if (!snapshot) throw new AppError("snapshot_missing", "Capture the posting (or paste its text) before tailoring", 409);
     const profileRevisionId = req.body?.profileRevisionId ?? profile?.id;
     if (!profileRevisionId || !library.templates().length) throw new AppError("library_missing", "Import a profile and a template first", 409);
@@ -109,22 +171,24 @@ export function workRoutes(app: FastifyInstance, services: Services): void {
       resume: { enum: ["auto", "required", null] }, application: { enum: ["auto", "required", null] } } } },
   }, async req => ({ overrides: services.applications.setReviewOverrides(req.params.id, req.body) }));
 
-  /** Skips the job: screening records the decision and any agent work in flight is cancelled. */
-  app.post<{ Params: { id: string }; Body: { reason: string } }>("/api/work/:id/skip", {
+  /** Cancels the case with your reason, at any point short of a send. */
+  app.post<{ Params: { id: string }; Body: { reason: string } }>("/api/work/:id/cancel", {
     schema: { body: { type: "object", additionalProperties: false, required: ["reason"], properties: { reason: { type: "string", minLength: 1, maxLength: 2000 } } } },
-  }, async req => {
-    const application = notSent(req.params.id, "skipped");
-    // Skipping works at any point short of a send: agent work stops, a filled but unsent form is
-    // cancelled, and nothing is left waiting on you for it.
-    const cancelled = engine.cancelForApplication(req.params.id, `Skipped: ${req.body.reason}`);
+  }, async req => ({ cancelled: true, ...cancelCase(services, req.params.id, { code: "by_you", reason: req.body.reason }) }));
+
+  /**
+   * An error you have looked at: the form is filled again with the selected résumé, for you to
+   * approve and send. An unconfirmed send is settled first (it was sent, or it was not).
+   */
+  app.post<{ Params: { id: string } }>("/api/work/:id/retry", async req => {
+    const application = db.prepare("SELECT state,state_code FROM applications WHERE id=?").get(req.params.id) as Row | undefined;
+    if (!application) throw new AppError("application_missing", "Application not found", 404);
+    if (application["state"] !== "error") throw new AppError("not_error", "Only a case in error is tried again this way", 409);
+    if (hasSend(db, req.params.id)) throw new AppError("application_sent", "Say first whether the last send went through", 409);
     const time = new Date(engine.now()).toISOString();
-    const attempts = Number(db.prepare("UPDATE application_attempts SET state='cancelled' WHERE application_id=? AND state IN('draft','approved')").run(req.params.id).changes);
-    if (attempts) event(db, "application.approval_invalidated", "application", req.params.id, { reason: "skipped" }, engine.now());
-    for (const item of db.prepare("SELECT id FROM attention_items WHERE application_id=? AND state='open'").all(req.params.id) as Row[])
-      services.reviews.resolve(String(item["id"]), `Skipped: ${req.body.reason}`);
-    screening.skip(String(application["job_id"]), req.body.reason, store.current().revision);
-    db.prepare("UPDATE applications SET updated_at=? WHERE id=?").run(time, req.params.id);
-    return { skipped: true, cancelledStages: cancelled, cancelledAttempts: attempts };
+    db.prepare("UPDATE applications SET state='review_required', state_code=NULL, state_reason=NULL, block_reason=NULL, updated_at=? WHERE id=?").run(time, req.params.id);
+    enterStage(db, { applicationId: req.params.id, stage: "ready_to_prepare", by: "you", detail: "Tried again after an error: the form is filled again", at: engine.now() });
+    return { retried: true };
   });
 
   /**
@@ -136,20 +200,22 @@ export function workRoutes(app: FastifyInstance, services: Services): void {
   }, async req => startApplication(services, req.params.id, { by: "you", ...(req.body?.target ? { target: req.body.target } : {}) }, engine.now));
 
   /**
-   * Puts an application back in the queue: one skipped, excluded by screening, held behind its
-   * company's limit, cancelled or failed. It stays in the queue (past the company's limit) and
-   * starts again from tailoring. One that was sent cannot be put back.
+   * Adds a case to the queue: one cancelled, excluded by screening, or held behind its company's
+   * limit. It stays in the queue (past the company's limit) and starts again from tailoring. One
+   * that was sent, or whose posting is gone, cannot be added.
    */
-  app.post<{ Params: { id: string } }>("/api/work/:id/put-back", async req => {
-    const application = notSent(req.params.id, "put back");
-    if (String(application["state"]) === "screened" && !["excluded", "skipped"].includes(String(application["current_stage"] ?? "")))
-      return { putBack: false, detail: "Already in the queue" };
+  app.post<{ Params: { id: string } }>("/api/work/:id/add-to-queue", async req => {
+    const application = notSent(req.params.id, "added to the queue");
+    if (application["state_code"] === "posting_closed") throw new AppError("posting_closed", "The job posting is no longer available", 409);
+    if (!["cancelled", "excluded", "held", "discovered"].includes(String(application["state"])))
+      return { added: false, detail: "Already in the queue" };
     screening.requeue(String(application["job_id"]), store.current().revision);
-    return { putBack: true };
+    rebalanceNow(services);
+    return { added: true };
   });
 
   /**
-   * Decides a possible duplicate. The same job: this application is skipped (its stages
+   * Decides a possible duplicate. The same job: this application is cancelled (its stages
    * cancelled), pointing at the other. Different jobs: the question is closed and nothing else
    * changes.
    */
@@ -165,9 +231,7 @@ export function workRoutes(app: FastifyInstance, services: Services): void {
     event(db, "posting.duplicate_decided", "application", req.params.id, { matchId: req.params.matchId, same: req.body.same, otherJobId: match["other_job_id"] }, engine.now());
     if (!req.body.same) return { same: false };
     const reason = `Same job as ${String(match["company"])}: ${String(match["title"])} (application ${String(match["other_application"])})`;
-    const cancelled = engine.cancelForApplication(req.params.id, `Skipped: ${reason}`);
-    screening.skip(String(match["job_id"]), reason, store.current().revision);
-    return { same: true, cancelledStages: cancelled };
+    return { same: true, ...cancelCase(services, req.params.id, { code: "duplicate", reason }) };
   });
 
   app.get<{ Params: { id: string } }>("/api/stages/:id", async req => {
@@ -296,7 +360,7 @@ function build(db: DatabaseSync, engine: StageEngine, settings: Settings, id: st
   const attempt = db.prepare("SELECT id,state,manifest_json,created_at,finished_at FROM application_attempts WHERE application_id=? AND state!='cancelled' ORDER BY created_at DESC, rowid DESC LIMIT 1").get(id) as Row | undefined;
   const policies = { resume: reviewPolicy(db, settings, id, "resume"), application: reviewPolicy(db, settings, id, "application") };
   // Each thing that cannot move without you, in words.
-  const waiting: { kind: string; detail: string; reviewId?: string; version?: number; stageRunId?: string; attemptId?: string; manifestHash?: string;
+  const waiting: { kind: string; detail: string; code?: string; reviewId?: string; version?: number; stageRunId?: string; attemptId?: string; manifestHash?: string;
     matchId?: string; otherApplicationId?: string; resume?: ReturnType<typeof resumeReview> }[] = [];
   if (!closed) {
     // A possible duplicate is only yours to decide; nothing approves it in bulk.
@@ -323,7 +387,9 @@ function build(db: DatabaseSync, engine: StageEngine, settings: Settings, id: st
     // Screening could not decide (a location or role it could not read): start it or skip it.
     if (state === "discovered" && (db.prepare("SELECT decision FROM screening_decisions WHERE job_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1")
       .get(String(application["job_id"])) as Row | undefined)?.["decision"] === "needs_review")
-      waiting.push({ kind: "screening", detail: `Screening could not decide${reason ? `: ${reason}` : ""}. Start it or skip it.` });
+      waiting.push({ kind: "screening", detail: `Screening could not decide${reason ? `: ${reason}` : ""}. Start it or cancel it.` });
+    // An error waits on you, with what went wrong.
+    if (state === "error") waiting.push({ kind: "error", detail: String(application["state_reason"] ?? "Something went wrong"), code: String(application["state_code"] ?? "") });
     if (reason.startsWith("start_failed:")) waiting.push({ kind: "start-failed", detail: reason.slice("start_failed:".length).trim() });
     if (attempt?.["state"] === "draft") waiting.push({ kind: "application-approval", detail: "Approve the filled application", attemptId: String(attempt["id"]),
       manifestHash: String((JSON.parse(String(attempt["manifest_json"])) as Row)["manifestHash"]) });
@@ -342,7 +408,15 @@ function summary(db: DatabaseSync, engine: StageEngine, settings: Settings, id: 
   return { id, company: application["company"], title: application["title"], location: application["location"], url: application["canonical_url"],
     state, closed, needsYou, waiting, updatedAt: application["updated_at"], createdAt: application["created_at"], blockReason: application["block_reason"],
     stage, stages, agent: agent ? { id: agent.id, stage: agent.stage, state: agent.state, idle: agent.idle, toolCalls: agent.toolCalls, sessions: agent.sessions } : null, policies,
-    adapterTodo: todo, priority: application["priority_json"] ? JSON.parse(String(application["priority_json"])) : null };
+    adapterTodo: todo, priority: application["priority_json"] ? JSON.parse(String(application["priority_json"])) : null, ...caseFacts(db, application) };
+}
+
+/** What every view of a case shows: its ids, how it ended (or why it waits), and whether an interview is set. */
+function caseFacts(db: DatabaseSync, application: Row) {
+  const jobId = String(application["job_id"]);
+  return { jobId, postingIds: (db.prepare("SELECT DISTINCT external_id FROM job_aliases WHERE job_id=? AND external_id IS NOT NULL").all(jobId) as Row[]).map(row => String(row["external_id"])),
+    stateCode: application["state_code"] ?? null, stateReason: application["state_reason"] ?? null,
+    interviewScheduled: db.prepare("SELECT 1 FROM interviews WHERE application_id=? AND length(trim(scheduled_at))>0 AND length(trim(type))>0 LIMIT 1").get(String(application["id"])) !== undefined };
 }
 
 function detail(db: DatabaseSync, engine: StageEngine, settings: Settings, id: string) {
@@ -363,7 +437,9 @@ function detail(db: DatabaseSync, engine: StageEngine, settings: Settings, id: s
   return {
     id, company: application["company"], title: application["title"], location: application["location"], url: application["canonical_url"],
     state: built.state, closed: built.closed, needsYou: built.needsYou, waiting: built.waiting, adapterTodo: built.adapterTodo, blockReason: application["block_reason"], updatedAt: application["updated_at"],
-    selectedResumeId: application["selected_resume_id"] ?? null, snapshot, stage: built.stage, agent: built.agent,
+    selectedResumeId: application["selected_resume_id"] ?? null, snapshot, stage: built.stage, agent: built.agent, ...caseFacts(db, application),
+    interviews: (db.prepare("SELECT id,scheduled_at,type,notes,created_at,updated_at FROM interviews WHERE application_id=? ORDER BY scheduled_at, created_at").all(id) as Row[])
+      .map(row => ({ id: row["id"], scheduledAt: row["scheduled_at"], type: row["type"], notes: row["notes"] ?? "", createdAt: row["created_at"], updatedAt: row["updated_at"] })),
     // The stage history: one row per stage entered, oldest first.
     history: (db.prepare("SELECT * FROM stage_history WHERE application_id=? ORDER BY id").all(id) as Row[]).map(row => ({ ...historyRow(row), resends: resends(db, row) })),
     policies: { effective: built.policies, overrides, global: settings.reviews },
