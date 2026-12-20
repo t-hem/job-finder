@@ -787,8 +787,9 @@ function filledApplication(manifest, resumeId) {
       h('ul', {}, money.map(field => h('li', {}, h('strong', {}, field.label || field.name), ': ', values.get(field.name),
         h('span', {}, ` (${answerSource(manifest.answerSources?.[field.name]) || 'no source recorded'})`))))) : null,
     h('p', {}, h('a', { href: manifest.finalUrl || manifest.formUrl, target: '_blank', rel: 'noopener noreferrer' }, 'The form'), h('span', { class: 'muted' }, ` · filled ${when(manifest.preparedAt)} · ${rows.length} question(s)`)),
-    shots.length ? h('details', { open: true }, h('summary', {}, `The filled page (${shots.length} screenshot${shots.length === 1 ? '' : 's'}, top to bottom)`),
-      shots.map((hash, index) => formImage(hash, `Part ${index + 1} of ${shots.length}`)))
+    // One full-page screenshot; forms filled before 2026-12-20 kept it in slices.
+    shots.length ? h('details', { open: true }, h('summary', {}, shots.length === 1 ? 'The filled page' : `The filled page (${shots.length} slices, top to bottom)`),
+      shots.map((hash, index) => formImage(hash, shots.length === 1 ? 'The filled page' : `Part ${index + 1} of ${shots.length}`)))
       : h('p', { class: 'muted' }, 'No screenshot: this form was filled before screenshots were kept. Prepare again to get them.'),
     table(['Question', 'Answer', 'From'], rows),
     h('details', {}, h('summary', {}, 'Raw record'), json(manifest)));
