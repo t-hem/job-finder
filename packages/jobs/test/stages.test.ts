@@ -56,7 +56,7 @@ function fixture(t: TestContext, options: { applications?: number; provider?: "f
   const applications: { applicationId: string; snapshotId: string }[] = [];
   for (let i = 0; i < (options.applications ?? 1); i++) {
     const { jobId, applicationId } = postings.ingest({ adapterId: "fixture", company: `Acme ${i}`, title: "Platform Engineer", originalUrl: `https://acme.example/${i}`, descriptionText: "Go and PostgreSQL", provenance: "browser" });
-    const snapshotId = postings.recordSnapshot({ jobId, purpose: "discovery", fetchedUrl: "u", finalUrl: "u", descriptionText: "We need Go and PostgreSQL.",
+    const snapshotId = postings.recordSnapshot({ jobId, purpose: "discovery", fetchedUrl: "u", finalUrl: "u", descriptionText: "Platform Engineer\nWe need Go and PostgreSQL.",
       screenshot: Buffer.from("RIFF\u0000\u0000\u0000\u0000WEBPfixture"), captureVersion: "browser:1", capture: {}, completeness: "complete" }).snapshotId;
     applications.push({ applicationId, snapshotId });
   }

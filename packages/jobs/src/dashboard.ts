@@ -53,10 +53,7 @@ export function dashboardRoutes(app:FastifyInstance,{db,reviews,engine}:Services
   app.post<{Params:{id:string};Body:{expectedVersion:number;expectedSettingsRevision:number;decision:"approve"|"deny"|"request_changes";reason:string}}>("/api/reviews/:id/decision",{schema:{body:{type:"object",additionalProperties:false,required:["expectedVersion","expectedSettingsRevision","decision","reason"],properties:{expectedVersion:{type:"integer",minimum:1},expectedSettingsRevision:{type:"integer",minimum:1},decision:{enum:["approve","deny","request_changes"]},reason:{type:"string",maxLength:10000}}}}},async(req)=>{
     const pending=reviews.get(req.params.id);
     if(pending&&pending["subject_type"]==="resume"&&req.body.decision==="approve"){
-      // A résumé whose rewrites the checks flagged, or that uses withdrawn bullets, needs your own look.
-      const context=JSON.parse(String(pending["context_json"])) as {edits?:{flagged?:string[]}[]};
-      if(req.body.reason===LAZY_REASON&&(context.edits??[]).some(edit=>edit.flagged?.length))
-        throw new AppError("review_individually","Some rewrites in this résumé were flagged by the checks; review it individually",409);
+      // A résumé that uses withdrawn bullets needs tailoring again. (A lazy pass takes flagged rewrites too.)
       const withdrawn=withdrawnFromResume(db,String(pending["subject_id"]));
       if(withdrawn.length)throw new AppError("resume_withdrawn",`This résumé uses bullets since withdrawn from your library (${withdrawn.join(", ")}); tailor again`,409);
     }

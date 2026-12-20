@@ -146,8 +146,6 @@ async function runBulk(label, items, fn) {
 async function approveWaiting(item, reason, settingsRevision) {
   let any = false;
   for (const entry of item.waiting) {
-    // A résumé with flagged rewrites is never approved in bulk: it needs its own look.
-    if (entry.reviewId && reason === LAZY_REASON && entry.resume?.edits.some(edit => edit.flagged.length)) continue;
     if (entry.reviewId) {
       await api(`/api/reviews/${entry.reviewId}/decision`, { expectedVersion: entry.version, expectedSettingsRevision: settingsRevision, decision: 'approve', reason });
       any = true;
@@ -183,7 +181,7 @@ const STAGE_ORDER = ['ready_to_send', 'approve', 'needs_input', 'answer', 'resum
 const stageRank = item => { const at = STAGE_ORDER.indexOf(item.stage?.stage); return at < 0 ? STAGE_ORDER.length : at; };
 // What an application can be waiting on you for, in full, nearest to sending first.
 const WAITING_LABELS = { send: 'Approved and ready to send', 'application-approval': 'Approve the filled application', resume: 'Review résumé',
-  questions: 'Answer questions', 'choose-kind': 'Choose the kind of résumé', 'start-failed': 'Start failed', 'agent-failed': 'Agent could not be sent',
+  questions: 'Answer questions', screening: 'Screening could not decide', 'choose-kind': 'Choose the kind of résumé', 'start-failed': 'Start failed', 'agent-failed': 'Agent could not be sent',
   'agent-idle': 'Agent gone quiet', 'possible-duplicate': 'Possible duplicate' };
 const WAITING_ORDER = Object.keys(WAITING_LABELS);
 const waitingLabel = entry => WAITING_LABELS[entry.kind] ?? entry.detail ?? entry.kind;
@@ -550,13 +548,12 @@ async function applicationPage(id) {
           h('button', { onclick: () => void act('Kept as a different job', () => api(`/api/work/${id}/duplicates/${entry.matchId}`, { same: false })) }, 'Different jobs'),
         ] : entry.reviewId ? [
           (() => {
-            // Lazy pass is for a résumé with no flagged rewrite still in use.
+            // Lazy pass takes the rewrites (flagged or not) unless you chose to keep a bullet's original wording.
             const keep = new Set();
-            const flaggedInUse = () => (entry.resume?.edits ?? []).some(edit => edit.flagged.length && !keep.has(edit.bulletId));
-            const lazy = h('button', { class: 'lazy', hidden: flaggedInUse() || undefined, title: 'Approve without a close read; recorded as a lazy pass',
+            const lazy = h('button', { class: 'lazy', title: 'Approve without a close read, with the rewrites; recorded as a lazy pass',
               onclick: () => void act('Approved (lazy pass)', () => approveResume(entry, keep, LAZY_REASON, settings.revision)) }, 'Lazy pass');
             return [
-              entry.resume ? resumeReviewDetail(entry.resume, keep, () => { lazy.hidden = flaggedInUse(); }) : null,
+              entry.resume ? resumeReviewDetail(entry.resume, keep, () => {}) : null,
               h('button', { class: 'primary', title: 'Use this résumé, with the choices above', onclick: () => void act('Approved', () => approveResume(entry, keep, 'Approved individually', settings.revision)) }, 'Approve'),
               lazy,
               h('button', { title: 'Turn this résumé down. Nothing else happens: use "Tailor again" for a new one', onclick: () => void act('Denied', () => api(`/api/reviews/${entry.reviewId}/decision`, { expectedVersion: entry.version, expectedSettingsRevision: settings.revision, decision: 'deny', reason: prompt('Why?') || 'Denied' })) }, 'Deny'),

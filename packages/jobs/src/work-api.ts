@@ -320,6 +320,10 @@ function build(db: DatabaseSync, engine: StageEngine, settings: Settings, id: st
     // Started, but the recommendation was a close call: the kind of résumé is yours to choose.
     const reason = String(application["block_reason"] ?? "");
     if (reason.startsWith("choose_kind:")) waiting.push({ kind: "choose-kind", detail: reason.slice("choose_kind:".length).trim() });
+    // Screening could not decide (a location or role it could not read): start it or skip it.
+    if (state === "discovered" && (db.prepare("SELECT decision FROM screening_decisions WHERE job_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1")
+      .get(String(application["job_id"])) as Row | undefined)?.["decision"] === "needs_review")
+      waiting.push({ kind: "screening", detail: `Screening could not decide${reason ? `: ${reason}` : ""}. Start it or skip it.` });
     if (reason.startsWith("start_failed:")) waiting.push({ kind: "start-failed", detail: reason.slice("start_failed:".length).trim() });
     if (attempt?.["state"] === "draft") waiting.push({ kind: "application-approval", detail: "Approve the filled application", attemptId: String(attempt["id"]),
       manifestHash: String((JSON.parse(String(attempt["manifest_json"])) as Row)["manifestHash"]) });

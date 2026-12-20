@@ -19,6 +19,29 @@ export type StartOutcome =
   | { state: "tailoring"; stageRunId: string; created: boolean; target: string; captured: boolean }
   | { state: "needs_kind"; detail: string; captured: boolean };
 
+const GONE = /\b(no longer (open|available|active|accepting applications)|(was|is|were) not found|job not found|(has|have) been (filled|closed|removed))\b/i;
+const words = (text: string) => text.toLowerCase().match(/[a-z0-9+#]{3,}/g) ?? [];
+/**
+ * Why a captured page is not this job's posting, or null if it is: the page says the job is
+ * gone, the job board sent it to an error page, or the page does not show the job's title (most
+ * of its words), as a careers search page or a site's home page does not.
+ */
+export function notThePosting(title: string, text: string, finalUrl: string): string | null {
+  if (/[?&]error=true\b/.test(finalUrl)) return "The job board sent the posting to its error page: it is probably closed";
+  if (GONE.test(text.slice(0, 3000))) return "The page says the job is no longer open or was not found";
+  const wanted = words(title), shown = new Set(words(text));
+  if (wanted.length && wanted.filter(word => shown.has(word)).length / wanted.length < 0.7)
+    return "The page does not show this job's title: it may be a careers search page, or the posting was taken down";
+  return null;
+}
+
+/** The Greenhouse embed page for a job discovered on a Greenhouse board, else null. */
+function greenhouseEmbed(db: StartDeps["db"], jobId: string): string | null {
+  const row = db.prepare(`SELECT a.external_id, json_extract(s.config_json,'$.boardId') AS board FROM job_aliases a JOIN sources s ON s.id=a.source_id
+    WHERE a.job_id=? AND s.adapter_id='greenhouse' LIMIT 1`).get(jobId) as { external_id: string | null; board: string | null } | undefined;
+  return row?.external_id && row.board ? `https://job-boards.greenhouse.io/embed/job_app?for=${encodeURIComponent(row.board)}&token=${encodeURIComponent(row.external_id)}` : null;
+}
+
 /** Applications that can be started: in the queue or held, never sent or closed. */
 const STARTABLE = ["discovered", "captured", "screened", "held"];
 
@@ -39,10 +62,23 @@ export async function startApplication(deps: StartDeps, applicationId: string, i
   const latest = () => db.prepare(`SELECT id,description_text,captured_at FROM job_snapshots WHERE job_id=? AND completeness='complete' ORDER BY captured_at DESC, rowid DESC LIMIT 1`)
     .get(jobId) as Record<string, unknown> | undefined;
   let snapshot = latest(), captured = false;
-  if (!snapshot || now() - Date.parse(String(snapshot["captured_at"])) > MAX_CAPTURE_AGE_MS) {
+  const title = String(application["title"]);
+  // A capture of some other page (a careers search, "job not found") is no capture: take it again.
+  if (!snapshot || now() - Date.parse(String(snapshot["captured_at"])) > MAX_CAPTURE_AGE_MS || notThePosting(title, String(snapshot["description_text"]), "")) {
     if (!deps.capture) throw new AppError("browser_unavailable", "No browser is configured to capture the posting", 409);
-    const url = String(application["canonical_url"]);
-    const outcome = await deps.capture.capture(url, { allowPrivate: deps.config.allowPrivateImport === true });
+    const take = async (url: string) => {
+      const outcome = await deps.capture!.capture(url, { allowPrivate: deps.config.allowPrivateImport === true });
+      const wrongPage = notThePosting(title, outcome.descriptionText, outcome.finalUrl);
+      return wrongPage ? { ...outcome, completeness: "partial" as const, warning: wrongPage } : outcome;
+    };
+    let outcome = await take(String(application["canonical_url"]));
+    // A company's own careers page can lose a posting its Greenhouse board still has: the board's
+    // embed page shows the posting itself.
+    const embed = outcome.completeness === "complete" ? null : greenhouseEmbed(db, jobId);
+    if (embed) {
+      const fromBoard = await take(embed).catch(() => null);
+      if (fromBoard?.completeness === "complete") outcome = fromBoard;
+    }
     deps.postings.recordSnapshot({ jobId, purpose: "discovery", fetchedUrl: outcome.fetchedUrl, finalUrl: outcome.finalUrl,
       descriptionText: outcome.descriptionText, screenshot: outcome.screenshot, captureVersion: `browser:${outcome.captureJson.captureVersion}`,
       capture: outcome.captureJson, completeness: outcome.completeness, failureDetail: outcome.warning });
