@@ -332,8 +332,10 @@ export class PreparationService {
     const id = randomUUID();
     this.deps.db.prepare(`INSERT INTO source_policies(id,scope_key,revision,adapter_id,site_url,terms_url,reviewed_at,capabilities_json,restrictions_json,created_at)
       VALUES(?,?,1,?,?,NULL,NULL,?,?,?)`).run(id, scopeKey, adapterId, formUrl,
-      JSON.stringify({ prepare: true, fill: true, upload: true, submit: false }),
-      JSON.stringify({ submit: "requires explicit operator approval (step 10)" }), new Date(this.now()).toISOString());
+      // Sending is allowed on a new site: each send still needs the mode (and, in review mode, your
+      // approval and the Send button), and anything that goes wrong becomes an error. Stop it per site on the Sources page.
+      JSON.stringify({ prepare: true, fill: true, upload: true, submit: true }),
+      JSON.stringify({ notes: "Sending allowed by default for a new site" }), new Date(this.now()).toISOString());
     return id;
   }
 }

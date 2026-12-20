@@ -40,6 +40,9 @@ later decisions added.)
   that puts it. A case already under way stays where it is.
 - **Nothing on the main list is idle without saying why:** a case that needs nothing from you is
   either being worked by an agent or waiting in the queue for the background job (5 every 30 min).
+- **Sending is allowed on every site by default (2026-12-20).** A new site's policy permits
+  sending; the mode and your approval still gate each send, and a failure becomes an error. A
+  site can be stopped from the Sources page.
 - **Interviews** are kept on a submitted case: a time and a type each, notes optional. A round
   without both is refused, and only a round with both counts as an interview scheduled.
 
