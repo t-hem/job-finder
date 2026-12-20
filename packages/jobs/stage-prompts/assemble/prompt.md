@@ -35,8 +35,10 @@ Procedure:
 3. Call `select_bullet` for the bullets that genuinely fit the posting. Its section follows
    from its source, so `sectionId` may be left out. The budget is per item: every employer
    and every project listed in `groups` gets at least 3 bullets (or all it has, if fewer) and
-   at most 5. Choose each one's best-fitting bullets for the posting; past the minimum, add a
-   bullet only if it is relevant, since an unused slot is better than a weak bullet.
+   at most 5. Choose each one's best-fitting bullets for the posting: first those that show
+   the posting's main responsibilities directly, preferring a concrete result or operating scale
+   over a general description, and never two bullets that make the same point. Past the minimum,
+   add a bullet only if it is relevant, since an unused slot is better than a weak bullet.
    A bullet appears once per résumé.
    Bullets print in the order you select them within their employer or project: select each
    group's bullet that best explains its relevance to the posting first, then the specific

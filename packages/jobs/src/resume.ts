@@ -31,7 +31,9 @@ export type ResumeItem = { revisionId: string; bulletId: string; sourceId: strin
  */
 export type ExperienceGroup = { kind?: "engagement" | "project"; sourceId: string | null; name: string; location: string | null;
   positions: { title: string; dates: string | null }[]; note: string | null; summary: string | null;
-  link?: string | null; technologies?: string[]; status?: string | null; items: number[] };
+  link?: string | null; technologies?: string[]; status?: string | null; items: number[];
+  /** A project's dates, only when you gave them ("Mar 2025–Present"). */
+  dates?: string | null };
 /** `skills`: the section prints chosen skills, one line per category (its `lines` are those lines as text). */
 export type ResumeSection = { id: string; title: string; lines: string[]; items?: ResumeItem[]; groups?: ExperienceGroup[]; skills?: SkillLine[] };
 export type StructuredResume = {
@@ -208,7 +210,7 @@ export function buildStructured(input: {
       if ((spent += picked.length) > budget && !routed) throw new AppError("slot_limit", `The template's bullet sections share ${budget} bullets; this résumé has ${spent}`);
       // A layout section keeps the chosen order (the agent's, or relevance when chosen automatically).
       const layout = section.layout === "experience" ? engagementGroups(picked, input.profile.data.experience ?? [])
-        : section.layout === "projects" ? projectGroups(picked, job, input.profile.data.projects ?? [], projectSummaries) : null;
+        : section.layout === "projects" ? projectGroups(picked, job, input.profile.data.projects ?? [], projectSummaries, missing) : null;
       const chosen = layout?.chosen ?? arrange(picked, job);
       const ranked = new Map(rankBullets(chosen, job).map(entry => [entry.revisionId, entry]));
       selectedBullets.push(...chosen.map(bullet => ranked.get(bullet.id)!));
@@ -315,25 +317,46 @@ export function autoPlan(bullets: BulletRevision[], job: { title: string; descri
     }
     return plan;
   }
-  // Per item: each employer and project gets its best MIN_GROUP_BULLETS, then any further
-  // bullets that match the posting, up to MAX_GROUP_BULLETS.
-  // Every eligible bullet, best first: the minimum is met even from bullets that match nothing.
-  const scored = rankBullets(bullets.filter(bullet => !used.has(bullet.bulletId) && (target === null || eligibility(bullet, target).eligible)), job)
-    .sort((a, b) => b.score - a.score || a.bulletId.localeCompare(b.bulletId));
-  const scores = new Map(scored.map(entry => [entry.revisionId, entry.score]));
-  const ranked = scored.map(entry => bullets.find(bullet => bullet.id === entry.revisionId)!);
-  const counts = new Map<string, number>();
-  const place = (bullet: BulletRevision, cap: number): void => {
+  // Per item: each employer and project gets its best MIN_GROUP_BULLETS (from bullets that
+  // match nothing too, if it must), then any further bullets that match the posting, up to
+  // MAX_GROUP_BULLETS. "Best" is the posting's terms a bullet shows, a little more for a
+  // concrete result or scale, less for repeating a bullet already chosen for the same item.
+  const eligible = bullets.filter(bullet => !used.has(bullet.bulletId) && (target === null || eligibility(bullet, target).eligible));
+  const matched = new Map(rankBullets(eligible, job).map(entry => [entry.revisionId, entry.score]));
+  const byGroup = new Map<string, BulletRevision[]>();
+  for (const bullet of eligible) {
     const source = bulletMeta(bullet).source, destination = destinationOf(template, bullet);
-    if (!source || !destination || !plan.has(destination)) return;
-    const count = counts.get(source.id) ?? 0;
-    if (count >= cap || plan.get(destination)!.includes(bullet)) return;
-    counts.set(source.id, count + 1);
-    plan.get(destination)!.push(bullet);
-  };
-  for (const bullet of ranked) place(bullet, MIN_GROUP_BULLETS);
-  for (const bullet of ranked) if ((scores.get(bullet.id) ?? 0) > 0) place(bullet, MAX_GROUP_BULLETS);
+    if (!source || !destination || !plan.has(destination)) continue;
+    byGroup.set(source.id, [...(byGroup.get(source.id) ?? []), bullet]);
+  }
+  for (const candidates of byGroup.values()) {
+    const chosen: BulletRevision[] = [];
+    // A bullet that repeats one already chosen keeps only the share of its value that is new.
+    const value = (bullet: BulletRevision): number => ((matched.get(bullet.id) ?? 0) + (CONCRETE.test(bullet.prose) ? 0.5 : 0))
+      * (1 - Math.max(0, ...chosen.map(other => overlap(bullet, other))));
+    while (chosen.length < MAX_GROUP_BULLETS) {
+      const best = candidates.filter(bullet => !chosen.includes(bullet))
+        .map(bullet => ({ bullet, value: value(bullet) }))
+        .sort((a, b) => b.value - a.value || candidates.indexOf(a.bullet) - candidates.indexOf(b.bullet))[0];
+      if (!best) break;
+      // Past the minimum only a bullet that matches the posting and is not mostly a repeat.
+      if (chosen.length >= MIN_GROUP_BULLETS && ((matched.get(best.bullet.id) ?? 0) === 0 || best.value < 1)) break;
+      chosen.push(best.bullet);
+    }
+    // Printed in the order chosen: the bullet that best shows the item's relevance first. (An
+    // agent's selection keeps the order it chose.)
+    for (const bullet of chosen) plan.get(destinationOf(template, bullet)!)!.push(bullet);
+  }
   return plan;
+}
+
+/** A figure with a unit, a percentage or a multiplier: a concrete result or operating scale. */
+const CONCRETE = /\d[\d,.]*\s*(%|x\b|×|ms\b|s\b|gb\b|tb\b|k\b|hours?\b|seconds?\b|minutes?\b|tokens?\b|requests?\b|users?\b|machines?\b|models?\b)|\b\d{2,}[\d,]*\b/i;
+const words = (text: string): Set<string> => new Set(text.toLowerCase().match(/[a-z][a-z-]{4,}/g) ?? []);
+/** How much two bullets say the same thing: the larger of their shared tags and shared longer words (0 to 1). */
+function overlap(a: BulletRevision, b: BulletRevision): number {
+  const jaccard = (x: Set<string>, y: Set<string>): number => { const shared = [...x].filter(item => y.has(item)).length; return shared ? shared / new Set([...x, ...y]).size : 0; };
+  return Math.max(jaccard(new Set(a.tags.map(tag => tag.toLowerCase())), new Set(b.tags.map(tag => tag.toLowerCase()))), jaccard(words(a.prose), words(b.prose)));
 }
 
 /** "Software Engineer" → "Software Engineer"; "Independent project (in development)" → status "in development". */
@@ -385,7 +408,7 @@ export function engagementIndex(entries: ExperienceEntry[], bullet: Pick<BulletR
  * the posting first (ties by first appearance), with its public details from the profile (or a
  * verified project summary), then its bullets in the order chosen.
  */
-function projectGroups(picked: BulletRevision[], job: { title: string; descriptionText: string }, projects: ProjectEntry[], summaries: Map<string, string>): { chosen: BulletRevision[]; groups: ExperienceGroup[] } {
+function projectGroups(picked: BulletRevision[], job: { title: string; descriptionText: string }, projects: ProjectEntry[], summaries: Map<string, string>, missing: string[] = []): { chosen: BulletRevision[]; groups: ExperienceGroup[] } {
   type Group = { heading: Omit<ExperienceGroup, "items">; bullets: BulletRevision[]; score: number; first: number };
   const score = new Map(rankBullets(picked, job).map(entry => [entry.revisionId, entry.score]));
   const groups = new Map<string, Group>();
@@ -393,13 +416,41 @@ function projectGroups(picked: BulletRevision[], job: { title: string; descripti
     const source = bulletMeta(bullet).source!;
     const entry = projects.find(project => project.id === slugOf(source.name) || slugOf(project.name) === slugOf(source.name));
     const key = entry?.id ?? source.id;
+    const secret = privateIn(entry);
     if (!groups.has(key)) groups.set(key, { score: 0, first: position, bullets: [], heading: { kind: "project", sourceId: source.id, name: entry?.name ?? source.name, location: null,
-      positions: [], note: null, summary: entry?.summary ?? summaries.get(source.id) ?? null, link: entry?.link ?? null, technologies: entry?.technologies ?? [],
-      status: entry?.status ?? statusOf(source.role) } });
+      positions: [], note: null, summary: projectSummary(entry, summaries.get(source.id) ?? null, missing), link: entry?.link ?? null, technologies: entry?.technologies ?? [],
+      status: entry?.status ?? statusOf(source.role), dates: entry?.start ? dateRange(entry.start, entry.end ?? null) : null } });
+    const leaked = secret(bullet.prose);
+    if (leaked) missing.push(`${entry!.name}: bullet ${bullet.bulletId} names ${leaked}, a private name; reword it in the library`);
     const group = groups.get(key)!;
     group.bullets.push(bullet); group.score += score.get(bullet.id) ?? 0;
   });
   return flatten([...groups.values()].sort((a, b) => b.score - a.score || a.first - b.first));
+}
+
+/** The private name a text contains, if any (case ignored, whole words). */
+const privateIn = (entry: ProjectEntry | undefined) => (text: string): string | null =>
+  entry?.privateNames?.find(name => containsTerm(text.toLowerCase(), name.toLowerCase())) ?? null;
+/** At most this many sentences of a project summary are printed. */
+export const SUMMARY_SENTENCES = 2;
+/**
+ * A project's one summary: its profile summary, else its verified project_summary fact; one
+ * that names a private name is skipped (and reported). Cut to two sentences at most.
+ */
+function projectSummary(entry: ProjectEntry | undefined, fact: string | null, missing: string[]): string | null {
+  const secret = privateIn(entry);
+  for (const candidate of [entry?.summary ?? null, fact]) {
+    if (!candidate) continue;
+    const leaked = secret(candidate);
+    if (leaked) { missing.push(`${entry!.name}: its summary names ${leaked}, a private name, so it is not printed`); continue; }
+    return sentences(candidate, SUMMARY_SENTENCES);
+  }
+  return null;
+}
+/** The first `count` sentences (a full stop, ! or ? followed by a space and a capital ends one; "e.g." and "3.5" do not). */
+export function sentences(text: string, count: number): string {
+  const parts = text.trim().split(/(?<=[.!?])\s+(?=[A-Z])/);
+  return parts.slice(0, count).join(" ");
 }
 
 function flatten(groups: { heading: Omit<ExperienceGroup, "items">; bullets: BulletRevision[] }[]): { chosen: BulletRevision[]; groups: ExperienceGroup[] } {
@@ -413,7 +464,7 @@ function flatten(groups: { heading: Omit<ExperienceGroup, "items">; bullets: Bul
  */
 export function groupHeading(group: ExperienceGroup): string[] {
   if (group.kind === "project") {
-    const lines = [[group.status ? `${group.name} (${group.status})` : group.name, group.link ? linkText(group.link) : null].filter(Boolean).join(" | ")];
+    const lines = [[group.status ? `${group.name} (${group.status})` : group.name, group.link ? linkText(group.link) : null, group.dates ?? null].filter(Boolean).join(" | ")];
     if (group.summary) lines.push(group.summary);
     if (group.technologies?.length) lines.push(`Technologies: ${group.technologies.join(", ")}`);
     return lines;

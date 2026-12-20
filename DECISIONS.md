@@ -144,3 +144,18 @@ later decisions added.)
   skill withdrawn later blocks approval like a withdrawn bullet.
 - A target with no eligible skill keeps printing its `skills_<target>` fact (Pega résumés now).
 
+## Project selection, summaries and dates (2026-12-20)
+
+- Automatic selection per employer or project (still 3–5 bullets on routed templates) picks
+  greedily: a bullet's value is the posting terms it shows, plus a little for a concrete figure,
+  scaled down by how much it repeats a bullet already chosen for that item (shared tags or
+  wording). Bullets print in the order chosen; an agent's selection keeps its own order. The
+  assembly prompt asks the agent for the same.
+- One summary per project: its profile summary, else its verified `project_summary` fact, cut to
+  two sentences. A project can list `privateNames`: a summary naming one is skipped and a bullet
+  naming one is flagged in `missing`, so a private name never prints unnoticed.
+- Projects may carry verified `start`/`end` (YYYY-MM) or `ongoing: true`; they print only when
+  given (beside the link), never inferred from gaps, repositories or hours. `status` stays separate.
+- Layout unchanged: a heading stays with its first content, bullets are never split, no padding or
+  shrinking; the current library lays out on two pages for every template.
+

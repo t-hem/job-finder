@@ -44,7 +44,14 @@ export type SkillEntry = { skillId: string; name: string; category: string; targ
 export const SKILL_CATEGORIES = ["Languages", "Frameworks & APIs", "AI & Infrastructure", "Databases & Tools"] as const;
 export type ExperiencePosition = { title: string; start: string | null; end: string | null };
 export type ExperienceEntry = { id: string; employer: string; location: string | null; matches: string[]; positions: ExperiencePosition[]; context: string | null };
-export type ProjectEntry = { id: string; name: string; summary: string | null; technologies: string[]; link: string | null; status: string | null };
+/**
+ * A project's public details. `start`/`end` (YYYY-MM) are printed only when you give them, and
+ * `ongoing: true` prints "Present" in place of an end; nothing is inferred. `status` ("in
+ * development") is separate from the dates. `privateNames` are names the project must never be
+ * printed under: a summary containing one is not used, and a bullet containing one is flagged.
+ */
+export type ProjectEntry = { id: string; name: string; summary: string | null; technologies: string[]; link: string | null; status: string | null;
+  start?: string | null; end?: string | null; ongoing?: boolean; privateNames?: string[] };
 export type BulletInput = {
   bulletId: string; prose: string; tags: string[];
   /** Structured, non-prose context (employer, role, dates) used for ordering/evidence. */
@@ -156,7 +163,20 @@ function validateProjects(input: unknown): ProjectEntry[] | null {
     const technologies = value["technologies"] === undefined ? [] : Array.isArray(value["technologies"])
       ? value["technologies"].map(item => clean(item, 80)).filter((item): item is string => Boolean(item))
       : (() => { throw new AppError("invalid_profile", `${at}.technologies must be a list`); })();
-    return { id, name, summary: clean(value["summary"], 1000), technologies, link, status: clean(value["status"], 80) };
+    const start = clean(value["start"], 7), end = clean(value["end"], 7);
+    for (const [field, month] of [["start", start], ["end", end]] as const)
+      if (month && !MONTH.test(month)) throw new AppError("invalid_profile", `${at}.${field} must be YYYY-MM`);
+    if (value["ongoing"] !== undefined && typeof value["ongoing"] !== "boolean") throw new AppError("invalid_profile", `${at}.ongoing must be true or false`);
+    const ongoing = value["ongoing"] === true;
+    if (end && !start) throw new AppError("invalid_profile", `${at} has an end date without a start`);
+    if (start && !end && !ongoing) throw new AppError("invalid_profile", `${at} has a start date: give its end, or "ongoing": true`);
+    if (ongoing && end) throw new AppError("invalid_profile", `${at} cannot be ongoing and have an end date`);
+    if (start && end && end < start) throw new AppError("invalid_profile", `${at} ends before it starts`);
+    const privateNames = value["privateNames"] === undefined ? [] : Array.isArray(value["privateNames"])
+      ? value["privateNames"].map(item => clean(item, 80)).filter((item): item is string => Boolean(item))
+      : (() => { throw new AppError("invalid_profile", `${at}.privateNames must be a list`); })();
+    return { id, name, summary: clean(value["summary"], 1000), technologies, link, status: clean(value["status"], 80),
+      ...(start ? { start } : {}), ...(end ? { end } : {}), ...(ongoing ? { ongoing } : {}), ...(privateNames.length ? { privateNames } : {}) };
   });
 }
 

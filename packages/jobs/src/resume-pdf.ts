@@ -79,7 +79,9 @@ function group(entryGroup: ExperienceGroup, items: string[], lead = ""): string 
   const [only] = entryGroup.positions;
   if (entryGroup.kind === "project") {
     const status = entryGroup.status ? ` <span class="role">(${escape(entryGroup.status)})</span>` : "";
-    const link = entryGroup.link ? `<div class="when link">${linked(entryGroup.link)}</div>` : "";
+    // On the right: the public link and, when you gave them, the dates.
+    const right = [entryGroup.link ? linked(entryGroup.link) : null, entryGroup.dates ? escape(entryGroup.dates) : null].filter(Boolean).join(" | ");
+    const link = right ? `<div class="when link">${right}</div>` : "";
     head.push(`<div class="entry org"><div class="what"><strong>${escape(entryGroup.name)}</strong>${status}</div>${link}</div>`);
   } else if (!entryGroup.location && entryGroup.positions.length === 1 && !only!.dates) {
     // A legacy project group: one undated role reads as one line.
