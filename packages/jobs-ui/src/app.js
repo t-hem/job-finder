@@ -178,53 +178,136 @@ function waitingLine(item) {
   return h('span', { class: 'muted' }, item.state);
 }
 
+// The pipeline's stages, furthest along first: the list's default order.
+const STAGE_ORDER = ['ready_to_send', 'approve', 'needs_input', 'answer', 'resume_review', 'edit', 'assemble', 'ready_to_prepare', 'screened', 'captured', 'new'];
+const stageRank = item => { const at = STAGE_ORDER.indexOf(item.stage?.stage); return at < 0 ? STAGE_ORDER.length : at; };
+// What an application can be waiting on you for, in full, nearest to sending first.
+const WAITING_LABELS = { send: 'Approved and ready to send', 'application-approval': 'Approve the filled application', resume: 'Review résumé',
+  questions: 'Answer questions', 'choose-kind': 'Choose the kind of résumé', 'start-failed': 'Start failed', 'agent-failed': 'Agent could not be sent',
+  'agent-idle': 'Agent gone quiet', 'possible-duplicate': 'Possible duplicate' };
+const WAITING_ORDER = Object.keys(WAITING_LABELS);
+const waitingLabel = entry => WAITING_LABELS[entry.kind] ?? entry.detail ?? entry.kind;
+const waitingRank = item => item.waiting.length
+  ? Math.min(...item.waiting.map(entry => { const at = WAITING_ORDER.indexOf(entry.kind); return at < 0 ? WAITING_ORDER.length : at; })) : WAITING_ORDER.length + 1;
+const NOT_WAITING = '__none';
+const timeOf = value => typeof value === 'number' ? value : Date.parse(value) || 0;
+const SORTS = { company: item => item.company.toLowerCase(), role: item => item.title.toLowerCase(), stage: stageRank, waiting: waitingRank, updated: item => -timeOf(item.updatedAt) };
+const order = (a, b) => typeof a === 'string' ? a.localeCompare(b) : a - b;
+/** Filters and sort order on the Applications list, kept for this browser tab. */
+const listState = Object.assign({ company: '', role: '', stage: '', waiting: '', duplicate: false, sort: null }, JSON.parse(sessionStorage.getItem('jobs.list') ?? '{}'));
+const saveListState = () => sessionStorage.setItem('jobs.list', JSON.stringify(listState));
+
 async function workPage(view) {
   const [data, settings] = await Promise.all([api(`/api/work?view=${view}`), api('/api/settings')]);
-  const items = view === 'active' && onlyNeedsYou ? data.items.filter(item => item.needsYou) : data.items;
+  const title = h('h1', {}, view === 'active' ? `Applications (${data.counts.active})` : view === 'held' ? `Held (${data.counts.held})` : `History (${data.counts.history})`);
+  if (view !== 'active') return [title,
+    view === 'held' ? h('p', { class: 'muted' }, `Eligible jobs past the per-company limit (${settings.value.perCompany ?? 3}; ${settings.value.perStaffingFirm ?? 25} for staffing firms), best first. Each moves into Applications when one ahead of it at the same company is skipped, rejected or cancelled, or now with Put back. Change the limit in Settings.`) : null,
+    table(view === 'held' ? ['Company', 'Role', 'Updated', ''] : ['Company', 'Role', 'Ended as', 'Stages', 'Updated', ''], data.items.map(item => {
+      const role = roleCell(item);
+      if (view === 'held') return h('tr', {}, h('td', {}, item.company), role, h('td', { class: 'muted' }, when(item.updatedAt)), h('td', {}, putBackButton(item)));
+      return h('tr', {}, h('td', {}, item.company), role, stageCell(item), h('td', {}, item.stages), h('td', { class: 'muted' }, when(item.updatedAt)), h('td', {}, putBackButton(item)));
+    }))];
+
+  const items = onlyNeedsYou ? data.items.filter(item => item.needsYou) : data.items;
   const selected = new Set();
+  let visible = [];
+  const shown = () => {
+    const company = listState.company.trim().toLowerCase(), role = listState.role.trim().toLowerCase();
+    const kept = items.filter(item => (!company || item.company.toLowerCase().includes(company))
+      && (!role || item.title.toLowerCase().includes(role))
+      && (!listState.stage || item.stage?.stage === listState.stage)
+      && (!listState.waiting || (listState.waiting === NOT_WAITING ? !item.waiting.length : item.waiting.some(entry => entry.kind === listState.waiting)))
+      && (!listState.duplicate || item.waiting.some(entry => entry.kind === 'possible-duplicate')));
+    const { key, dir } = listState.sort ?? {};
+    // Unsorted: furthest along first, then most recently updated. A chosen column breaks ties by most recently updated.
+    const compare = key && SORTS[key] ? (a, b) => dir * order(SORTS[key](a), SORTS[key](b)) || order(SORTS.updated(a), SORTS.updated(b))
+      : (a, b) => order(stageRank(a), stageRank(b)) || order(SORTS.updated(a), SORTS.updated(b));
+    return kept.sort(compare);
+  };
   const checkAll = h('input', { type: 'checkbox', onchange: () => {
-    for (const box of document.querySelectorAll('input[data-app]')) { box.checked = checkAll.checked; box.dispatchEvent(new Event('change')); }
+    if (checkAll.checked) for (const item of visible) selected.add(item.id); else selected.clear();
+    refresh();
   } });
-  const chosen = () => items.filter(item => selected.has(item.id));
+  const chosen = () => visible.filter(item => selected.has(item.id));
+  const waitingApprovals = () => visible.filter(item => item.waiting.some(entry => entry.reviewId || entry.kind === 'application-approval'));
   const bulk = (label, fn, opts = {}) => h('button', { class: opts.class, onclick: () => {
-    const picked = opts.all ? items : chosen();
+    const picked = opts.all ? visible : chosen();
     if (!picked.length) return toast(opts.all ? 'Nothing to do.' : 'Select at least one application.', true);
     if (opts.confirm && !confirm(opts.confirm(picked.length))) return;
     void act(null, () => runBulk(label, picked, fn));
-  } }, typeof opts.text === 'function' ? opts.text() : label);
-  const waitingApprovals = items.filter(item => item.waiting.some(entry => entry.reviewId || entry.kind === 'application-approval'));
+  } }, label);
+  const lazy = bulk('Lazy pass', item => approveWaiting(item, LAZY_REASON, settings.revision), {
+    class: 'lazy', all: true, confirm: () => `Approve everything waiting on ${waitingApprovals().length} application(s)${visible.length < items.length ? ' shown' : ''} without reviewing it? Each is recorded as a lazy pass.` });
 
-  return [
-    h('h1', {}, view === 'active' ? `Applications (${data.counts.active})` : view === 'held' ? `Held (${data.counts.held})` : `History (${data.counts.history})`),
-    view === 'held' ? h('p', { class: 'muted' }, `Eligible jobs past the per-company limit (${settings.value.perCompany ?? 3}; ${settings.value.perStaffingFirm ?? 25} for staffing firms), best first. Each moves into Applications when one ahead of it at the same company is skipped, rejected or cancelled, or now with Put back. Change the limit in Settings.`) : null,
-    view === 'active' && data.counts.held ? h('p', { class: 'muted' }, `Best first: Pega, then Python, Java or databases, then the rest; junior to senior ahead of staff and principal. `,
-      h('a', { href: '#/held' }, `${data.counts.held} more held`), ' behind the per-company limit.') : null,
-    view === 'active' ? h('div', { class: 'row' },
+  const set = (field, value) => { listState[field] = value; saveListState(); refresh(); };
+  const countBy = (list, keyOf) => list.reduce((counts, item) => { for (const key of keyOf(item)) counts.set(key, (counts.get(key) ?? 0) + 1); return counts; }, new Map());
+  const stages = countBy(items, item => [item.stage?.stage ?? '']);
+  const waitingKinds = countBy(items, item => item.waiting.length ? [...new Set(item.waiting.map(entry => entry.kind))].filter(kind => kind !== 'possible-duplicate') : [NOT_WAITING]);
+  const kindLabels = new Map(items.flatMap(item => item.waiting.map(entry => [entry.kind, waitingLabel(entry)])));
+  const option = (value, label, current) => h('option', { value, selected: value === current || undefined }, label);
+  const stageSelect = h('select', { onchange: e => set('stage', e.target.value) }, option('', 'Any stage', listState.stage),
+    [...stages.keys()].sort((a, b) => order(stageRank({ stage: { stage: a } }), stageRank({ stage: { stage: b } }))).map(stage => option(stage, `${stageName(stage || null)} (${stages.get(stage)})`, listState.stage)));
+  const waitingSelect = h('select', { onchange: e => set('waiting', e.target.value) }, option('', 'Waiting on anything', listState.waiting),
+    [...waitingKinds.keys()].sort((a, b) => order(a === NOT_WAITING ? 99 : WAITING_ORDER.indexOf(a) >>> 0, b === NOT_WAITING ? 99 : WAITING_ORDER.indexOf(b) >>> 0))
+      .map(kind => option(kind, `${kind === NOT_WAITING ? 'Nothing (not waiting on me)' : kindLabels.get(kind)} (${waitingKinds.get(kind)})`, listState.waiting)));
+  const duplicates = items.filter(item => item.waiting.some(entry => entry.kind === 'possible-duplicate')).length;
+  const text = (field, placeholder) => h('input', { type: 'text', placeholder, value: listState[field], oninput: e => set(field, e.target.value) });
+  const showing = h('span', { class: 'muted' });
+  const clear = h('button', { onclick: () => { Object.assign(listState, { company: '', role: '', stage: '', waiting: '', duplicate: false }); saveListState(); void render(); } }, 'Clear filters');
+  const filters = h('div', { class: 'row filters' }, text('company', 'Company'), text('role', 'Role'), stageSelect, waitingSelect,
+    h('label', { class: 'inline' }, h('input', { type: 'checkbox', checked: listState.duplicate, onchange: e => set('duplicate', e.target.checked) }), `Possible duplicate (${duplicates})`),
+    clear, showing);
+
+  const holder = h('div', {});
+  const heading = (label, key) => {
+    const current = listState.sort?.key === key;
+    return h('th', { class: 'sortable', title: 'Sort by this column; again to reverse', onclick: () => {
+      listState.sort = current ? { key, dir: -listState.sort.dir } : { key, dir: 1 }; saveListState(); refresh();
+    } }, label, current ? (listState.sort.dir > 0 ? ' ▲' : ' ▼') : '');
+  };
+  function refresh() {
+    visible = shown();
+    for (const id of [...selected]) if (!visible.some(item => item.id === id)) selected.delete(id);
+    checkAll.checked = visible.length > 0 && visible.every(item => selected.has(item.id));
+    const filtered = visible.length < items.length;
+    lazy.textContent = `Lazy pass: approve all ${waitingApprovals().length} waiting${filtered ? ' shown' : ''}`;
+    showing.textContent = filtered ? `Showing ${visible.length} of ${items.length}` : '';
+    clear.hidden = !(listState.company || listState.role || listState.stage || listState.waiting || listState.duplicate);
+    holder.replaceChildren(!visible.length ? h('p', { class: 'empty' }, 'Nothing here.') : h('table', {},
+      h('thead', {}, h('tr', {}, h('th', { class: 'check' }), heading('Company', 'company'), heading('Role', 'role'), heading('Stage', 'stage'), heading('Waiting on', 'waiting'), heading('Updated', 'updated'))),
+      h('tbody', {}, visible.map(item => {
+        const box = h('input', { type: 'checkbox', checked: selected.has(item.id) || undefined, onchange: () => {
+          if (box.checked) selected.add(item.id); else selected.delete(item.id);
+          checkAll.checked = visible.every(one => selected.has(one.id));
+        } });
+        return h('tr', { class: item.needsYou ? 'needs-you' : '' }, h('td', { class: 'check' }, box), h('td', {}, item.company), roleCell(item), stageCell(item), h('td', {}, waitingLine(item)), h('td', { class: 'muted' }, when(item.updatedAt)));
+      }))));
+  }
+  refresh();
+
+  return [title,
+    data.counts.held ? h('p', { class: 'muted' }, `${data.counts.held} more `, h('a', { href: '#/held' }, 'held'), ' behind the per-company limit.') : null,
+    h('div', { class: 'row' },
       h('label', { class: 'inline' }, h('input', { type: 'checkbox', checked: onlyNeedsYou, onchange: e => { onlyNeedsYou = e.target.checked; sessionStorage.setItem('jobs.needsYou', onlyNeedsYou ? '1' : '0'); void render(); } }),
         `Only what needs me (${data.needsYou})`),
-      h('span', { class: 'muted' }, `Default reviews: résumé ${settings.value.reviews.resume}, application ${settings.value.reviews.application}. Most recently updated first.`)) : null,
-    view === 'active' ? h('div', { class: 'row' },
+      h('span', { class: 'muted' }, `Default reviews: résumé ${settings.value.reviews.resume}, application ${settings.value.reviews.application}. Furthest along first, then most recently updated; click a column heading to sort by it.`)),
+    h('div', { class: 'row' },
       h('label', { class: 'inline' }, checkAll, 'Select all'),
       bulk('Start', item => api(`/api/work/${item.id}/start`, {}), { class: 'primary' }),
       bulk('Approve', item => approveWaiting(item, 'Approved from the list', settings.revision)),
       bulk('Skip', item => skipItem(item, 'Skipped from the list'), { confirm: n => `Skip ${n} application(s)?` }),
-      bulk('Lazy pass', item => approveWaiting(item, LAZY_REASON, settings.revision), {
-        class: 'lazy', all: true, text: () => `Lazy pass: approve all ${waitingApprovals.length} waiting`,
-        confirm: () => `Approve everything waiting on ${waitingApprovals.length} application(s) without reviewing it? Each is recorded as a lazy pass.` })) : null,
-    table(view === 'active' ? ['', 'Company', 'Role', 'Stage', 'Waiting on', 'Updated'] : view === 'held' ? ['Company', 'Role', 'Updated', ''] : ['Company', 'Role', 'Ended as', 'Stages', 'Updated', ''], items.map(item => {
-      const box = h('input', { type: 'checkbox', 'data-app': item.id, onchange: () => box.checked ? selected.add(item.id) : selected.delete(item.id) });
-      const role = h('td', {}, h('a', { href: `#/app/${item.id}` }, item.title), item.location ? h('div', { class: 'muted' }, item.location) : null,
-        item.priority ? h('div', { class: 'muted' }, item.priority.focus === 'pega' ? pill('Pega', 'good') : null, ' ',
-          item.priority.employment ? h('span', { title: item.priority.employment.reason }, pill(item.priority.employment.kind === 'contract-to-hire' ? 'contract-to-hire' : 'contract/temporary', 'warn')) : null, ' ',
-          item.priority.reasons.join(' · ')) : null);
-      const stage = h('td', {}, pill(stageName(item.stage?.stage), item.needsYou ? 'warn' : ''), item.stage ? h('div', { class: 'muted' }, `since ${when(item.stage.enteredAt)}`) : null);
-      if (view === 'held') return h('tr', {}, h('td', {}, item.company), role, h('td', { class: 'muted' }, when(item.updatedAt)), h('td', {}, putBackButton(item)));
-      return view === 'active'
-        ? h('tr', { class: item.needsYou ? 'needs-you' : '' }, h('td', { class: 'check' }, box), h('td', {}, item.company), role, stage, h('td', {}, waitingLine(item)), h('td', { class: 'muted' }, when(item.updatedAt)))
-        : h('tr', {}, h('td', {}, item.company), role, stage, h('td', {}, item.stages), h('td', { class: 'muted' }, when(item.updatedAt)), h('td', {}, putBackButton(item)));
-    })),
+      lazy),
+    filters,
+    holder,
   ];
 }
+function roleCell(item) {
+  return h('td', {}, h('a', { href: `#/app/${item.id}` }, item.title), item.location ? h('div', { class: 'muted' }, item.location) : null,
+    item.priority ? h('div', { class: 'muted' }, item.priority.focus === 'pega' ? pill('Pega', 'good') : null, ' ',
+      item.priority.employment ? h('span', { title: item.priority.employment.reason }, pill(item.priority.employment.kind === 'contract-to-hire' ? 'contract-to-hire' : 'contract/temporary', 'warn')) : null, ' ',
+      item.priority.reasons.join(' · ')) : null);
+}
+const stageCell = item => h('td', {}, pill(stageName(item.stage?.stage), item.needsYou ? 'warn' : ''), item.stage ? h('div', { class: 'muted' }, `since ${when(item.stage.enteredAt)}`) : null);
 
 // ---------- one application ----------
 
