@@ -906,17 +906,37 @@ async function answersPage() {
   const [{ questions, unanswered }, settings] = await Promise.all([api('/api/questions'), api('/api/settings')]);
   const shown = answersView === 'needed' ? questions.filter(needsYou) : questions;
   const setView = view => { answersView = view; sessionStorage.setItem('jobs.answersView', view); void render(); };
+  // Saving or removing changes only that row: answers typed in other boxes stay where they are.
+  // New questions or answers from elsewhere show on the next visit or refresh.
+  let needed = unanswered, total = questions.length;
+  const neededTab = h('button', { class: answersView === 'needed' ? 'active' : '', onclick: () => setView('needed') }, `Needs an answer (${needed})`);
+  const allTab = h('button', { class: answersView === 'all' ? 'active' : '', onclick: () => setView('all') }, `All (${total})`);
+  const counts = () => { neededTab.textContent = `Needs an answer (${needed})`; allTab.textContent = `All (${total})`; };
+  const inPlace = async (label, fn, done) => {
+    try { await fn(); toast(label); done(); }
+    catch (error) { toast(error.message, true); }
+  };
+  /** A question that no longer waits on you leaves the "needs an answer" list and its count. */
+  const answered = (tr, wasNeeded) => {
+    if (wasNeeded) { needed--; tr.classList.remove('unanswered'); }
+    if (answersView === 'needed') tr.remove();
+    counts();
+  };
   const rows = shown.map(question => {
+    let tr;
+    const wasNeeded = needsYou(question);
     const where = question.seenIn ? `${question.seenIn.host || question.seenIn.adapterId} · field ${question.seenIn.field}` : 'added by you';
     const scope = h('select', { title: 'Whether one answer holds everywhere, for one company, or for one application',
       onchange: () => void act('Scope changed', () => api(`/api/questions/${question.id}/scope`, { scope: scope.value }, 'PUT')) },
       SCOPES.map(([value, label]) => h('option', { value, selected: question.scope === value }, label)));
-    const remove = h('button', { onclick: () => { if (confirm(`Remove "${question.question}" from the bank, with every answer it has? If a form asks it again it comes back unanswered.`)) void act('Removed', () => api(`/api/questions/${question.id}`, undefined, 'DELETE')); } }, 'Remove');
+    const remove = h('button', { onclick: () => { if (confirm(`Remove "${question.question}" from the bank, with every answer it has? If a form asks it again it comes back unanswered.`))
+      void inPlace('Removed', () => api(`/api/questions/${question.id}`, undefined, 'DELETE'), () => { if (tr.classList.contains('unanswered')) needed--; total--; tr.remove(); counts(); }); } }, 'Remove');
     let answerCell, actions;
     if (question.scope === 'everywhere') {
       const editor = answerEditor(question);
       answerCell = editor.el;
-      actions = [h('button', { class: 'primary', onclick: () => void act('Answer saved', () => api(`/api/questions/${question.id}/answer`, { answer: editor.read() }, 'PUT')) }, 'Save'), remove];
+      actions = [h('button', { class: 'primary', onclick: () => void inPlace('Answer saved', () => api(`/api/questions/${question.id}/answer`, { answer: editor.read() }, 'PUT'),
+        () => answered(tr, tr.classList.contains('unanswered'))) }, 'Save'), remove];
     } else {
       const entries = answersView === 'needed' ? question.scoped.filter(waitsOnYou) : question.scoped;
       answerCell = entries.length ? entries.map((entry, i) => {
@@ -926,15 +946,20 @@ async function answersPage() {
         const editor = answerEditor({ ...question, id: `${question.id}-${i}`, answer: entry.answer });
         const status = entry.answer !== null ? `answered by ${entry.answeredBy === 'agent' ? 'the agent' : entry.answeredBy}`
           : entry.declined !== null ? `waiting on you: ${entry.declined}` : 'waiting on the answering agent';
-        return h('div', { class: `scoped${waitsOnYou(entry) ? ' unanswered' : ''}` },
+        const box = h('div', { class: `scoped${waitsOnYou(entry) ? ' unanswered' : ''}` },
           h('div', {}, h('strong', {}, entry.label || entry.scopeKey), ' ', h('span', { class: 'muted' }, status)),
           editor.el,
-          h('button', { onclick: () => void act('Answer saved', () => api(`/api/questions/${question.id}/answer`, { answer: editor.read(), scopeKey: entry.scopeKey }, 'PUT')) },
-            `Save for ${question.scope === 'company' ? 'this company' : 'this application'}`));
+          h('button', { onclick: () => void inPlace('Answer saved', () => api(`/api/questions/${question.id}/answer`, { answer: editor.read(), scopeKey: entry.scopeKey }, 'PUT'), () => {
+            box.classList.remove('unanswered');
+            if (answersView === 'needed') box.remove();
+            // The question stops needing you once none of its entries wait on you.
+            if (tr.classList.contains('unanswered') && !tr.querySelector('.scoped.unanswered')) answered(tr, true);
+          }) }, `Save for ${question.scope === 'company' ? 'this company' : 'this application'}`));
+        return box;
       }) : h('p', { class: 'muted' }, `Answered per ${question.scope}; no form has needed it yet.`);
       actions = [remove];
     }
-    return h('tr', { class: needsYou(question) ? 'unanswered' : '' },
+    return tr = h('tr', { class: wasNeeded ? 'unanswered' : '' },
       h('td', {}, h('div', {}, question.question), h('div', { class: 'muted' }, `${question.answerType}${question.options.length ? ` · ${question.options.length} options` : ''} · ${where}`), scope),
       h('td', { class: 'answer' }, answerCell),
       h('td', {}, h('div', { class: 'row' }, actions)));
@@ -947,9 +972,7 @@ async function answersPage() {
     h('p', { class: 'muted' }, 'Every question an application form has asked. Forms are filled from here. A question a form asks that is not here yet is added unanswered, and an application that needs it waits, then carries on by itself once it is answered (while jobs are enabled and not paused). The same question shown differently on another site (a dropdown instead of buttons, say) is a separate entry.'),
     h('p', { class: 'muted' }, 'Each question has a scope. One that holds everywhere (your notice period) is answered once. One per company ("Why do you want to work here?") or per application (a question about the posting itself) is answered by the answering agent first, for that company or application; what it declines waits for you, here for a company and on the application\'s own page for an application. A new question gets its scope from its wording; change it if it is wrong.'),
     quickCopy(settings.value.quickCopy ?? []),
-    h('div', { class: 'tabs' },
-      h('button', { class: answersView === 'needed' ? 'active' : '', onclick: () => setView('needed') }, `Needs an answer (${unanswered})`),
-      h('button', { class: answersView === 'all' ? 'active' : '', onclick: () => setView('all') }, `All (${questions.length})`)),
+    h('div', { class: 'tabs' }, neededTab, allTab),
     h('table', { class: 'answers' }, h('thead', {}, h('tr', {}, h('th', {}, 'Question'), h('th', {}, 'Answer'), h('th', {}, ''))), h('tbody', {}, rows)),
     rows.length ? null : h('p', { class: 'empty' }, answersView === 'needed' ? 'Every question has an answer.' : 'No questions yet. They appear as application forms ask them.'),
     h('h2', {}, 'Add a question'),
