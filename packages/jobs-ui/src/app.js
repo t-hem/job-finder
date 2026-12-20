@@ -329,12 +329,13 @@ async function workPage(view) {
     } }, label, current ? (state.sort.dir > 0 ? ' ▲' : ' ▼') : '');
   };
   const updated = item => h('td', { class: 'muted' }, when(item.updatedAt));
-  const columns = {
+  // Built on every redraw, so each heading knows the current sort (its arrow, and whether a click reverses it).
+  const columns = () => ({
     active: [h('th', { class: 'check' }), heading('Company', 'company'), heading('Role', 'role'), heading('Stage', 'stage'), heading('Waiting on', 'waiting'), heading('Updated', 'updated')],
     held: [heading('Company', 'company'), heading('Role', 'role'), heading('Updated', 'updated'), h('th', {})],
     submitted: [heading('Company', 'company'), heading('Role', 'role'), heading('Interview scheduled', 'interview'), heading('Updated', 'updated')],
     history: [heading('Company', 'company'), heading('Role', 'role'), heading('Resolved as', 'ended'), heading('Stages', 'stages'), heading('Updated', 'updated'), h('th', {})],
-  }[view];
+  })[view];
   const row = item => {
     if (view === 'held') return h('tr', {}, h('td', {}, item.company), roleCell(item), updated(item), h('td', {}, addToQueueButton(item)));
     if (view === 'submitted') return h('tr', {}, h('td', {}, item.company), roleCell(item), h('td', { class: 'check-mark' }, item.interviewScheduled ? '✓' : ''), updated(item));
@@ -357,7 +358,7 @@ async function workPage(view) {
     showing.textContent = filtered ? `Showing ${visible.length} of ${items.length}${more}` : more.trim();
     clear.hidden = !filterFields.some(field => state[field] !== LIST_DEFAULTS[field]);
     holder.replaceChildren(!visible.length ? h('p', { class: 'empty' }, 'Nothing here.')
-      : h('table', {}, h('thead', {}, h('tr', {}, columns)), h('tbody', {}, visible.map(row))));
+      : h('table', {}, h('thead', {}, h('tr', {}, columns())), h('tbody', {}, visible.map(row))));
   }
   refresh();
 
@@ -386,7 +387,7 @@ function roleCell(item) {
       item.priority.employment ? h('span', { title: item.priority.employment.reason }, pill(item.priority.employment.kind === 'contract-to-hire' ? 'contract-to-hire' : 'contract/temporary', 'warn')) : null, ' ',
       item.priority.reasons.join(' · ')) : null);
 }
-const stageCell = item => h('td', {}, pill(stageName(item.stage?.stage), item.needsYou ? 'warn' : ''), item.stage ? h('div', { class: 'muted' }, `since ${when(item.stage.enteredAt)}`) : null);
+const stageCell = item => h('td', {}, pill(stageName(item.stage?.stage), item.needsYou ? 'warn' : ''));
 
 // ---------- one application ----------
 
