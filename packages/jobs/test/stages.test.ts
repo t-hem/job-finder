@@ -601,3 +601,24 @@ test("a session Switchboard still calls running is replaced once it has been sil
   assert.equal(row.resends[0].by, "automatic");
   assert.ok(row.resends[0].previousLastActivity);
 });
+
+test("a task Switchboard reports as stalled is resent after a couple of quiet minutes, with its reason in the history", async t => {
+  const f = fixture(t, { spawner: { idleMinutes: 30, autoResume: true } });
+  const handle = f.engine.deps.spawner()!;
+  const id = await f.tailor();
+  await f.engine.dispatch();
+  const first = f.services.db.prepare("SELECT external_id FROM agent_sessions WHERE stage_run_id=?").get(id)!;
+  let status = "running";
+  Object.assign(handle.spawner, { receipt: async () => ({ id: String(first.external_id), status,
+    ...(status === "stalled" ? { stall: { stopReason: "error", message: "Upstream error from InferenceNet: Inference request failed", at: 1 } } : {}) }) });
+  f.advance(3 * 60_000);
+  assert.deepEqual((await f.engine.dispatch()).resumed, [], "running and quiet for less than the idle time");
+  status = "stalled";
+  f.advance(30_000);
+  assert.deepEqual((await f.engine.dispatch()).resumed, [], "asked at most once a minute");
+  f.advance(31_000);
+  assert.deepEqual((await f.engine.dispatch()).resumed, [id]);
+  const row = (await f.api(`/api/work/${f.applications[0]!.applicationId}`)).body.history.find((entry: { stageRunId: string | null }) => entry.stageRunId === id);
+  assert.equal(row.resends[0].by, "automatic");
+  assert.equal(row.resends[0].why, "Stalled (error): Upstream error from InferenceNet: Inference request failed");
+});

@@ -28,7 +28,7 @@ export type SpawnerCreateRequest = {
 export interface AgentSpawner {
   readonly provider: string;
   create?(request:SpawnerCreateRequest, signal?:AbortSignal): Promise<SpawnerSession>;
-  receipt?(key:string):Promise<{id:string;status:string}|null>;
+  receipt?(key:string):Promise<TaskReceipt|null>;
   stop?(id:string, signal?:AbortSignal): Promise<void>;
 }
 /** One HTTP request to a spawner and what came back, for the exchange log. */
@@ -37,6 +37,8 @@ export type SpawnerExchange = {method:string; url:string; requestBody:unknown; s
 export type SpawnerOptions = {baseUrl:string; token:string;
   /** Called after every request, successful or not; the bearer token is never included. */
   onExchange?:(exchange:SpawnerExchange)=>void};
+/** A task's status at Switchboard; a stalled task says why its harness stopped. */
+export type TaskReceipt = { id:string; status:string; stall?:{ stopReason:string|null; message:string|null; at:number|null } };
 export type SpawnerConstructor = (options:SpawnerOptions) => AgentSpawner;
 
 /** How job-finder identifies itself to Switchboard: tasks, receipts and stops are scoped to it. */
@@ -88,12 +90,17 @@ export class SwitchboardSpawner implements AgentSpawner {
     }, signal);
     return normalizeSession(value);
   }
-  async receipt(key:string):Promise<{id:string;status:string}|null>{
+  async receipt(key:string):Promise<TaskReceipt|null>{
     const value=await this.#send("/task-receipts/"+encodeURIComponent(key),"GET",undefined,undefined,true);
     if(value===null)return null;
     const {id}=normalizeSession(value);
     const status=(value as Record<string,unknown>).status;
     if(typeof status!=="string")throw new AppError("spawner_protocol","Invalid task receipt",502);
+    const stall=(value as Record<string,unknown>).stall;
+    if(stall && typeof stall==="object"){
+      const entry=stall as Record<string,unknown>, text=(field:unknown)=>typeof field==="string"?field.slice(0,2000):null;
+      return {id,status,stall:{stopReason:text(entry.stopReason),message:text(entry.message),at:typeof entry.at==="number"?entry.at:null}};
+    }
     return {id,status};
   }
   async stop(id:string, signal?:AbortSignal): Promise<void> {

@@ -1,6 +1,6 @@
 import { AppError } from "./errors.js";
 import { Library, type BulletRevision, type ProfileRevision, type TemplateRevision, type TemplateSection } from "./library.js";
-import { autoPick, autoPlan, buildStructured, destinationOf, employerShortfall, MIN_EMPLOYER_BULLETS, rankBullets, renderText, templateBudget, type ResumeSection, type SelectedBullet, type StructuredResume } from "./resume.js";
+import { autoPick, autoPlan, buildStructured, destinationOf, groupCounts, groupShortfall, MAX_GROUP_BULLETS, MIN_GROUP_BULLETS, routedTemplate, rankBullets, renderText, templateBudget, type ResumeSection, type SelectedBullet, type StructuredResume } from "./resume.js";
 import { bulletMeta, eligibility, eligibleFor, templateTarget } from "./eligibility.js";
 
 type BulletSection = Extract<TemplateSection, { type: "bullets" }>;
@@ -58,11 +58,16 @@ export class DraftState {
     return ids.map(id => this.bullets.find(bullet => bullet.id === id)!);
   }
   /** Whether the template routes bullets by source (Professional Experience, Independent Engineering Projects). */
-  routed(): boolean { return this.bulletSections().some(section => section.layout); }
+  routed(): boolean { return routedTemplate(this.template); }
   /** The section a bullet goes in. */
   destination(bullet: BulletRevision): string | null { return destinationOf(this.template, bullet); }
   /** Bullets still allowed under the template's shared budget. */
-  remaining(): number { return templateBudget(this.template) - [...this.selection.values()].reduce((sum, ids) => sum + ids.length, 0); }
+  remaining(): number { return templateBudget(this.template) - this.chosenIds().length; }
+  chosenIds(): string[] { return [...this.selection.values()].flat(); }
+  /** Per employer and project: chosen, required (the minimum) and eligible, with the shared maximum. */
+  groups(): { name: string; kind: string; chosen: number; min: number; max: number; eligible: number }[] {
+    return groupCounts(this.pool(), this.chosenIds()).map(entry => ({ name: entry.name, kind: entry.kind, chosen: entry.chosen, min: entry.required, max: MAX_GROUP_BULLETS, eligible: entry.eligible }));
+  }
   select(sectionId: string | undefined, bulletId: string): BulletRevision[] {
     const found = this.bullets.find(entry => entry.bulletId === bulletId);
     // With routed sections the bullet's source decides its section; naming another is refused.
@@ -86,15 +91,13 @@ export class DraftState {
     if (elsewhere) throw new AppError("duplicate_bullet", `Bullet ${bulletId} is already selected in ${elsewhere[0]}; a bullet appears once per résumé`);
     if (section.layout && this.destination(bullet) !== sectionId)
       throw new AppError("wrong_section", `Bullet ${bulletId} belongs in ${this.destination(bullet) ?? "no section of this template"}, not ${sectionId}`);
-    if (ids.length >= section.limit) throw new AppError("slot_limit", `Section ${sectionId} already has its ${section.limit} bullets`);
-    if (this.remaining() <= 0) throw new AppError("slot_limit", `The résumé already has its ${templateBudget(this.template)} bullets`);
     if (this.routed()) {
-      // Keep enough slots for every employer to reach its minimum: there is no way to take a bullet back out.
-      const chosen = [...[...this.selection.values()].flat(), bullet.id];
-      const shortfall = employerShortfall(this.pool(), chosen);
-      const needed = shortfall.reduce((sum, entry) => sum + entry.required - entry.chosen, 0);
-      if (needed > this.remaining() - 1)
-        throw new AppError("employer_minimum", `Selecting ${bulletId} would leave too few slots: ${shortfall.map(entry => `${entry.employer} still needs ${entry.required - entry.chosen}`).join("; ")} (at least ${MIN_EMPLOYER_BULLETS} bullets per employer). Select those first.`);
+      // Per item: an employer or project takes at most MAX_GROUP_BULLETS.
+      const group = groupCounts(this.pool(), this.chosenIds()).find(entry => entry.group === bulletMeta(bullet).source?.id);
+      if (group && group.chosen >= MAX_GROUP_BULLETS) throw new AppError("slot_limit", `${group.name} already has its ${MAX_GROUP_BULLETS} bullets`);
+    } else {
+      if (ids.length >= section.limit) throw new AppError("slot_limit", `Section ${sectionId} already has its ${section.limit} bullets`);
+      if (this.remaining() <= 0) throw new AppError("slot_limit", `The résumé already has its ${templateBudget(this.template)} bullets`);
     }
     this.selection.set(sectionId, [...ids, bullet.id]);
     return this.selectionFor(sectionId);
@@ -130,11 +133,11 @@ export class DraftState {
   }
 }
 
-/** Employers below the per-employer minimum, for render_preview and finalize_resume; nothing when every one is covered. */
-function short(draft: DraftState, built: { selectedBullets: SelectedBullet[] }): { employersShort?: ReturnType<typeof employerShortfall> } {
+/** Employers and projects below the minimum, for render_preview and finalize_resume; nothing when every one is covered. */
+function short(draft: DraftState, built: { selectedBullets: SelectedBullet[] }): { short?: { name: string; chosen: number; required: number }[] } {
   if (!draft.routed()) return {};
-  const shortfall = employerShortfall(draft.pool(), built.selectedBullets.map(bullet => bullet.revisionId));
-  return shortfall.length ? { employersShort: shortfall } : {};
+  const shortfall = groupShortfall(draft.pool(), built.selectedBullets.map(bullet => bullet.revisionId));
+  return shortfall.length ? { short: shortfall.map(entry => ({ name: entry.name, chosen: entry.chosen, required: entry.required })) } : {};
 }
 
 export type ScopedTool = {
@@ -172,7 +175,7 @@ export const TOOLS: Record<string, ScopedTool> = {
           section: draft.destination(byId.get(entry.revisionId)!), selected: draft.bulletSections().some(section => draft.selectionFor(section.id).some(bullet => bullet.id === entry.revisionId)) };
       });
       // Routed templates also say how many bullets are left to place.
-      return draft.routed() ? { bullets: found, remaining: draft.remaining() } : found;
+      return draft.routed() ? { bullets: found, groups: draft.groups() } : found;
     },
   },
   select_bullet: {
@@ -183,7 +186,7 @@ export const TOOLS: Record<string, ScopedTool> = {
       const bullets = draft.select(sectionId as string | undefined, bulletId);
       const placed = sectionId as string | undefined ?? draft.bulletSections().find(section => draft.selectionFor(section.id).some(bullet => bullet.bulletId === bulletId))!.id;
       return { sectionId: placed, bullets: bullets.map(bullet => ({ bulletId: bullet.bulletId, revisionId: bullet.id, prose: bullet.prose })),
-        ...(draft.routed() ? { remaining: draft.remaining() } : {}) };
+        ...(draft.routed() ? { groups: draft.groups() } : {}) };
     },
   },
   order_sections: {
@@ -200,8 +203,8 @@ export const TOOLS: Record<string, ScopedTool> = {
       const built = draft.build();
       if (!built.structured.heading.name) throw new AppError("unrenderable", "Resume has no candidate name");
       if (built.structured.sections.every(section => section.lines.length === 0)) throw new AppError("unrenderable", "Resume has no content");
-      const { employersShort } = short(draft, built);
-      if (employersShort) throw new AppError("employer_minimum", `Every employer needs at least ${MIN_EMPLOYER_BULLETS} bullets (or all it has, if fewer): ${employersShort.map(entry => `${entry.employer} has ${entry.chosen} of ${entry.required}`).join("; ")}. Select more of their bullets with find_bullets and select_bullet.`);
+      const { short: below } = short(draft, built);
+      if (below) throw new AppError("group_minimum", `Every employer and project with eligible bullets needs at least ${MIN_GROUP_BULLETS} (or all it has, if fewer): ${below.map(entry => `${entry.name} has ${entry.chosen} of ${entry.required}`).join("; ")}. Select more of their bullets with find_bullets and select_bullet.`);
       return { structured: built.structured, selectedBullets: built.selectedBullets, text: built.text };
     },
   },

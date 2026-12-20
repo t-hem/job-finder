@@ -1,6 +1,6 @@
 import { AppError } from "./errors.js";
 import type { BulletRevision, ProfileRevision, TemplateRevision } from "./library.js";
-import { buildStructured, rankBullets, templateBudget, type ResumeSection, type SelectedBullet, type StructuredResume } from "./resume.js";
+import { buildStructured, rankBullets, routedTemplate, templateBudget, type ResumeSection, type SelectedBullet, type StructuredResume } from "./resume.js";
 import { bulletMeta, templateTarget } from "./eligibility.js";
 import { checkRewrite } from "./claims.js";
 
@@ -88,12 +88,13 @@ export function validateAgentResult(value: unknown, context: AgentResultContext)
         unplaced.delete(revision);
         chosen.push(revision);
       }
-      if (chosen.length > section.limit) throw invalid(`Section ${section.id} has more than its ${section.limit} bullet slots`);
+      if (!routedTemplate(context.template) && chosen.length > section.limit) throw invalid(`Section ${section.id} has more than its ${section.limit} bullet slots`);
       placement.set(section.id, chosen);
     }
     if (unplaced.size) throw invalid(`Selected bullets were never placed: ${[...unplaced].map(revision => revision.bulletId).join(", ")}`);
     const total = [...placement.values()].reduce((sum, chosen) => sum + chosen.length, 0), budget = templateBudget(context.template);
-    if (total > budget) throw invalid(`The résumé has ${total} bullets; its sections share ${budget}`);
+    // A routed template's budget is per employer or project, checked when the résumé is built.
+    if (total > budget && !routedTemplate(context.template)) throw invalid(`The résumé has ${total} bullets; its sections share ${budget}`);
   } else {
     const parent = context.parent;
     if (!parent) throw invalid("An edit pass needs the assembled resume it edits");

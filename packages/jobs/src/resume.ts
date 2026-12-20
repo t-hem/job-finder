@@ -138,7 +138,7 @@ export function buildStructured(input: {
   const selectedBullets: SelectedBullet[] = [];
   const used = new Set<string>();
   // One ceiling across all bullet sections when the template sets one.
-  const budget = templateBudget(input.template);
+  const budget = templateBudget(input.template), routed = routedTemplate(input.template);
   let spent = 0;
   // Only facts the operator confirmed are printed; suggestions never are.
   const facts = input.profile.data.facts.filter(fact => fact.verified === true);
@@ -168,7 +168,8 @@ export function buildStructured(input: {
       sections.push({ id: section.id, title: section.title, lines: sorted });
     } else {
       const picked = input.pick(section, used);
-      if (picked.length > section.limit) throw new AppError("slot_limit", `Section ${section.id} has more than its ${section.limit} bullet slots`);
+      if (!routed && picked.length > section.limit) throw new AppError("slot_limit", `Section ${section.id} has more than its ${section.limit} bullet slots`);
+      if (routed) checkGroupMax(picked);
       for (const bullet of picked) {
         // Every path into a résumé passes here, so the policy cannot be bypassed.
         if (bullet.profileRevisionId !== input.profile.id) throw new AppError("unsupported_fact", `Bullet revision ${bullet.id} is not part of this profile revision`);
@@ -182,7 +183,7 @@ export function buildStructured(input: {
           throw new AppError("wrong_section", `Bullet ${bullet.bulletId} belongs in ${destination ?? "no section of this template"}, not ${section.id}`);
         used.add(bullet.bulletId);
       }
-      if ((spent += picked.length) > budget) throw new AppError("slot_limit", `The template's bullet sections share ${budget} bullets; this résumé has ${spent}`);
+      if ((spent += picked.length) > budget && !routed) throw new AppError("slot_limit", `The template's bullet sections share ${budget} bullets; this résumé has ${spent}`);
       // A layout section keeps the chosen order (the agent's, or relevance when chosen automatically).
       const layout = section.layout === "experience" ? engagementGroups(picked, input.profile.data.experience ?? [])
         : section.layout === "projects" ? projectGroups(picked, job, input.profile.data.projects ?? [], projectSummaries) : null;
@@ -237,26 +238,46 @@ export function destinationOf(template: TemplateRevision, bullet: Pick<BulletRev
  * budget. Nothing that matches nothing is used. A template without layout sections fills its
  * sections one by one, as before.
  */
-/** The fewest bullets an employer gets in a résumé, when it has that many eligible. Projects have no minimum. */
-export const MIN_EMPLOYER_BULLETS = 2;
-
 /**
- * Employers with fewer chosen bullets than the minimum (or than they have eligible, if fewer),
- * each with how many were chosen, how many are required and how many are eligible.
+ * In a template with Professional Experience and Independent Engineering Projects sections,
+ * the budget is per item: each employer and each project with bullets eligible for the target
+ * gets at least MIN_GROUP_BULLETS (or all it has, if fewer) and at most MAX_GROUP_BULLETS.
+ * Section limits and the template's shared bulletBudget apply only to other templates.
  */
-export function employerShortfall(pool: BulletRevision[], chosenRevisionIds: Iterable<string>): { employer: string; chosen: number; required: number; eligible: number }[] {
+export const MIN_GROUP_BULLETS = 3;
+export const MAX_GROUP_BULLETS = 5;
+export const routedTemplate = (template: TemplateRevision): boolean => template.data.sections.some(section => section.type === "bullets" && Boolean(section.layout));
+
+export type GroupCount = { group: string; name: string; kind: "employment" | "project"; chosen: number; required: number; eligible: number };
+/** Every employer and project with eligible bullets: how many are chosen, required and eligible. */
+export function groupCounts(pool: BulletRevision[], chosenRevisionIds: Iterable<string>): GroupCount[] {
   const chosen = new Set(chosenRevisionIds);
-  const byEmployer = new Map<string, { employer: string; chosen: number; eligible: number }>();
+  const groups = new Map<string, GroupCount>();
   for (const bullet of pool) {
     const source = bulletMeta(bullet).source;
-    if (source?.kind !== "employment") continue;
-    const entry = byEmployer.get(source.id) ?? { employer: source.name, chosen: 0, eligible: 0 };
+    if (!source) continue;
+    const entry = groups.get(source.id) ?? { group: source.id, name: source.name, kind: source.kind, chosen: 0, required: 0, eligible: 0 };
     entry.eligible++;
+    entry.required = Math.min(MIN_GROUP_BULLETS, entry.eligible);
     if (chosen.has(bullet.id)) entry.chosen++;
-    byEmployer.set(source.id, entry);
+    groups.set(source.id, entry);
   }
-  return [...byEmployer.values()].map(entry => ({ ...entry, required: Math.min(MIN_EMPLOYER_BULLETS, entry.eligible) }))
-    .filter(entry => entry.chosen < entry.required);
+  return [...groups.values()];
+}
+/** Employers and projects with fewer chosen bullets than they require. */
+export const groupShortfall = (pool: BulletRevision[], chosenRevisionIds: Iterable<string>): GroupCount[] =>
+  groupCounts(pool, chosenRevisionIds).filter(entry => entry.chosen < entry.required);
+
+/** Refuses a group over MAX_GROUP_BULLETS; for routed templates only. */
+function checkGroupMax(bullets: BulletRevision[]): void {
+  const counts = new Map<string, number>();
+  for (const bullet of bullets) {
+    const source = bulletMeta(bullet).source;
+    if (!source) continue;
+    const count = (counts.get(source.id) ?? 0) + 1;
+    if (count > MAX_GROUP_BULLETS) throw new AppError("slot_limit", `${source.name} has more than ${MAX_GROUP_BULLETS} bullets`);
+    counts.set(source.id, count);
+  }
 }
 
 export function autoPlan(bullets: BulletRevision[], job: { title: string; descriptionText: string }, template: TemplateRevision, target: string | null, used: Set<string> = new Set()): Map<string, BulletRevision[]> {
@@ -271,26 +292,24 @@ export function autoPlan(bullets: BulletRevision[], job: { title: string; descri
     }
     return plan;
   }
-  let left = templateBudget(template);
-  const ranked = autoPick(bullets, job, bullets.length, target, used);
-  // Each employer's best bullets are placed first, so none is left with fewer than the minimum.
-  const reserved = new Map<string, number>();
-  const first = ranked.filter(bullet => {
-    const source = bulletMeta(bullet).source;
-    if (source?.kind !== "employment") return false;
-    const count = reserved.get(source.id) ?? 0;
-    if (count >= MIN_EMPLOYER_BULLETS) return false;
-    reserved.set(source.id, count + 1);
-    return true;
-  });
-  for (const bullet of [...first, ...ranked.filter(bullet => !first.includes(bullet))]) {
-    if (left <= 0) break;
-    const destination = destinationOf(template, bullet);
-    const section = sections.find(entry => entry.id === destination);
-    if (!section || plan.get(section.id)!.length >= section.limit) continue;
-    plan.get(section.id)!.push(bullet);
-    left--;
-  }
+  // Per item: each employer and project gets its best MIN_GROUP_BULLETS, then any further
+  // bullets that match the posting, up to MAX_GROUP_BULLETS.
+  // Every eligible bullet, best first: the minimum is met even from bullets that match nothing.
+  const scored = rankBullets(bullets.filter(bullet => !used.has(bullet.bulletId) && (target === null || eligibility(bullet, target).eligible)), job)
+    .sort((a, b) => b.score - a.score || a.bulletId.localeCompare(b.bulletId));
+  const scores = new Map(scored.map(entry => [entry.revisionId, entry.score]));
+  const ranked = scored.map(entry => bullets.find(bullet => bullet.id === entry.revisionId)!);
+  const counts = new Map<string, number>();
+  const place = (bullet: BulletRevision, cap: number): void => {
+    const source = bulletMeta(bullet).source, destination = destinationOf(template, bullet);
+    if (!source || !destination || !plan.has(destination)) return;
+    const count = counts.get(source.id) ?? 0;
+    if (count >= cap || plan.get(destination)!.includes(bullet)) return;
+    counts.set(source.id, count + 1);
+    plan.get(destination)!.push(bullet);
+  };
+  for (const bullet of ranked) place(bullet, MIN_GROUP_BULLETS);
+  for (const bullet of ranked) if ((scores.get(bullet.id) ?? 0) > 0) place(bullet, MAX_GROUP_BULLETS);
   return plan;
 }
 

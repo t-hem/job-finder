@@ -124,9 +124,10 @@ test("1. a Pega résumé of employment bullets: two engagements, three positions
 test("2. the chosen order holds over tag scores, and the context line takes no slot", (t) => {
   const { draft } = fixture(t);
   const run = draft("pega");
-  const order = ["ini-sanctions", "ini-storage", "ini-xml", "ini-support", "ini-design", "ini-delivery", "glx-um", "glx-coding"];
+  const order = ["ini-sanctions", "ini-storage", "ini-xml", "ini-support", "ini-design", "glx-um", "glx-coding", "glx-edi"];
   for (const id of order) runTool(run, "select_bullet", { bulletId: id });
-  assert.throws(() => runTool(run, "select_bullet", { bulletId: "glx-edi" }), /already has its 8 bullets/);
+  assert.throws(() => runTool(run, "select_bullet", { bulletId: "ini-delivery" }), /Initech already has its 5 bullets/);
+  runTool(run, "select_bullet", { bulletId: "relay-flow" });
   const final = runTool(run, "finalize_resume") as { structured: StructuredResume; text: string };
   const experience = final.structured.sections.find(entry => entry.id === "experience")!;
   assert.deepEqual(experience.items!.map(item => item.bulletId), order, "sanctions stays first though storage matches more tags");
@@ -139,7 +140,12 @@ test("3. AI leads with projects, software with employment; a Pega-eligible proje
   const ai = render("ai", MIXED).text, software = render("software", MIXED).text;
   assert.ok(ai.indexOf("INDEPENDENT ENGINEERING PROJECTS") < ai.indexOf("PROFESSIONAL EXPERIENCE"));
   assert.ok(software.indexOf("PROFESSIONAL EXPERIENCE") < software.indexOf("INDEPENDENT ENGINEERING PROJECTS"));
-  for (const text of [ai, software]) assert.doesNotMatch(text, /Nova/, "a project with no selected bullet is not listed");
+  // The automatic plan gives every project eligible for the kind its minimum, even one that matches nothing...
+  for (const text of [ai, software]) assert.match(text, /Nova/);
+  // ...but in a draft, a project with no selected bullet is not listed.
+  const chosen = draft("software", MIXED);
+  runTool(chosen, "select_bullet", { bulletId: "orbit-cache" });
+  assert.doesNotMatch((runTool(chosen, "render_preview") as { text: string }).text, /Nova/, "a project with no selected bullet is not listed");
   const pega = draft("pega");
   assert.throws(() => runTool(pega, "select_bullet", { sectionId: "experience", bulletId: "relay-flow" }), /belongs in projects/);
   runTool(pega, "select_bullet", { bulletId: "relay-flow" });
@@ -167,7 +173,7 @@ test("4. an engagement with no bullet keeps its positions, missing details leave
 test("5. preview, finalized text, edit pass and PDF agree on names, dates, wording, grouping and order", (t) => {
   const { draft, library, profile, templateFor } = fixture(t);
   const run = draft("software", MIXED);
-  for (const id of ["glx-coding", "ini-storage", "orbit-memory", "orbit-cache", "relay-flow", "glx-um", "ini-xml"]) runTool(run, "select_bullet", { bulletId: id });
+  for (const id of ["glx-coding", "ini-storage", "orbit-memory", "orbit-cache", "relay-flow", "glx-um", "ini-xml", "ini-sanctions", "glx-edi", "nova-game"]) runTool(run, "select_bullet", { bulletId: id });
   const preview = (runTool(run, "render_preview") as { text: string }).text;
   const final = runTool(run, "finalize_resume") as { structured: StructuredResume; selectedBullets: { revisionId: string; bulletId: string }[]; text: string };
   assert.equal(final.text, preview);
@@ -182,7 +188,7 @@ test("5. preview, finalized text, edit pass and PDF agree on names, dates, wordi
     { stage: "edit", jobSnapshotId: snapshotId, job: { title: MIXED.title, descriptionText: MIXED.text }, profile, template: templateFor("software"), bullets: library.bullets(profile.id), target: "software", parent: assembled });
   const order = (structured: StructuredResume) => structured.sections.flatMap(entry => (entry.groups ?? []).map(group => `${group.name}: ${group.items.map(index => entry.items![index]!.bulletId).join(",")}`));
   assert.deepEqual(order(edited.structured), order(assembled.structured));
-  assert.deepEqual(order(assembled.structured), ["Initech Corp.: ini-storage,ini-xml", "Globex: glx-coding,glx-um", "Orbit: orbit-memory,orbit-cache", "Relay: relay-flow"]);
+  assert.deepEqual(order(assembled.structured), ["Initech Corp.: ini-storage,ini-xml,ini-sanctions", "Globex: glx-coding,glx-um,glx-edi", "Orbit: orbit-memory,orbit-cache", "Relay: relay-flow", "Nova: nova-game"]);
   // The PDF says the same words in the same order as the plain text (separators and case aside).
   const words = (text: string) => text.toLowerCase().replace(/&amp;/g, "&").replace(/[|·—–\-:()]+/g, " ").split(/\s+/).filter(Boolean).join(" ");
   for (const structured of [assembled.structured, edited.structured]) {
@@ -240,21 +246,26 @@ test("grouping problems are flagged on the library, and a template may not have 
   assert.throws(() => library.importAll(bad), /Only one experience section/);
 });
 
-test("5c. every employer gets at least 2 bullets: a pick that would crowd one out is refused, and the automatic plan covers each", (t) => {
+test("5c. the budget is per employer and project: at least 3 (or all it has), at most 5, and the automatic plan covers each", (t) => {
   const { draft } = fixture(t);
   const run = draft("software", MIXED);
-  // Software's budget is 9: all 6 Initech bullets and one project leave exactly the 2 slots Globex needs.
-  assert.equal((runTool(run, "find_bullets") as { remaining: number }).remaining, 9);
-  for (const id of ["ini-sanctions", "ini-storage", "ini-xml", "ini-support", "ini-design", "ini-delivery", "orbit-cache"]) runTool(run, "select_bullet", { bulletId: id });
-  assert.throws(() => runTool(run, "select_bullet", { bulletId: "orbit-memory" }), (error: { code?: string; message: string }) => error.code === "employer_minimum" && /Globex still needs 2/.test(error.message));
-  assert.deepEqual((runTool(run, "render_preview") as { employersShort?: { employer: string }[] }).employersShort?.map(entry => entry.employer), ["Globex"]);
-  assert.throws(() => runTool(run, "finalize_resume"), /Globex has 0 of 2/);
-  runTool(run, "select_bullet", { bulletId: "glx-coding" });
+  const groups = () => Object.fromEntries((runTool(run, "find_bullets") as { groups: { name: string; chosen: number; min: number; max: number }[] }).groups.map(entry => [entry.name, `${entry.chosen}/${entry.min}-${entry.max}`]));
+  assert.deepEqual(groups(), { Initech: "0/3-5", Globex: "0/3-5", Orbit: "0/2-5", Relay: "0/1-5", Nova: "0/1-5" });
+  for (const id of ["ini-sanctions", "ini-storage", "ini-xml", "ini-support", "ini-design"]) runTool(run, "select_bullet", { bulletId: id });
+  assert.throws(() => runTool(run, "select_bullet", { bulletId: "ini-delivery" }), /Initech already has its 5 bullets/);
   runTool(run, "select_bullet", { bulletId: "glx-um" });
-  assert.equal((runTool(run, "render_preview") as { employersShort?: unknown }).employersShort, undefined);
-  runTool(run, "finalize_resume");
+  assert.deepEqual((runTool(run, "render_preview") as { short?: { name: string }[] }).short?.map(entry => entry.name).sort(), ["Globex", "Nova", "Orbit", "Relay"]);
+  assert.throws(() => runTool(run, "finalize_resume"), (error: { code?: string; message: string }) => error.code === "group_minimum" && /Globex has 1 of 3/.test(error.message));
+  for (const id of ["glx-coding", "glx-edi", "orbit-cache", "orbit-memory", "relay-flow", "nova-game"]) runTool(run, "select_bullet", { bulletId: id });
+  assert.equal((runTool(run, "render_preview") as { short?: unknown }).short, undefined);
+  const final = runTool(run, "finalize_resume") as { selectedBullets: unknown[] };
+  assert.equal(final.selectedBullets.length, 12, "past any old shared budget");
 
-  // With nothing chosen, the automatic plan gives both employers their two best first.
+  // With nothing chosen, the automatic plan gives every employer and project its minimum, and none more than 5.
   const auto = runTool(draft("software", MIXED), "finalize_resume") as { selectedBullets: { bulletId: string }[] };
-  for (const prefix of ["ini-", "glx-"]) assert.ok(auto.selectedBullets.filter(bullet => bullet.bulletId.startsWith(prefix)).length >= 2, prefix);
+  const count = (prefix: string) => auto.selectedBullets.filter(bullet => bullet.bulletId.startsWith(prefix)).length;
+  assert.ok(count("ini-") >= 3 && count("ini-") <= 5);
+  assert.equal(count("glx-"), 3);
+  assert.equal(count("orbit-"), 2);
+  assert.equal(count("nova-"), 1);
 });

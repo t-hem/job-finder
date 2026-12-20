@@ -34,10 +34,10 @@ later decisions added.)
   deterministically: changed figures, qualifiers or labels are refused, stretched claims are
   flagged for review, and unreviewed rewrites never go out unattended (the approved wording
   is used instead). The checks are a net, not proof of meaning.
-- **Every employer gets at least 2 bullets (2026-12-19).** Within the slot maximum, each
-  employer gets 2 bullets, or all it has eligible if fewer, so no employment shows up empty.
-  Projects have no minimum. A selection that would leave too few slots is refused, and the
-  automatic plan places each employer's best bullets first.
+- **The résumé budget is per item (2026-12-19).** In a template with experience and project
+  sections, each employer and each project with bullets eligible for the kind gets 3 to 5
+  bullets (all it has, if fewer than 3); the shared bullet budget and section limits apply only
+  to other templates. The automatic plan gives each its best 3, then any further matching ones.
 - **Stage prompts, not personas.** Each stage's prompt, harness and model live in
   `packages/jobs/stage-prompts/` and are snapshotted into every run.
 - **Stages are free strings,** recorded in an append-only stage history with no transition

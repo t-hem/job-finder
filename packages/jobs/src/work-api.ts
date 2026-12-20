@@ -241,15 +241,15 @@ function stageView(db: DatabaseSync, engine: StageEngine, settings: Settings, ru
  * Each time a stage's agent was sent again (by you, or automatically after it went quiet): when,
  * by whom, and when the agent it replaced was last heard from.
  */
-function resends(db: DatabaseSync, row: Row): { at: string; by: "you" | "automatic"; previousLastActivity: string | null; previousState: string | null }[] {
+function resends(db: DatabaseSync, row: Row): { at: string; by: "you" | "automatic"; previousLastActivity: string | null; previousState: string | null; why: string | null }[] {
   if (!row["stage_run_id"]) return [];
-  const sessions = db.prepare("SELECT sequence,reason,state,created_at,last_activity_at FROM agent_sessions WHERE stage_run_id=? ORDER BY sequence").all(String(row["stage_run_id"])) as Row[];
+  const sessions = db.prepare("SELECT sequence,reason,state,error,created_at,last_activity_at FROM agent_sessions WHERE stage_run_id=? ORDER BY sequence").all(String(row["stage_run_id"])) as Row[];
   return sessions.flatMap((session, index) => {
     if (index === 0 || session["reason"] === "dispatch") return [];
     const previous = sessions[index - 1]!;
     return [{ at: String(session["created_at"]), by: session["reason"] === "auto-resume" ? "automatic" as const : "you" as const,
       previousLastActivity: previous["last_activity_at"] == null ? null : new Date(Number(previous["last_activity_at"])).toISOString(),
-      previousState: previous["state"] == null ? null : String(previous["state"]) }];
+      previousState: previous["state"] == null ? null : String(previous["state"]), why: previous["error"] == null ? null : String(previous["error"]) }];
   });
 }
 

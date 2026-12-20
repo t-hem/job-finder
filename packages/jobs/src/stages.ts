@@ -53,6 +53,8 @@ export const STAGES: Record<StageName, StageDefinition> = {
 export const isStage = (value: unknown): value is StageName => typeof value === "string" && Object.hasOwn(STAGES, value);
 export const ACTIVE_STATES = ["pending", "dispatched"];
 export const MAX_AUTO_RESUMES = 3;
+/** How long a run is quiet before Switchboard is asked whether its task stalled. */
+export const STALL_CHECK_MS = 2 * 60_000;
 /** Receipt statuses for a task Switchboard accepted but never started (refused at its gate). */
 const REFUSED_RECEIPTS = new Set(["failed"]);
 /** The name the run bridge is given in an agent's MCP configuration. */
@@ -365,21 +367,32 @@ export class StageEngine {
       slots--;
     }
     if (!settings.spawner.autoResume || slots <= 0) return outcome;
-    const idle = db.prepare(`SELECT id FROM stage_runs WHERE state='dispatched' AND coalesce(last_activity_at,0)<? AND auto_resumes<? AND available_at<=? ORDER BY last_activity_at LIMIT ?`)
-      .all(idleBefore, MAX_AUTO_RESUMES, this.now(), slots) as Row[];
+    // With task receipts, a run quiet for a couple of minutes is asked about (once a minute at
+    // most): Switchboard reports a harness stopped at an error as "stalled", and that is
+    // resent at once. Otherwise, and for anything else, it takes the full idle time.
+    const quietBefore = handle.spawner.receipt ? this.now() - STALL_CHECK_MS : idleBefore;
+    const idle = db.prepare(`SELECT id,last_activity_at FROM stage_runs WHERE state='dispatched' AND coalesce(last_activity_at,0)<? AND auto_resumes<? AND available_at<=? ORDER BY last_activity_at LIMIT ?`)
+      .all(quietBefore, MAX_AUTO_RESUMES, this.now(), slots) as Row[];
     for (const row of idle) {
+      const silent = Number(row.last_activity_at ?? 0) < idleBefore;
       const session=db.prepare("SELECT * FROM agent_sessions WHERE stage_run_id=? ORDER BY sequence DESC LIMIT 1").get(String(row.id));
       if(session && (session.provider!==handle.provider || session.instance!==handle.instance || handle.spawner.receipt)){
-        // available_at also schedules the next idle check. A paused or unreachable
+        // available_at also schedules the next check. A paused or unreachable
         // task should neither occupy every scan nor trigger a receipt GET on every tick.
         db.prepare("UPDATE stage_runs SET available_at=? WHERE id=? AND state='dispatched'").run(this.now()+60000,String(row.id));
-        if(session.provider!==handle.provider || session.instance!==handle.instance || !handle.spawner.receipt || !session.external_id)continue;
-        const receipt=await handle.spawner.receipt(String(session.id)).catch(()=>null);
-        // "running" counts too: a harness stopped at an error prompt (an upstream model failure)
-        // still runs as far as Switchboard can tell, and only our silence shows it is stuck.
-        if(receipt?.id!==session.external_id || !["awaiting_result","cancelled","running"].includes(receipt.status))continue;
-        if(this.get(String(row.id))?.state!=="dispatched" || this.#session(String(session.id))?.state!=="open")continue;
-      }
+        if(session.provider!==handle.provider || session.instance!==handle.instance || !handle.spawner.receipt || !session.external_id){ if(!silent)continue; }
+        else {
+          const receipt=await handle.spawner.receipt(String(session.id)).catch(()=>null);
+          if(receipt?.id!==session.external_id)continue;
+          const stalled=receipt.status==="stalled";
+          // Past the idle time, "running" counts too: a harness that stopped without Switchboard
+          // noticing still looks running, and only our silence shows it is stuck.
+          if(!stalled && !(silent && ["awaiting_result","cancelled","running"].includes(receipt.status)))continue;
+          if(this.get(String(row.id))?.state!=="dispatched" || this.#session(String(session.id))?.state!=="open")continue;
+          const why=stalled ? `Stalled${receipt.stall?.stopReason ? ` (${receipt.stall.stopReason})` : ""}: ${receipt.stall?.message ?? "no message"}` : `No activity for ${settings.spawner.idleMinutes} minutes (Switchboard: ${receipt.status})`;
+          db.prepare("UPDATE agent_sessions SET error=? WHERE id=?").run(why,String(session.id));
+        }
+      } else if(!silent) continue;
       db.prepare("UPDATE stage_runs SET auto_resumes=auto_resumes+1 WHERE id=?").run(String(row["id"]));
       try { await this.spawn(String(row["id"]), "auto-resume"); outcome.resumed.push(String(row["id"])); }
       catch { outcome.failed.push(String(row["id"])); }
