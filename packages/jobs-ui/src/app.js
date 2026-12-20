@@ -1089,7 +1089,7 @@ async function libraryPage() {
     return h('tr', {},
       h('td', {}, bullet.bulletId, h('div', { class: 'muted' }, bullet.source ? `${bullet.source.name}${bullet.source.role ? ` — ${bullet.source.role}` : ''}` : 'no source')),
       h('td', { title: evidence }, bullet.prose, evidence ? h('div', { class: 'muted' }, evidence) : null),
-      h('td', {}, readiness), h('td', {}, boxes));
+      h('td', {}, readiness), h('td', { class: 'nowrap' }, boxes));
   };
 
   // Skills: like bullets, usable only when approved, ready and ticked for the kind of résumé.
@@ -1109,7 +1109,7 @@ async function libraryPage() {
       h('td', {}, skill.category),
       h('td', {}, skill.status === 'suggested' ? [pill('suggestion', 'warn'), ' ', h('button', { onclick: () => void reviewSkill(skill, { status: 'approved' }, 'Skill approved') }, 'Approve')] : pill('approved', 'good'),
         skill.evidence ? h('div', { class: 'muted' }, skill.evidence) : null),
-      h('td', {}, readiness), h('td', {}, boxes));
+      h('td', {}, readiness), h('td', { class: 'nowrap' }, boxes));
   };
   const suggestSkill = (name, from = '') => {
     const category = prompt(`Category for ${name}? (${data.skillCategories.join(', ')})`, data.skillCategories[0]);
