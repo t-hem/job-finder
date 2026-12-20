@@ -108,6 +108,13 @@ export class StageEngine {
       // A new chain replaces the old one: a résumé still waiting for review is no longer the one to approve.
       for (const item of db.prepare("SELECT id FROM attention_items WHERE application_id=? AND subject_type='resume' AND state='open'").all(input.applicationId))
         this.deps.reviews.resolve(String(item["id"]), "Replaced: the résumé was tailored again");
+      // So is a form filled (or approved) with the old résumé: it can no longer be sent, and the
+      // application waits only on the new résumé. Approving that fills the form again.
+      const cancelled = db.prepare("UPDATE application_attempts SET state='cancelled' WHERE application_id=? AND state IN('draft','approved')").run(input.applicationId);
+      if (Number(cancelled.changes)) {
+        db.prepare("UPDATE applications SET state='review_required', updated_at=? WHERE id=? AND state IN('review_required','approved')").run(new Date(this.now()).toISOString(), input.applicationId);
+        event(db, "application.approval_invalidated", "application", input.applicationId, { reason: "tailored_again" }, this.now());
+      }
       return { stageRunId: this.#create("assemble", input, null), created: true };
     });
   }

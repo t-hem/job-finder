@@ -487,6 +487,22 @@ test("skip works at any point short of a send, put back returns it to the queue,
   assert.equal((await f.api(`/api/work/${applicationId}/put-back`, {})).status, 409);
 });
 
+test("tailoring again cancels a form filled or approved with the old résumé, so only the new résumé waits on you", async t => {
+  const f = fixture(t, { applications: 1 });
+  const { applicationId } = f.applications[0]!;
+  const db = f.services.db;
+  db.prepare("UPDATE applications SET state='approved' WHERE id=?").run(applicationId);
+  db.exec("PRAGMA foreign_keys=OFF");
+  db.prepare(`INSERT INTO application_attempts(id,application_id,idempotency_key,adapter_id,state,snapshot_id,resume_id,settings_revision,policy_id,manifest_json,preflight_at,created_at)
+    VALUES('attempt-1',?,'key-1','fixture','approved',?,'resume-x',1,'policy-x','{}',?,?)`).run(applicationId, f.applications[0]!.snapshotId, new Date().toISOString(), new Date().toISOString());
+  db.exec("PRAGMA foreign_keys=ON");
+  await f.tailor();
+  assert.equal(db.prepare("SELECT state FROM application_attempts WHERE id='attempt-1'").get()!["state"], "cancelled", "the old approval cannot be sent");
+  assert.equal(db.prepare("SELECT state FROM applications WHERE id=?").get(applicationId)!["state"], "review_required");
+  const item = (await f.api(`/api/work/${applicationId}`)).body.item ?? (await f.api(`/api/work/${applicationId}`)).body;
+  assert.ok(!JSON.stringify(item.waiting ?? []).includes("ready to send"));
+});
+
 test("a job excluded by mistake and then found eligible says it is back in the queue", async t => {
   const f = fixture(t, { applications: 1 });
   const { applicationId } = f.applications[0]!;
