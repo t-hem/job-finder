@@ -177,6 +177,8 @@ const endedKey = item => item.state === 'excluded' ? 'excluded' : item.state ===
 const QUEUED = '__queued', WORKING = '__working', OTHER = '__other';
 const idleKind = item => item.waiting.length ? null : item.agent ? WORKING : STARTABLE.includes(item.state) ? QUEUED : OTHER;
 const IDLE_LABELS = { [WORKING]: 'An agent is working on it', [QUEUED]: 'In the queue: the background job starts it', [OTHER]: 'Something else (not waiting on me)' };
+/** What a decision was about, in words: an application attempt is the filled form (answers and résumé) approved for sending. */
+const decisionSubject = type => ({ resume: 'Résumé', 'application-attempt': 'Filled application', application: 'Application' })[type] ?? type;
 const policyLabel = item => `résumé ${item.policies.resume} · application ${item.policies.application}`;
 
 function waitingLine(item) {
@@ -708,7 +710,7 @@ async function applicationPage(id) {
       h('td', {}, run.sessions), h('td', {}, run.toolCalls), h('td', { class: 'muted' }, when(run.createdAt)), h('td', { class: 'muted' }, when(run.finishedAt))))),
     h('h2', {}, 'Decisions'),
     table(['When', 'On', 'Decision', 'By', 'Reason'], item.decisions.map(d => h('tr', {},
-      h('td', { class: 'muted' }, when(d.created_at)), h('td', {}, d.subject_type), h('td', {}, pill(d.decision, d.decision === 'approve' ? 'good' : 'bad')),
+      h('td', { class: 'muted' }, when(d.created_at)), h('td', {}, decisionSubject(d.subject_type)), h('td', {}, pill(d.decision, d.decision === 'approve' ? 'good' : 'bad')),
       h('td', {}, d.by === 'lazy' ? pill('lazy pass', 'lazy') : d.by), h('td', {}, d.reason)))),
     h('details', {}, h('summary', {}, `Event log (${item.events.length})`),
       table(['When', 'Event', 'Detail'], item.events.map(e => h('tr', {}, h('td', { class: 'muted' }, when(e.at)), h('td', {}, e.kind), h('td', {}, h('details', {}, h('summary', {}, 'show'), json(e.payload))))))),
@@ -1290,7 +1292,7 @@ async function activityPage() {
     h('h2', {}, 'Decisions'),
     table(['When', 'Decision', 'On', 'Reason'], dashboard.decisions.map(d => h('tr', {},
       h('td', { class: 'muted' }, when(d.created_at)), h('td', {}, pill(d.decision, d.decision === 'approve' ? 'good' : 'bad')),
-      h('td', {}, d.subject_type), h('td', {}, d.reason === LAZY_REASON ? pill('lazy pass', 'lazy') : d.reason)))),
+      h('td', {}, decisionSubject(d.subject_type)), h('td', {}, d.reason === LAZY_REASON ? pill('lazy pass', 'lazy') : d.reason)))),
     h('h2', {}, 'Spawner requests'), exchangesTable(exchanges.exchanges),
   ];
 }
