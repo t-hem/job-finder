@@ -206,6 +206,43 @@ reason), `/requeue` and `/screen` are audited operator actions.
 node packages/jobs/acceptance/scheduling.mjs
 ```
 
+## Board finder
+
+Sources are one company board each, so coverage grows with the boards you add. The board finder
+(`src/board-finder.ts`, `src/boards.ts`, routes in `src/board-finder-api.ts`) finds boards on the
+sites the source adapters already read and proposes them; it never enables a source and never
+applies anywhere.
+
+- **Recognising a board.** `boardFromUrl()` maps any address on a board (its board page, a
+  posting, an apply page, an embed's `for=`) to `{adapterId, boardId, region}` in the form that
+  adapter's `boardId` expects: Greenhouse, Lever (global and EU), Ashby, Workable, Rippling,
+  SmartRecruiters, Breezy, Teamtailor, Recruitee and Personio. Vendor subdomains (`www`, `app`,
+  `api`…) and the EU Greenhouse host (its adapter reads the global API) are not boards.
+- **Harvesters** (`registerHarvester`), each read one request at a time:
+  - `hn`: the newest "Ask HN: Who is hiring?" threads (`threads`, default 1, at most 6) through
+    HN's public search API (`hn.algolia.com/api/v1`). Each top-level comment is one company's
+    post; the text before its first `|` is kept as the company name.
+  - `commoncrawl`: Common Crawl's public URL index for each ATS host (`hosts` to pick some),
+    `pagesPerHost` pages per run (default 1, at most 5). The checkpoint carries on from the next
+    page, so repeated runs walk the whole index; a new crawl starts again from page 0.
+- **Candidates** (`board_candidates`): one row per board (`adapter:region:board`, case-folded).
+  A board you already have as a source is counted and skipped. A board seen again keeps its
+  state, so a dismissed board is never proposed again; its sightings (up to 10) grow.
+- **Checking** (`POST /api/board-finder/check`, 20 at a time by default): the board's own
+  adapter reads one page (at most 200 postings). It records how many postings the board lists,
+  how many your filters keep (those of your newest enabled source with filters), and sample
+  titles. A board the adapter says does not exist is `invalid`; a temporary failure stays
+  `found` for the next check.
+- **Adding** (`POST /api/board-finder/add` with `ids`): each checked board becomes a source
+  named `<board>-<adapter>`, **switched off** unless `enabled: true` is sent. Its filters,
+  schedule, request limits and countries come from `templateSourceId`, else your newest enabled
+  source of the same adapter, else your newest enabled source. `POST /api/board-finder/dismiss`
+  sets boards aside for good.
+- `GET /api/board-finder?state=checked` lists candidates (most kept by your filters first), the
+  counts by state and recent runs. The Sources page has a Board finder section for all of this.
+
+A SmartRecruiters board is marked "no form adapter": its applications use the manual handoff.
+
 ## Application preparation, answers and sending
 
 `ApplicationAdapter` is a registry contract like the others (`manual`, a deterministic

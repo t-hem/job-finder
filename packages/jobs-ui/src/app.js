@@ -994,8 +994,61 @@ function sourceConfigEditor(source) {
         toast(`${r.screened} re-screened: ${r.eligible} eligible, ${r.excluded} excluded, ${r.needsReview} to review`); }) }, 'Save and re-screen')));
 }
 
+/**
+ * The board finder: company boards linked from HN Who's Hiring or seen by Common Crawl, checked
+ * with their own adapter. Adding makes a switched-off source with a template source's filters.
+ */
+function boardFinderSection(finder, sources) {
+  const viaName = { hn: "HN Who's Hiring", commoncrawl: 'Common Crawl' };
+  const enabledSources = sources.filter(s => s.enabled);
+  const template = h('select', {}, h('option', { value: '' }, 'Newest enabled source of the same site'),
+    enabledSources.map(s => h('option', { value: s.id }, s.id)));
+  const checked = finder.candidates;
+  const boxes = new Map(checked.map(c => [c.id, h('input', { type: 'checkbox' })]));
+  const picked = () => [...boxes].filter(([, box]) => box.checked).map(([id]) => id);
+  const all = h('input', { type: 'checkbox', onchange: event => { for (const box of boxes.values()) box.checked = event.target.checked; } });
+  const harvest = (via, body = {}) => act('', async () => {
+    const r = await api('/api/board-finder/harvest', { via, ...body });
+    toast(`${viaName[via] ?? via}: ${r.boards} boards in ${r.urls} links, ${r.created} new, ${r.alreadySources} already sources${r.complete ? '' : ' (more to read next run)'}`);
+  });
+  const c = finder.counts;
+  return [
+    h('h2', {}, 'Board finder'),
+    h('p', { class: 'muted' }, 'Finds company boards on the sites this app already reads, checks each one with its adapter, and lets you add the ones you want as sources. Added sources start switched off; dismissed boards are never proposed again.'),
+    h('p', {}, `${c.found} to check, ${c.checked} checked, ${c.invalid} unreadable, ${c.added} added, ${c.dismissed} dismissed.`),
+    h('div', { class: 'row' },
+      h('button', { onclick: () => void harvest('hn') }, "Find in HN Who's Hiring"),
+      h('button', { onclick: () => void harvest('commoncrawl') }, 'Find in Common Crawl'),
+      h('button', { disabled: !c.found, onclick: () => void act('', async () => {
+        const r = await api('/api/board-finder/check', { limit: 20 });
+        toast(`${r.checked} checked, ${r.invalid} unreadable, ${r.failed} to retry`);
+      }) }, `Check ${Math.min(c.found, 20)} boards`)),
+    table(['', 'Board', 'Site', 'Postings', 'Your filters keep', 'Sample titles', 'Found in'], checked.map(cand => h('tr', {},
+      h('td', { class: 'check' }, boxes.get(cand.id)),
+      h('td', {}, cand.companyName ?? cand.boardId, h('div', { class: 'muted' }, h('a', { href: cand.exampleUrl, target: '_blank', rel: 'noopener noreferrer' }, cand.boardId))),
+      h('td', {}, cand.adapterId, cand.formAdapter ? '' : h('div', { class: 'muted' }, 'no form adapter: manual handoff')),
+      h('td', {}, cand.check?.postings ?? '—', cand.check && !cand.check.complete ? '+' : ''),
+      h('td', {}, cand.check ? pill(String(cand.check.wanted), cand.check.wanted ? 'good' : '') : '—'),
+      h('td', { class: 'muted' }, (cand.check?.titles ?? []).join(' · ')),
+      h('td', { class: 'muted' }, [...new Set(cand.foundVia.map(f => viaName[f.via] ?? f.via))].join(', '))))),
+    checked.length ? h('div', { class: 'row' },
+      h('label', { class: 'inline' }, all, 'All'),
+      h('label', {}, 'Filters from ', template),
+      h('button', { class: 'primary', onclick: () => { const ids = picked(); if (!ids.length) return toast('Pick some boards first.', true);
+        void act('', async () => { const r = await api('/api/board-finder/add', { ids, ...(template.value ? { templateSourceId: template.value } : {}) });
+          toast(`${r.added.length} added as switched-off sources${r.skipped.length ? `, ${r.skipped.length} skipped` : ''}`); }); } }, 'Add as sources (off)'),
+      h('button', { onclick: () => { const ids = picked(); if (!ids.length) return toast('Pick some boards first.', true);
+        void act('Dismissed', () => api('/api/board-finder/dismiss', { ids })); } }, 'Dismiss')) : null,
+    finder.runs.length ? h('details', {}, h('summary', {}, 'Recent finder runs'),
+      table(['Source', 'State', 'Result', 'Started'], finder.runs.map(r => h('tr', {},
+        h('td', {}, viaName[r.via] ?? r.via), h('td', {}, r.error ? pill(r.state, 'bad') : r.state),
+        h('td', { class: 'muted' }, r.error ? r.error.message : r.counts ? `${r.counts.boards} boards, ${r.counts.created} new${r.counts.note ? `; ${r.counts.note}` : ''}` : '—'),
+        h('td', { class: 'muted' }, when(r.createdAt)))))) : null,
+  ];
+}
+
 async function sourcesPage() {
-  const [sources, dashboard, policies, status] = await Promise.all([api('/api/sources'), api('/api/dashboard'), api('/api/policies'), api('/api/status')]);
+  const [sources, dashboard, policies, status, finder] = await Promise.all([api('/api/sources'), api('/api/dashboard'), api('/api/policies'), api('/api/status'), api('/api/board-finder?state=checked')]);
   const field = (label, attrs = {}) => { const input = h('input', { required: true, ...attrs }); return [h('label', {}, label, ' ', input), input]; };
   const [idLabel, idInput] = field('Source id', { pattern: '[a-z0-9][a-z0-9._-]*', placeholder: 'acme-greenhouse' });
   const [keyLabel, keyInput] = field('Source key');
@@ -1026,6 +1079,7 @@ async function sourcesPage() {
         config: { sourceKey: keyInput.value, companyName: companyInput.value, boardId: boardInput.value } }, 'PUT')); } },
         idLabel, h('label', {}, 'Adapter ', adapter), keyLabel, companyLabel, boardLabel, h('label', { class: 'inline' }, enabled, 'Enabled'),
         h('div', { class: 'row' }, h('button', { class: 'primary' }, 'Save source')))),
+    ...boardFinderSection(finder, sources.sources ?? []),
     h('h2', {}, 'Add a posting by hand'),
     h('div', { class: 'card' }, urlLabel, importCompanyLabel, manualText,
       h('div', { class: 'row' },

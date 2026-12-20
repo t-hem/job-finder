@@ -252,6 +252,28 @@ and the Sources page counts those listed nowhere else, the cases that would just
 (optional).
 No real application has been sent yet.
 
+## Board finder and other sources (2026-12-20)
+
+The board finder now finds company boards for the adapters above (see the service README).
+Documentation read on 2026-12-20 for sources that could come next; nothing was live-tested:
+
+| Source | Access | What it gives | Fit |
+|---|---|---|---|
+| HN Who's Hiring | HN search API, no key | monthly company posts, many linking ATS boards | **built** as a board finder harvester; could also become a posting source (most posts link a board, the rest go to manual handoff) |
+| Common Crawl URL index | public index server ("do not overload") | every crawled address on each ATS host | **built** as a board finder harvester |
+| [Himalayas](https://himalayas.app/api) | free key, 60/min, 10,000/day | remote jobs; `applicationLink` | terms allow your own apps and automation; keep `applicationLink` unchanged, credit Himalayas, don't pass jobs to other boards. Whether `applicationLink` is the employer's ATS is unconfirmed |
+| [USAJOBS](https://developer.usajobs.gov/Guides/Authentication) | key on request; `User-Agent` must be the key's email | federal jobs | discovery only: applying is through a USAJOBS account and is the applicant's to submit |
+| [Adzuna](https://developer.adzuna.com/docs/terms_of_service) | free key (evaluation tier) | broad US listings, local coverage | "personal job search" is a permitted use; links go through Adzuna, so discovery only |
+| [Gem](https://help.gem.com/databases/gem-help-center/the-job-board-api) | `api.gem.com/job_board/v0/{board}/job_posts/`, no key | one company's board | a candidate ATS adapter (apply on jobs.gem.com) |
+| Pinpoint, Polymer | documented public feeds | one company's board | candidate ATS adapters |
+| BambooHR, Manatal | undocumented public feeds | one company's board | candidate ATS adapters; may change without notice |
+| [Remotive](https://github.com/remotive-com/remote-jobs-api) | public, ≤2 req/min, ~4 a day | remote jobs, 24 hours late | links only to remotive.com: not worth it |
+| [We Work Remotely](https://weworkremotely.com/api-terms-and-guidelines) | API terms | remote jobs | applying must go through its site; job search services barred: not feasible |
+| JazzHR, Comeet, Dover, iCIMS, Homerun, Zoho Recruit, JOIN | employer's key only | — | not reachable without the employer |
+
+Gem, Pinpoint, Polymer, BambooHR and Manatal boards are not recognised by the finder yet; add a
+`boards.ts` rule with each new adapter.
+
 ## Live apply-page probe (2026-12-08)
 
 Each ATS's public application form was loaded in headless Chrome and the challenge services it

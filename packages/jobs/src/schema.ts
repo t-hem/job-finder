@@ -79,6 +79,25 @@ export const interviewsTable = `CREATE TABLE interviews (
  notes TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
 CREATE INDEX interviews_application ON interviews(application_id);`;
+/** Version 21: company boards the board finder found, checked and proposed as sources. */
+export const boardFinderTables = `CREATE TABLE board_candidates (
+ id TEXT PRIMARY KEY NOT NULL, board_key TEXT NOT NULL UNIQUE, adapter_id TEXT NOT NULL, board_id TEXT NOT NULL, region TEXT,
+ company_name TEXT, example_url TEXT NOT NULL,
+ found_via_json TEXT NOT NULL CHECK(json_valid(found_via_json)),
+ state TEXT NOT NULL CHECK(state IN('found','checked','invalid','added','dismissed')),
+ check_json TEXT CHECK(check_json IS NULL OR json_valid(check_json)), checked_at TEXT,
+ source_id TEXT REFERENCES sources(id), created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE INDEX board_candidates_state ON board_candidates(state,updated_at);
+CREATE TABLE board_finder_runs (
+ id TEXT PRIMARY KEY NOT NULL, via TEXT NOT NULL, options_json TEXT NOT NULL CHECK(json_valid(options_json)),
+ state TEXT NOT NULL CHECK(state IN('running','completed','partial','failed')),
+ counts_json TEXT CHECK(counts_json IS NULL OR json_valid(counts_json)),
+ checkpoint_json TEXT CHECK(checkpoint_json IS NULL OR json_valid(checkpoint_json)),
+ error_json TEXT CHECK(error_json IS NULL OR json_valid(error_json)),
+ created_at TEXT NOT NULL, finished_at TEXT
+);
+CREATE INDEX board_finder_runs_via ON board_finder_runs(via,created_at);`;
 export const schema = `
 CREATE TABLE settings_revisions (
  revision INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL,
@@ -233,6 +252,7 @@ ${resumeFilesTable}
 ${decisionsTable}
 ${postingPayTable}
 ${interviewsTable}
+${boardFinderTables}
 CREATE TABLE review_decisions (
  id TEXT PRIMARY KEY NOT NULL, subject_type TEXT NOT NULL, subject_id TEXT NOT NULL, subject_version TEXT NOT NULL,
  decision TEXT NOT NULL CHECK(decision IN('approve','deny','request_changes')), reason TEXT,

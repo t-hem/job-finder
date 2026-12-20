@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { defaultSettings } from "./settings.js";
-import { schema, immutableTables, pendingSubmissions, questionsTable, scopedAnswersTable, jobMatchingTables, resumeFilesTable, decisionsTable, postingPayTable, interviewsTable } from "./schema.js";
+import { schema, immutableTables, pendingSubmissions, questionsTable, scopedAnswersTable, jobMatchingTables, resumeFilesTable, decisionsTable, postingPayTable, interviewsTable, boardFinderTables } from "./schema.js";
 import { matchKey, postingKeys } from "./matching.js";
 
 /**
@@ -8,7 +8,7 @@ import { matchKey, postingKeys } from "./matching.js";
  * from the old task/agent-run model) are refused rather than migrated: start a fresh data
  * directory and re-import the library.
  */
-export const SCHEMA_VERSION = 20;
+export const SCHEMA_VERSION = 21;
 /**
  * Runs `action` atomically. Nested calls join the enclosing transaction, so composite
  * workflow steps (accept a result, open its review, queue the next stage) commit together.
@@ -87,6 +87,8 @@ export function openDatabase(file:string): DatabaseSync {
         if(!tableExists.get("interviews"))db.exec(interviewsTable);
         // Version 20: whether a posting's pay period was stated or inferred (read again by the next pay reader).
         if(!db.prepare("SELECT 1 FROM pragma_table_info('posting_pay') WHERE name='period_inferred'").get())db.exec("ALTER TABLE posting_pay ADD COLUMN period_inferred INTEGER");
+        // Version 21: the board finder's candidates and runs.
+        if(!tableExists.get("board_candidates"))db.exec(boardFinderTables);
         db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`);
         return;
       }

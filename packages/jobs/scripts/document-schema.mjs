@@ -8,6 +8,8 @@ const notes={
  events:'Append-only ordered audit. Subject type/ID are a generic cross-entity reference; callers must supply sanitized payloads without credentials.',
  source_policies:'Immutable per-scope adapter/site restrictions and capabilities. A terms URL or accessible endpoint is not permission to automate. Effective policy must also be bounded by adapter support.',
  sources:'Editable source registry. Disabled by default. adapter_id plus source_key deduplicates a board/company configuration; policy_id selects the current reviewed policy.',
+ board_candidates:'Company boards the board finder found (HN Who\'s Hiring, Common Crawl) on sites a source adapter reads. board_key is adapter:region:board, case-folded. state: found, checked (check_json: postings, how many your filters keep, sample titles), invalid (its adapter could not read it), added (source_id), dismissed (never proposed again). found_via_json keeps up to 10 sightings.',
+ board_finder_runs:'One board finder harvest: which harvester, its options, counts, and a checkpoint a partial run resumes from (Common Crawl pages per host).',
  search_runs:'One discovery execution with pinned settings and a resumable pagination checkpoint; failed runs retain error details.',
  jobs:'Current normalized opportunity projection. dedup_key is canonical identity; historical description/evidence lives in snapshots, not mutable columns here. match_key is the normalised company and title, used only to find possible duplicates.',
  job_keys:'ATS posting keys (greenhouse:<id>, lever:<uuid>, breezy:<site>:<id>…) read from every address a job was seen at. A posting key names one posting, so a new address with a known key is the same job.',

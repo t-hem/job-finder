@@ -8,6 +8,7 @@ import { BrowserPageCapture, CaptureService } from "./capture.js";
 import { Postings } from "./postings.js";
 import { Sources } from "./sources.js";
 import { Discovery } from "./discovery.js";
+import { BoardFinder } from "./board-finder.js";
 import { SchedulerLock } from "./lease.js";
 import { Reviews } from "./reviews.js";
 import { Library } from "./library.js";
@@ -64,6 +65,7 @@ export function createServices(config: ServiceConfig, store: SettingsStore, dir:
   const postings = new Postings(db, now);
   const sources = new Sources(db, now);
   const discovery = new Discovery(db, sources, postings, http, now);
+  const boardFinder = new BoardFinder(db, sources, http, now);
   const lock = new SchedulerLock(db);
   const library = new Library(db, now);
   // The career library's editable file; the process that serves the app syncs and watches it.
@@ -95,7 +97,7 @@ export function createServices(config: ServiceConfig, store: SettingsStore, dir:
   const bridge = new RunBridge({ db, library, renderer, engine: () => engine, now });
   return {
     engine, bridge, spawner, lock, stagePromptsDir,
-    config, store, db, dir, now, browser, http, createSession, capture, postings, sources, discovery, library, libraryFile,
+    config, store, db, dir, now, browser, http, createSession, capture, postings, sources, discovery, boardFinder, library, libraryFile,
     reviews, renderer, applications, resumeFiles,
     // Only a spawner that starts sessions can answer by itself; otherwise the questions come
     // straight to you rather than waiting on a stage nobody starts.

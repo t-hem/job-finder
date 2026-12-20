@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { dashboardRoutes } from "./dashboard.js";
 import { postingsRoutes } from "./postings-api.js";
+import { boardFinderRoutes } from "./board-finder-api.js";
 import { rebalanceNow } from "./priority.js";
 import { createServices, type ServiceDeps, type Services } from "./services.js";
 import { libraryRoutes } from "./library-api.js";
@@ -99,7 +100,7 @@ export function buildServer(config:ServiceConfig, store:SettingsStore, dir:strin
     if (isReadOnly(dir)) throw new AppError("read_only_archive", "This data directory is a read-only restore", 409);
     return services.bridge;
   });
-  for (const routes of [dashboardRoutes,postingsRoutes,applicationsRoutes,submissionRoutes,recordsRoutes,libraryRoutes,stagePromptsRoutes,schedulerRoutes,screeningRoutes,workRoutes,questionsRoutes])
+  for (const routes of [dashboardRoutes,postingsRoutes,boardFinderRoutes,applicationsRoutes,submissionRoutes,recordsRoutes,libraryRoutes,stagePromptsRoutes,schedulerRoutes,screeningRoutes,workRoutes,questionsRoutes])
     routes(app,services);
   for (const [route,name,type] of [["/","index.html","text/html"],["/app.js","app.js","text/javascript"],["/style.css","style.css","text/css"],["/favicon.svg","favicon.svg","image/svg+xml"],["/favicon.ico","favicon.svg","image/svg+xml"]] as const) {
     app.get(route,async(_req,reply)=>{

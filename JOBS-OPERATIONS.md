@@ -83,6 +83,10 @@ Everything is editable in the dashboard; the API equivalents are listed for scri
    postings are applied to through the manual handoff), with an optional
    `schedule.intervalMinutes` and `requests.maxPostingsPerRun`. Disabled sources are never
    scheduled.
+   The **Board finder** on the Sources page proposes more: "Find in HN Who's Hiring" or "Find
+   in Common Crawl" collects board links, "Check" reads each board once through its adapter
+   and counts what your filters keep, and "Add as sources (off)" adds the ones you tick,
+   switched off and with your filters. Switch them on from the source list.
 3. **Library** (Library page, or `POST /api/library/import` with `{payload}`): profile facts,
    résumé bullets with their eligibility, and templates, one per kind of résumé. The import
    is all or nothing and reports how many bullets each kind may use. On the Library page you

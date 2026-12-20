@@ -93,6 +93,19 @@ later decisions added.)
 - **Notifications are optional.** The dashboard is the place to see work and decisions; if push
   alerts are added, ntfy behind a replaceable transport.
 
+## Board finder (2026-12-20)
+
+- **More boards before more sites.** Coverage grows fastest by finding more company boards on
+  the ATSs already supported (their forms already work), so the board finder came before any
+  new source site. New ATS adapters (Gem, Pinpoint, Polymer, BambooHR…) wait until the finder
+  shows boards on them worth building for.
+- **It proposes; you choose.** The finder reads only public, keyless APIs (HN's search API,
+  Common Crawl's URL index), one request at a time. It never enables a source, never applies,
+  and a dismissed board stays dismissed. Added sources copy a template source's filters.
+- **Sources left out** (2026-12-20 review): Remotive (links only to itself, 24 hours late,
+  2 requests a minute), We Work Remotely (its terms route applying through its site and bar
+  job search services), LinkedIn and Indeed (their terms), Workday (decided earlier).
+
 ## Starter defaults
 
 - Sources: the 10-company starter set and board types in
