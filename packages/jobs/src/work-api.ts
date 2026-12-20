@@ -237,6 +237,22 @@ function stageView(db: DatabaseSync, engine: StageEngine, settings: Settings, ru
 }
 
 /** One stage history row, as the client shows it. */
+/**
+ * Each time a stage's agent was sent again (by you, or automatically after it went quiet): when,
+ * by whom, and when the agent it replaced was last heard from.
+ */
+function resends(db: DatabaseSync, row: Row): { at: string; by: "you" | "automatic"; previousLastActivity: string | null; previousState: string | null }[] {
+  if (!row["stage_run_id"]) return [];
+  const sessions = db.prepare("SELECT sequence,reason,state,created_at,last_activity_at FROM agent_sessions WHERE stage_run_id=? ORDER BY sequence").all(String(row["stage_run_id"])) as Row[];
+  return sessions.flatMap((session, index) => {
+    if (index === 0 || session["reason"] === "dispatch") return [];
+    const previous = sessions[index - 1]!;
+    return [{ at: String(session["created_at"]), by: session["reason"] === "auto-resume" ? "automatic" as const : "you" as const,
+      previousLastActivity: previous["last_activity_at"] == null ? null : new Date(Number(previous["last_activity_at"])).toISOString(),
+      previousState: previous["state"] == null ? null : String(previous["state"]) }];
+  });
+}
+
 function historyRow(row: Row) {
   const entered = Date.parse(String(row["entered_at"])), finished = row["finished_at"] ? Date.parse(String(row["finished_at"])) : null;
   return { id: row["id"], stage: row["stage"], enteredAt: row["entered_at"], enteredBy: row["entered_by"], detail: row["detail"] ?? null,
@@ -345,7 +361,7 @@ function detail(db: DatabaseSync, engine: StageEngine, settings: Settings, id: s
     state: built.state, closed: built.closed, needsYou: built.needsYou, waiting: built.waiting, adapterTodo: built.adapterTodo, blockReason: application["block_reason"], updatedAt: application["updated_at"],
     selectedResumeId: application["selected_resume_id"] ?? null, snapshot, stage: built.stage, agent: built.agent,
     // The stage history: one row per stage entered, oldest first.
-    history: (db.prepare("SELECT * FROM stage_history WHERE application_id=? ORDER BY id").all(id) as Row[]).map(historyRow),
+    history: (db.prepare("SELECT * FROM stage_history WHERE application_id=? ORDER BY id").all(id) as Row[]).map(row => ({ ...historyRow(row), resends: resends(db, row) })),
     policies: { effective: built.policies, overrides, global: settings.reviews },
     stageRuns: (db.prepare("SELECT * FROM stage_runs WHERE application_id=? ORDER BY created_at DESC, rowid DESC").all(id) as Row[]).map(run => stageView(db, engine, settings, run)),
     reviews: built.reviews,

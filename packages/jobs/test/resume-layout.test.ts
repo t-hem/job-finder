@@ -167,7 +167,7 @@ test("4. an engagement with no bullet keeps its positions, missing details leave
 test("5. preview, finalized text, edit pass and PDF agree on names, dates, wording, grouping and order", (t) => {
   const { draft, library, profile, templateFor } = fixture(t);
   const run = draft("software", MIXED);
-  for (const id of ["glx-coding", "ini-storage", "orbit-memory", "orbit-cache", "relay-flow", "glx-um"]) runTool(run, "select_bullet", { bulletId: id });
+  for (const id of ["glx-coding", "ini-storage", "orbit-memory", "orbit-cache", "relay-flow", "glx-um", "ini-xml"]) runTool(run, "select_bullet", { bulletId: id });
   const preview = (runTool(run, "render_preview") as { text: string }).text;
   const final = runTool(run, "finalize_resume") as { structured: StructuredResume; selectedBullets: { revisionId: string; bulletId: string }[]; text: string };
   assert.equal(final.text, preview);
@@ -182,7 +182,7 @@ test("5. preview, finalized text, edit pass and PDF agree on names, dates, wordi
     { stage: "edit", jobSnapshotId: snapshotId, job: { title: MIXED.title, descriptionText: MIXED.text }, profile, template: templateFor("software"), bullets: library.bullets(profile.id), target: "software", parent: assembled });
   const order = (structured: StructuredResume) => structured.sections.flatMap(entry => (entry.groups ?? []).map(group => `${group.name}: ${group.items.map(index => entry.items![index]!.bulletId).join(",")}`));
   assert.deepEqual(order(edited.structured), order(assembled.structured));
-  assert.deepEqual(order(assembled.structured), ["Initech Corp.: ini-storage", "Globex: glx-coding,glx-um", "Orbit: orbit-memory,orbit-cache", "Relay: relay-flow"]);
+  assert.deepEqual(order(assembled.structured), ["Initech Corp.: ini-storage,ini-xml", "Globex: glx-coding,glx-um", "Orbit: orbit-memory,orbit-cache", "Relay: relay-flow"]);
   // The PDF says the same words in the same order as the plain text (separators and case aside).
   const words = (text: string) => text.toLowerCase().replace(/&amp;/g, "&").replace(/[|·—–\-:()]+/g, " ").split(/\s+/).filter(Boolean).join(" ");
   for (const structured of [assembled.structured, edited.structured]) {
@@ -238,4 +238,23 @@ test("grouping problems are flagged on the library, and a template may not have 
   const bad = JSON.parse(JSON.stringify(LIBRARY));
   bad.templates[0].data.sections.push({ ...section.experience, id: "experience-2" });
   assert.throws(() => library.importAll(bad), /Only one experience section/);
+});
+
+test("5c. every employer gets at least 2 bullets: a pick that would crowd one out is refused, and the automatic plan covers each", (t) => {
+  const { draft } = fixture(t);
+  const run = draft("software", MIXED);
+  // Software's budget is 9: all 6 Initech bullets and one project leave exactly the 2 slots Globex needs.
+  assert.equal((runTool(run, "find_bullets") as { remaining: number }).remaining, 9);
+  for (const id of ["ini-sanctions", "ini-storage", "ini-xml", "ini-support", "ini-design", "ini-delivery", "orbit-cache"]) runTool(run, "select_bullet", { bulletId: id });
+  assert.throws(() => runTool(run, "select_bullet", { bulletId: "orbit-memory" }), (error: { code?: string; message: string }) => error.code === "employer_minimum" && /Globex still needs 2/.test(error.message));
+  assert.deepEqual((runTool(run, "render_preview") as { employersShort?: { employer: string }[] }).employersShort?.map(entry => entry.employer), ["Globex"]);
+  assert.throws(() => runTool(run, "finalize_resume"), /Globex has 0 of 2/);
+  runTool(run, "select_bullet", { bulletId: "glx-coding" });
+  runTool(run, "select_bullet", { bulletId: "glx-um" });
+  assert.equal((runTool(run, "render_preview") as { employersShort?: unknown }).employersShort, undefined);
+  runTool(run, "finalize_resume");
+
+  // With nothing chosen, the automatic plan gives both employers their two best first.
+  const auto = runTool(draft("software", MIXED), "finalize_resume") as { selectedBullets: { bulletId: string }[] };
+  for (const prefix of ["ini-", "glx-"]) assert.ok(auto.selectedBullets.filter(bullet => bullet.bulletId.startsWith(prefix)).length >= 2, prefix);
 });

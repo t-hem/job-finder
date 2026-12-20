@@ -1,6 +1,6 @@
 import { AppError } from "./errors.js";
 import { Library, type BulletRevision, type ProfileRevision, type TemplateRevision, type TemplateSection } from "./library.js";
-import { autoPick, autoPlan, buildStructured, destinationOf, rankBullets, renderText, templateBudget, type ResumeSection, type SelectedBullet, type StructuredResume } from "./resume.js";
+import { autoPick, autoPlan, buildStructured, destinationOf, employerShortfall, MIN_EMPLOYER_BULLETS, rankBullets, renderText, templateBudget, type ResumeSection, type SelectedBullet, type StructuredResume } from "./resume.js";
 import { bulletMeta, eligibility, eligibleFor, templateTarget } from "./eligibility.js";
 
 type BulletSection = Extract<TemplateSection, { type: "bullets" }>;
@@ -88,6 +88,14 @@ export class DraftState {
       throw new AppError("wrong_section", `Bullet ${bulletId} belongs in ${this.destination(bullet) ?? "no section of this template"}, not ${sectionId}`);
     if (ids.length >= section.limit) throw new AppError("slot_limit", `Section ${sectionId} already has its ${section.limit} bullets`);
     if (this.remaining() <= 0) throw new AppError("slot_limit", `The résumé already has its ${templateBudget(this.template)} bullets`);
+    if (this.routed()) {
+      // Keep enough slots for every employer to reach its minimum: there is no way to take a bullet back out.
+      const chosen = [...[...this.selection.values()].flat(), bullet.id];
+      const shortfall = employerShortfall(this.pool(), chosen);
+      const needed = shortfall.reduce((sum, entry) => sum + entry.required - entry.chosen, 0);
+      if (needed > this.remaining() - 1)
+        throw new AppError("employer_minimum", `Selecting ${bulletId} would leave too few slots: ${shortfall.map(entry => `${entry.employer} still needs ${entry.required - entry.chosen}`).join("; ")} (at least ${MIN_EMPLOYER_BULLETS} bullets per employer). Select those first.`);
+    }
     this.selection.set(sectionId, [...ids, bullet.id]);
     return this.selectionFor(sectionId);
   }
@@ -120,6 +128,13 @@ export class DraftState {
     structured.sections = this.sectionOrder.map(id => byId.get(id)!).filter(Boolean);
     return { structured, selectedBullets, text: renderText(structured), sections: structured.sections };
   }
+}
+
+/** Employers below the per-employer minimum, for render_preview and finalize_resume; nothing when every one is covered. */
+function short(draft: DraftState, built: { selectedBullets: SelectedBullet[] }): { employersShort?: ReturnType<typeof employerShortfall> } {
+  if (!draft.routed()) return {};
+  const shortfall = employerShortfall(draft.pool(), built.selectedBullets.map(bullet => bullet.revisionId));
+  return shortfall.length ? { employersShort: shortfall } : {};
 }
 
 export type ScopedTool = {
@@ -177,7 +192,7 @@ export const TOOLS: Record<string, ScopedTool> = {
   },
   render_preview: {
     id: "render_preview", version: "1", description: "Render the current draft to structured text.",
-    run(draft) { const built = draft.build(); return { text: built.text, missing: built.structured.missing, selections: draft.bulletSections().map(section => ({ sectionId: section.id, bullets: draft.selectionFor(section.id).map(bullet => bullet.bulletId) })) }; },
+    run(draft) { const built = draft.build(); return { text: built.text, missing: built.structured.missing, ...short(draft, built), selections: draft.bulletSections().map(section => ({ sectionId: section.id, bullets: draft.selectionFor(section.id).map(bullet => bullet.bulletId) })) }; },
   },
   finalize_resume: {
     id: "finalize_resume", version: "1", description: "Finalize the draft into a structured resume for persistence.",
@@ -185,6 +200,8 @@ export const TOOLS: Record<string, ScopedTool> = {
       const built = draft.build();
       if (!built.structured.heading.name) throw new AppError("unrenderable", "Resume has no candidate name");
       if (built.structured.sections.every(section => section.lines.length === 0)) throw new AppError("unrenderable", "Resume has no content");
+      const { employersShort } = short(draft, built);
+      if (employersShort) throw new AppError("employer_minimum", `Every employer needs at least ${MIN_EMPLOYER_BULLETS} bullets (or all it has, if fewer): ${employersShort.map(entry => `${entry.employer} has ${entry.chosen} of ${entry.required}`).join("; ")}. Select more of their bullets with find_bullets and select_bullet.`);
       return { structured: built.structured, selectedBullets: built.selectedBullets, text: built.text };
     },
   },

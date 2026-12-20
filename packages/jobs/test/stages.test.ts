@@ -582,3 +582,22 @@ test("a title that says Pega means a Pega résumé", async () => {
   assert.equal(advice.recommended, "pega");
   assert.equal(advice.ambiguous, false);
 });
+
+test("a session Switchboard still calls running is replaced once it has been silent for the idle time, and the history says so", async t => {
+  const f = fixture(t, { spawner: { idleMinutes: 30, autoResume: true } });
+  const handle = f.engine.deps.spawner()!;
+  // A harness stopped at an upstream model error still looks like a running task.
+  const id = await f.tailor();
+  await f.engine.dispatch();
+  const first = f.services.db.prepare("SELECT external_id FROM agent_sessions WHERE stage_run_id=?").get(id)!;
+  Object.assign(handle.spawner, { receipt: async () => ({ id: String(first.external_id), status: "running" }) });
+  f.advance(10 * 60_000);
+  assert.deepEqual((await f.engine.dispatch()).resumed, [], "not yet silent for the idle time");
+  f.advance(25 * 60_000);
+  assert.deepEqual((await f.engine.dispatch()).resumed, [id]);
+  const item = (await f.api(`/api/work/${f.applications[0]!.applicationId}`)).body;
+  const row = item.history.find((entry: { stageRunId: string | null }) => entry.stageRunId === id);
+  assert.equal(row.resends.length, 1);
+  assert.equal(row.resends[0].by, "automatic");
+  assert.ok(row.resends[0].previousLastActivity);
+});

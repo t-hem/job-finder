@@ -375,7 +375,9 @@ export class StageEngine {
         db.prepare("UPDATE stage_runs SET available_at=? WHERE id=? AND state='dispatched'").run(this.now()+60000,String(row.id));
         if(session.provider!==handle.provider || session.instance!==handle.instance || !handle.spawner.receipt || !session.external_id)continue;
         const receipt=await handle.spawner.receipt(String(session.id)).catch(()=>null);
-        if(receipt?.id!==session.external_id || !["awaiting_result","cancelled"].includes(receipt.status))continue;
+        // "running" counts too: a harness stopped at an error prompt (an upstream model failure)
+        // still runs as far as Switchboard can tell, and only our silence shows it is stuck.
+        if(receipt?.id!==session.external_id || !["awaiting_result","cancelled","running"].includes(receipt.status))continue;
         if(this.get(String(row.id))?.state!=="dispatched" || this.#session(String(session.id))?.state!=="open")continue;
       }
       db.prepare("UPDATE stage_runs SET auto_resumes=auto_resumes+1 WHERE id=?").run(String(row["id"]));

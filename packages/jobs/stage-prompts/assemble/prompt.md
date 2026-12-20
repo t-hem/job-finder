@@ -33,9 +33,12 @@ Procedure:
    section it goes in and whether it is already selected; the reply says how many bullets
    remain under the budget.
 3. Call `select_bullet` for the bullets that genuinely fit the posting. Its section follows
-   from its source, so `sectionId` may be left out. The budget is a ceiling, not a quota:
-   there is no minimum per employer or project, and an unused slot is better than a weak or
-   irrelevant bullet. A bullet appears once per résumé.
+   from its source, so `sectionId` may be left out. Every employer gets at least 2 bullets
+   (or all it has eligible, if fewer): choose each employer's best-fitting bullets for the
+   posting. Beyond that the budget is a ceiling, not a quota: projects have no minimum, and
+   an unused slot is better than a weak or irrelevant bullet. A selection that would leave
+   too few slots for an employer's minimum is refused, so cover every employer early.
+   A bullet appears once per résumé.
    Bullets print in the order you select them within their employer or project: select each
    group's bullet that best explains its relevance to the posting first, then the specific
    contributions and results. Employers are listed newest first and projects by relevance;

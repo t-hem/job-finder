@@ -289,7 +289,9 @@ function historyView(rows) {
     : row.outcome ? pill(row.outcome, outcomeKind(row.outcome)) : '—';
   const body = (round, replaced) => table(['Stage', 'Started', 'Took', 'Outcome', 'By', 'Result', 'Files'], round.map(row => h('tr', { class: row.finishedAt ? '' : 'current' },
     h('td', {}, row.stageRunId ? h('a', { href: `#/stage/${row.stageRunId}` }, stageName(row.stage)) : stageName(row.stage), row.repeats ? h('span', { class: 'muted' }, ` ×${row.repeats}`) : null,
-      row.detail ? h('div', { class: 'muted' }, row.detail) : null),
+      row.detail ? h('div', { class: 'muted' }, row.detail) : null,
+      (row.resends ?? []).map(resend => h('div', { class: 'warn-text' }, `Agent sent again ${resend.by === 'automatic' ? 'automatically' : 'by you'} ${when(resend.at)}`,
+        h('span', { class: 'muted' }, resend.previousLastActivity ? ` · the one before was last heard from ${when(resend.previousLastActivity)}` : ' · the one before was never heard from')))),
     h('td', { class: 'muted' }, when(row.enteredAt), row.enteredBy ? h('div', {}, `by ${producer(row.enteredBy)}`) : null),
     h('td', {}, duration(row.durationMs ?? (Date.now() - Date.parse(row.enteredAt)))),
     h('td', {}, outcome(row, replaced)),

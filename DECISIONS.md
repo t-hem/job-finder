@@ -34,6 +34,10 @@ later decisions added.)
   deterministically: changed figures, qualifiers or labels are refused, stretched claims are
   flagged for review, and unreviewed rewrites never go out unattended (the approved wording
   is used instead). The checks are a net, not proof of meaning.
+- **Every employer gets at least 2 bullets (2026-12-19).** Within the slot maximum, each
+  employer gets 2 bullets, or all it has eligible if fewer, so no employment shows up empty.
+  Projects have no minimum. A selection that would leave too few slots is refused, and the
+  automatic plan places each employer's best bullets first.
 - **Stage prompts, not personas.** Each stage's prompt, harness and model live in
   `packages/jobs/stage-prompts/` and are snapshotted into every run.
 - **Stages are free strings,** recorded in an append-only stage history with no transition

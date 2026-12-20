@@ -237,6 +237,28 @@ export function destinationOf(template: TemplateRevision, bullet: Pick<BulletRev
  * budget. Nothing that matches nothing is used. A template without layout sections fills its
  * sections one by one, as before.
  */
+/** The fewest bullets an employer gets in a résumé, when it has that many eligible. Projects have no minimum. */
+export const MIN_EMPLOYER_BULLETS = 2;
+
+/**
+ * Employers with fewer chosen bullets than the minimum (or than they have eligible, if fewer),
+ * each with how many were chosen, how many are required and how many are eligible.
+ */
+export function employerShortfall(pool: BulletRevision[], chosenRevisionIds: Iterable<string>): { employer: string; chosen: number; required: number; eligible: number }[] {
+  const chosen = new Set(chosenRevisionIds);
+  const byEmployer = new Map<string, { employer: string; chosen: number; eligible: number }>();
+  for (const bullet of pool) {
+    const source = bulletMeta(bullet).source;
+    if (source?.kind !== "employment") continue;
+    const entry = byEmployer.get(source.id) ?? { employer: source.name, chosen: 0, eligible: 0 };
+    entry.eligible++;
+    if (chosen.has(bullet.id)) entry.chosen++;
+    byEmployer.set(source.id, entry);
+  }
+  return [...byEmployer.values()].map(entry => ({ ...entry, required: Math.min(MIN_EMPLOYER_BULLETS, entry.eligible) }))
+    .filter(entry => entry.chosen < entry.required);
+}
+
 export function autoPlan(bullets: BulletRevision[], job: { title: string; descriptionText: string }, template: TemplateRevision, target: string | null, used: Set<string> = new Set()): Map<string, BulletRevision[]> {
   const sections = template.data.sections.filter((section): section is BulletSection => section.type === "bullets");
   const plan = new Map<string, BulletRevision[]>(sections.map(section => [section.id, []]));
@@ -250,7 +272,18 @@ export function autoPlan(bullets: BulletRevision[], job: { title: string; descri
     return plan;
   }
   let left = templateBudget(template);
-  for (const bullet of autoPick(bullets, job, bullets.length, target, used)) {
+  const ranked = autoPick(bullets, job, bullets.length, target, used);
+  // Each employer's best bullets are placed first, so none is left with fewer than the minimum.
+  const reserved = new Map<string, number>();
+  const first = ranked.filter(bullet => {
+    const source = bulletMeta(bullet).source;
+    if (source?.kind !== "employment") return false;
+    const count = reserved.get(source.id) ?? 0;
+    if (count >= MIN_EMPLOYER_BULLETS) return false;
+    reserved.set(source.id, count + 1);
+    return true;
+  });
+  for (const bullet of [...first, ...ranked.filter(bullet => !first.includes(bullet))]) {
     if (left <= 0) break;
     const destination = destinationOf(template, bullet);
     const section = sections.find(entry => entry.id === destination);
