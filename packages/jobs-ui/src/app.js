@@ -309,7 +309,7 @@ async function workPage(view) {
   if (view === 'history') {
     const ended = countBy(items, item => [endedKey(item)]);
     // Counts only when the whole list is here (with excluded jobs it comes a page at a time).
-    extras.push(h('select', { onchange: e => { set('ended', e.target.value); if (serverSide()) reload(); } }, option('', 'Ended as: any', state.ended),
+    extras.push(h('select', { onchange: e => { set('ended', e.target.value); if (serverSide()) reload(); } }, option('', 'Resolved as: any', state.ended),
         Object.entries(ENDED_AS).filter(([key]) => key !== 'excluded' || state.excluded).map(([key, label]) => option(key, `${label}${!serverSide() && ended.has(key) ? ` (${ended.get(key)})` : ''}`, state.ended))),
       h('label', { class: 'inline', title: 'Jobs screening excluded: kept only so they are not screened again' },
         h('input', { type: 'checkbox', checked: state.excluded, onchange: e => { state.excluded = e.target.checked; if (!state.excluded && state.ended === 'excluded') state.ended = ''; save(); void render(); } }),
@@ -333,7 +333,7 @@ async function workPage(view) {
     active: [h('th', { class: 'check' }), heading('Company', 'company'), heading('Role', 'role'), heading('Stage', 'stage'), heading('Waiting on', 'waiting'), heading('Updated', 'updated')],
     held: [heading('Company', 'company'), heading('Role', 'role'), heading('Updated', 'updated'), h('th', {})],
     submitted: [heading('Company', 'company'), heading('Role', 'role'), heading('Interview scheduled', 'interview'), heading('Updated', 'updated')],
-    history: [heading('Company', 'company'), heading('Role', 'role'), heading('Ended as', 'ended'), heading('Stages', 'stages'), heading('Updated', 'updated'), h('th', {})],
+    history: [heading('Company', 'company'), heading('Role', 'role'), heading('Resolved as', 'ended'), heading('Stages', 'stages'), heading('Updated', 'updated'), h('th', {})],
   }[view];
   const row = item => {
     if (view === 'held') return h('tr', {}, h('td', {}, item.company), roleCell(item), updated(item), h('td', {}, addToQueueButton(item)));
@@ -648,10 +648,14 @@ async function applicationPage(id) {
             ];
           })(),
         ] : entry.kind === 'application-approval' ? [
+          // The decision first; what was filled in (salary warning at its top) right below it.
+          h('div', { class: 'row' },
+            h('button', { class: 'primary', onclick: () => void act('Approved', () => api(`/api/attempts/${entry.attemptId}/approve`, { expectedManifestHash: entry.manifestHash, reason: 'Approved individually' })) }, 'Approve'),
+            h('button', { class: 'lazy', onclick: () => void act('Approved (lazy pass)', () => api(`/api/attempts/${entry.attemptId}/approve`, { expectedManifestHash: entry.manifestHash, reason: LAZY_REASON })) }, 'Lazy pass'),
+            attempt?.id === entry.attemptId && attempt.manifest && moneyFilled(attempt.manifest).length
+              ? h('span', { class: 'money-hint' }, `⚠ ${moneyFilled(attempt.manifest).length} salary / pay answer(s) filled in for you: check them below first`) : null),
           attempt?.id === entry.attemptId && attempt.manifest ? filledApplication(attempt.manifest, attempt.resume_id ?? attempt.manifest.resumeVersionId) : null,
           pkg.changesSinceReview ? h('details', {}, h('summary', {}, 'Changes since the last approval'), json(pkg.changesSinceReview)) : null,
-          h('button', { class: 'primary', onclick: () => void act('Approved', () => api(`/api/attempts/${entry.attemptId}/approve`, { expectedManifestHash: entry.manifestHash, reason: 'Approved individually' })) }, 'Approve'),
-          h('button', { class: 'lazy', onclick: () => void act('Approved (lazy pass)', () => api(`/api/attempts/${entry.attemptId}/approve`, { expectedManifestHash: entry.manifestHash, reason: LAZY_REASON })) }, 'Lazy pass'),
         ] : entry.kind === 'error' ? [
           item.attempt?.state === 'unknown' ? reconcileControls(item.attempt.id)
             : h('button', { class: 'primary', title: 'Fill the form again with the selected résumé, for you to approve and send', onclick: () => void act('Filling the form again', () => api(`/api/work/${id}/retry`, {})) }, 'Fill and send again'),
@@ -749,12 +753,18 @@ const MONEY = /salar|compensat|remunerat|\bwages?\b|\bpay\b|\bpaid\b|pay ?rate|(
 /** An answer you gave yourself (in the answer bank); anything else was filled in for you. */
 const yours = source => source?.kind === 'bank' && (source.scope === 'everywhere' || source.answeredBy === 'you');
 
+/** Money answers you did not give yourself. */
+function moneyFilled(manifest) {
+  const values = new Map((manifest.filled ?? []).map(entry => [entry.field, entry.value]));
+  return (manifest.fields ?? []).filter(field => field.type !== 'file' && MONEY.test(`${field.label ?? ''} ${field.name}`)
+    && (values.get(field.name) ?? '') !== '' && !yours(manifest.answerSources?.[field.name]));
+}
+
 function filledApplication(manifest, resumeId) {
   const values = new Map((manifest.filled ?? []).map(entry => [entry.field, entry.value]));
   const uploads = manifest.uploads ?? [];
   // Money answers you did not give yourself: called out in red above everything else.
-  const money = (manifest.fields ?? []).filter(field => field.type !== 'file' && MONEY.test(`${field.label ?? ''} ${field.name}`)
-    && (values.get(field.name) ?? '') !== '' && !yours(manifest.answerSources?.[field.name]));
+  const money = moneyFilled(manifest);
   const rows = (manifest.fields ?? []).map(field => {
     // A file field shows only what was uploaded to it.
     const value = field.type === 'file' ? (uploads.find(upload => upload.field === field.name)?.filename ?? '') : (values.get(field.name) ?? '');
@@ -970,10 +980,19 @@ async function sourcesPage() {
     table(['Source', 'State', 'Started', 'Finished'], dashboard.searchRuns.map(r => h('tr', {},
       h('td', {}, r.source_key), h('td', {}, r.error_json ? pill(r.state, 'bad') : r.state), h('td', { class: 'muted' }, when(r.created_at)), h('td', { class: 'muted' }, when(r.finished_at))))),
     h('h2', {}, 'Site policies'),
-    h('p', { class: 'muted' }, 'Whether the app may submit on a site. Sends are refused unless the site policy permits them.'),
-    table(['Site', 'Adapter', 'Submit allowed', 'Revision'], (policies.policies ?? []).map(p => h('tr', {},
-      h('td', {}, p.siteUrl ?? p.site_url), h('td', {}, p.adapterId ?? p.adapter_id),
-      h('td', {}, (p.capabilities?.submit ?? JSON.parse(p.capabilities_json ?? '{}').submit) ? pill('yes', 'good') : pill('no')), h('td', {}, p.revision)))),
+    h('p', { class: 'muted' }, 'Whether the app may send applications on a site. A send there is refused, in every mode, until you allow it. Each change is kept as a new revision.'),
+    // The latest revision of each site's policy.
+    table(['Site', 'Adapter', 'Sending', 'Revision', ''], (policies.policies ?? []).filter((p, index, all) => all.findIndex(other => other.scopeKey === p.scopeKey) === index).map(p => h('tr', {},
+      h('td', {}, p.siteUrl), h('td', {}, p.adapterId),
+      h('td', {}, p.capabilities.submit ? pill('allowed', 'good') : pill('not allowed')), h('td', {}, p.revision),
+      h('td', {}, h('button', { class: p.capabilities.submit ? '' : 'primary', onclick: () => {
+        const allow = !p.capabilities.submit;
+        if (!confirm(allow ? `Allow sending applications on ${p.siteUrl}? Each send still needs your approval and the Send button.` : `Stop sending applications on ${p.siteUrl}?`)) return;
+        const { autoSubmit, maxPerDay, notes } = p.restrictions ?? {};
+        void act(allow ? 'Sending allowed' : 'Sending stopped', () => api('/api/policies', { adapterId: p.adapterId, siteUrl: p.siteUrl,
+          capabilities: { ...p.capabilities, submit: allow }, restrictions: { ...(allow && autoSubmit !== undefined ? { autoSubmit } : {}), ...(maxPerDay !== undefined ? { maxPerDay } : {}), ...(notes ? { notes } : {}) },
+          ...(p.termsUrl ? { termsUrl: p.termsUrl } : {}) }, 'PUT'));
+      } }, p.capabilities.submit ? 'Stop sending' : 'Allow sending'))))),
   ];
 }
 
