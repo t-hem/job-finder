@@ -712,6 +712,15 @@ async function applicationPage(id) {
       h('td', {}, d.by === 'lazy' ? pill('lazy pass', 'lazy') : d.by), h('td', {}, d.reason)))),
     h('details', {}, h('summary', {}, `Event log (${item.events.length})`),
       table(['When', 'Event', 'Detail'], item.events.map(e => h('tr', {}, h('td', { class: 'muted' }, when(e.at)), h('td', {}, e.kind), h('td', {}, h('details', {}, h('summary', {}, 'show'), json(e.payload))))))),
+    // The whole case as JSON (posting text, résumés, filled form, history): handy to hand to an LLM for a second look.
+    h('div', { class: 'row' },
+      h('button', { onclick: () => void copyText(JSON.stringify(record, null, 2)) }, 'Copy full record'),
+      h('button', { onclick: () => {
+        const url = URL.createObjectURL(new Blob([JSON.stringify(record, null, 2)], { type: 'application/json' }));
+        const name = `${item.company}-${item.title}`.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 80);
+        h('a', { href: url, download: `${name || 'case'}-${short(id)}.json` }).click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } }, 'Download full record')),
     h('details', {}, h('summary', {}, 'Full record (JSON)'), json(record)),
   ];
 }
