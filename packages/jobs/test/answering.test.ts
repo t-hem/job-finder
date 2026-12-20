@@ -92,6 +92,15 @@ test("a question gets its scope from its wording", () => {
   assert.equal(defaultScope("Cover letter"), "application");
   assert.equal(defaultScope("Will you require sponsorship?"), "everywhere");
   assert.equal(defaultScope("Notice period"), "everywhere");
+  // The pay you would want depends on the job; your current pay, a currency list or a yes/no does not.
+  for (const question of ["What is your desired base salary expectation? Please specify the amount and currency.", "What is your desired bonus expectation?",
+    "What is your desired total annual compensation when considering an equity award?", "What are your salary expectations?", "Desired Salary", "Expected hourly rate", "What are your compensation requirements?"])
+    assert.equal(defaultScope(question, "text"), "application", question);
+  assert.equal(defaultScope("Desired Salary", "select"), "everywhere", "a currency picked from a list");
+  assert.equal(defaultScope("Are you comfortable with the salary range for this role?", "radio"), "everywhere");
+  assert.equal(defaultScope("What forms of deferred compensation do you currently have?", "textarea"), "everywhere");
+  assert.equal(defaultScope("What is your current salary?", "text"), "everywhere");
+  assert.equal(defaultScope("Are you at least 18 years of age?", "text"), "everywhere");
 });
 
 test("the agent answers per-company and per-application questions first; the rest wait for you", async t => {

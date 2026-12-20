@@ -61,9 +61,23 @@ const scopeLabel = (scope: Scope, target: Target): string =>
  * the posting asked for hold for one application; "why us" questions hold for one company,
  * or for one application when they are about the role. Everything else holds everywhere.
  */
-export function defaultScope(question: string): Scope {
+/**
+ * The pay you would want: a typed amount that depends on the job (its level, location, stated
+ * range). Your current pay, a currency picked from a list or a yes/no about a stated range is the
+ * same answer everywhere.
+ */
+const PAY = /\b(salary|salaries|compensation|remuneration|pay|wages?|rate|bonus|equity|ote|on.target earnings|earnings|income)\b/;
+const WANT = /\b(desired|desire|expect(ed|ing|ation|ations)?|target|requirements?|required|looking for|want|asking|minimum|seeking)\b/;
+const TYPED = new Set(["text", "textarea", "number"]);
+export function wantedPay(question: string): boolean {
+  const text = question.toLowerCase();
+  return PAY.test(text) && WANT.test(text) && !/\bcurrent(ly)?\b|\bpresent\b|\bprevious\b|\blast\b/.test(text);
+}
+
+export function defaultScope(question: string, answerType = "text"): Scope {
   const text = question.toLowerCase();
   if (/\b(phrase|keyword|key word|code ?word|secret word|passphrase)s?\b|\bcover letter\b/.test(text)) return "application";
+  if (TYPED.has(answerType) && wantedPay(question)) return "application";
   const motivation = /^\s*why\b|\bwhy (do|would|are|did) you\b|\bwhat (excites|interests|attracts|draws|motivates|appeals to) you\b|\bmotivat|\bwhat makes you (a )?(great|good|strong|ideal) (fit|candidate)\b/;
   if (!motivation.test(text)) return "everywhere";
   return /\b(role|position|job|opportunity|vacancy|team|posting)\b/.test(text) ? "application" : "company";
@@ -225,7 +239,7 @@ export class QuestionBank {
         return { question: this.get(Number(plain["id"]))!, created: false };
       }
     }
-    const scope = input.scope ?? defaultScope(question);
+    const scope = input.scope ?? defaultScope(question, answerType);
     if (!SCOPES.includes(scope)) throw new AppError("invalid_scope", "A scope is everywhere, company or application", 400);
     const time = new Date(this.now()).toISOString();
     const id = Number(this.db.prepare(`INSERT INTO questions(question,answer_type,options_json,match_key,answer_json,seen_in_json,created_at,updated_at,answered_at,scope)

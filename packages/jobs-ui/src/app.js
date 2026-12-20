@@ -444,8 +444,11 @@ async function applicationPage(id) {
         entry.kind === 'questions' && ownWaiting.length ? h('div', { class: 'card' },
           h('p', {}, 'For this application (it carries on by itself once they are in):'),
           ownWaiting.map(question => {
-            const amount = isAmount(question) && estimate?.suggestion ? estimate.suggestion : null;
-            const editor = answerEditor({ ...question, id: `own-${question.id}`, answer: amount === null ? null : String(amount) });
+            // The estimate is a base salary: a bonus or equity-only question gets the estimate to look at, not a pre-filled amount.
+            const base = !/\bbonus|\bequity\b/i.test(question.question) || /\b(base|total|salary)\b/i.test(question.question);
+            const amount = isAmount(question) && base && estimate?.suggestion ? estimate.suggestion : null;
+            const filled = amount === null ? null : /\bcurrenc/i.test(question.question) && question.answerType !== 'number' ? `${amount} USD` : String(amount);
+            const editor = answerEditor({ ...question, id: `own-${question.id}`, answer: filled });
             const kind = question.options.length ? `${question.answerType} · choose from ${question.options.length} (${question.options.slice(0, 3).join(', ')}${question.options.length > 3 ? ', …' : ''})` : question.answerType;
             return h('div', { class: 'scoped unanswered' }, h('div', {}, h('strong', {}, question.question), ' ', h('span', { class: 'muted' }, `· ${kind}`)),
               h('div', { class: 'muted' }, `Agent: ${question.entry.declined}`),
