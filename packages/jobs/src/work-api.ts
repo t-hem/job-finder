@@ -54,11 +54,11 @@ export function workRoutes(app: FastifyInstance, services: Services): void {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 2000) throw new AppError("invalid_request", "limit must be 1–2000", 400);
     const excluded = req.query.excluded === "1" || req.query.excluded === "true";
     const where: Record<string, string> = {
-      active: `a.state NOT IN(${sqlList(ENDED_STATES)}) AND a.state<>'held'`, held: "a.state='held'", submitted: "a.state='submitted'",
-      history: excluded ? "a.state IN('cancelled','excluded')" : "a.state='cancelled'", all: "1=1" };
+      active: `a.state NOT IN(${sqlList(ENDED_STATES)}) AND a.state NOT IN('held','board_off')`, held: "a.state='held'", submitted: "a.state='submitted'",
+      history: excluded ? "a.state IN('cancelled','board_off','excluded')" : "a.state IN('cancelled','board_off')", all: "1=1" };
     const clauses = [where[view]!], params: string[] = [];
     // How it ended: excluded by screening, or cancelled for one reason.
-    if (req.query.ended === "excluded") clauses.push("a.state='excluded'");
+    if (req.query.ended === "excluded" || req.query.ended === "board_off") { clauses.push("a.state=?"); params.push(req.query.ended); }
     else if (["posting_closed", "by_you", "duplicate"].includes(req.query.ended ?? "")) { clauses.push("a.state='cancelled' AND a.state_code=?"); params.push(req.query.ended!); }
     if (req.query.company?.trim()) { clauses.push("lower(j.company) LIKE ?"); params.push(`%${req.query.company.trim().toLowerCase()}%`); }
     if (req.query.role?.trim()) { clauses.push("lower(j.title) LIKE ?"); params.push(`%${req.query.role.trim().toLowerCase()}%`); }
@@ -74,7 +74,7 @@ export function workRoutes(app: FastifyInstance, services: Services): void {
     const items = rows.map(row => summary(db, engine, settings, String(row["id"])));
     const count = (clause: string) => Number((db.prepare(`SELECT count(*) AS n FROM applications a WHERE ${clause}`).get() as Row)["n"]);
     const counts = { active: count(where["active"]!), held: count("a.state='held'"), submitted: count("a.state='submitted'"),
-      history: count("a.state='cancelled'"), excluded: count("a.state='excluded'") };
+      history: count("a.state IN('cancelled','board_off')"), excluded: count("a.state='excluded'") };
     return { view, counts, total, needsYou: items.filter(item => item.needsYou).length, items };
   });
 
@@ -207,7 +207,7 @@ export function workRoutes(app: FastifyInstance, services: Services): void {
   app.post<{ Params: { id: string } }>("/api/work/:id/add-to-queue", async req => {
     const application = notSent(req.params.id, "added to the queue");
     if (application["state_code"] === "posting_closed") throw new AppError("posting_closed", "The job posting is no longer available", 409);
-    if (!["cancelled", "excluded", "held", "discovered"].includes(String(application["state"])))
+    if (!["cancelled", "excluded", "held", "discovered", "board_off"].includes(String(application["state"])))
       return { added: false, detail: "Already in the queue" };
     screening.requeue(String(application["job_id"]), store.current().revision);
     rebalanceNow(services);

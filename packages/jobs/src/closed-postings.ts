@@ -3,6 +3,7 @@ import { cancelCase, ENDED_STATES, POSTING_CLOSED, hasSend, sqlList } from "./ca
 import { event } from "./events.js";
 import type { Services } from "./services.js";
 import { rebalanceNow } from "./priority.js";
+import { enterStage } from "./history.js";
 
 /**
  * Closed postings. Discovery reads every posting on each board, every few hours, and a complete
@@ -21,7 +22,7 @@ export function closedPostingCases(db: DatabaseSync): { applicationId: string; c
       FROM job_aliases al LEFT JOIN second sc ON sc.source_id=al.source_id GROUP BY al.job_id)
     SELECT a.id AS applicationId, j.company, j.title FROM applications a JOIN jobs j ON j.id=a.job_id JOIN per_job p ON p.job_id=j.id
     WHERE p.scanned=p.sources AND j.last_seen_at < p.cutoff AND j.discovered_at < p.cutoff
-      AND a.state NOT IN(${sqlList(ENDED_STATES)})
+      AND a.state NOT IN(${sqlList(ENDED_STATES)}) AND a.state<>'board_off'
       AND NOT EXISTS (SELECT 1 FROM application_attempts t WHERE t.application_id=a.id AND t.state IN('submitted','submitting','unknown'))
     ORDER BY j.company, j.title`).all() as { applicationId: string; company: string; title: string }[];
 }
@@ -53,4 +54,36 @@ export function dailyClosedCheck(services: Pick<Services, "db" | "engine" | "scr
   if (!closedCheckDue(services.db, services.engine.now())) return;
   const { cancelled } = cancelClosedPostings(services);
   if (cancelled) console.log(`[closed postings] cancelled ${cancelled} case(s) whose posting is no longer available`);
+}
+
+/**
+ * Jobs whose boards are all switched off. A case not yet started is parked as "board switched
+ * off" (nothing can check its posting any more); when one of its boards is switched back on it is
+ * screened again and goes wherever that puts it (the queue, held, or excluded). Runs every cycle.
+ */
+export function syncSwitchedOffBoards(services: Pick<Services, "db" | "screening" | "store" | "engine">): { parked: number; unparked: number } {
+  const { db, screening, store, engine } = services;
+  const now = engine.now(), time = new Date(now).toISOString();
+  const parked = db.prepare(`SELECT a.id,(SELECT group_concat(DISTINCT s.id) FROM job_aliases al JOIN sources s ON s.id=al.source_id WHERE al.job_id=a.job_id) AS boards
+    FROM applications a WHERE a.state IN('discovered','captured','screened','held')
+      AND NOT EXISTS (SELECT 1 FROM stage_runs r WHERE r.application_id=a.id)
+      AND EXISTS (SELECT 1 FROM job_aliases al WHERE al.job_id=a.job_id)
+      AND NOT EXISTS (SELECT 1 FROM job_aliases al JOIN sources s ON s.id=al.source_id WHERE al.job_id=a.job_id AND s.enabled=1)`).all() as { id: string; boards: string }[];
+  for (const row of parked) {
+    const reason = `The board is switched off (${row.boards}); it is screened again when the board is switched back on`;
+    db.prepare("UPDATE applications SET state='board_off', state_code='board_off', state_reason=?, block_reason=NULL, updated_at=? WHERE id=?").run(reason, time, row.id);
+    enterStage(db, { applicationId: row.id, stage: "board_off", by: "system", detail: reason, at: now });
+  }
+  const back = db.prepare(`SELECT a.id,a.job_id FROM applications a WHERE a.state='board_off'
+    AND EXISTS (SELECT 1 FROM job_aliases al JOIN sources s ON s.id=al.source_id WHERE al.job_id=a.job_id AND s.enabled=1)`).all() as { id: string; job_id: string }[];
+  for (const row of back) {
+    db.prepare("UPDATE applications SET state='discovered', state_code=NULL, state_reason=NULL, updated_at=? WHERE id=?").run(time, row.id);
+    enterStage(db, { applicationId: row.id, stage: "new", by: "system", detail: "The board was switched back on: screened again", at: now });
+    screening.screenStored(row.job_id, { settingsRevision: store.current().revision });
+    // Your own "add to queue" still stands (screening does not overrule you).
+    const yours = db.prepare("SELECT decision FROM screening_decisions WHERE job_id=? AND actor='operator' ORDER BY created_at DESC, rowid DESC LIMIT 1").get(row.job_id) as { decision: string } | undefined;
+    if (yours?.decision === "eligible") db.prepare("UPDATE applications SET state='screened' WHERE id=? AND state='discovered'").run(row.id);
+  }
+  if (parked.length || back.length) event(db, "boards.synced", "system", "boards", { parked: parked.length, unparked: back.length }, now);
+  return { parked: parked.length, unparked: back.length };
 }

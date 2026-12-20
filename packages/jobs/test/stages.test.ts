@@ -742,3 +742,22 @@ test("a case in error waits on you; trying again fills the form again", async t 
   const row = db.prepare("SELECT state,current_stage,state_code FROM applications WHERE id=?").get(applicationId)!;
   assert.deepEqual([row["state"], row["current_stage"], row["state_code"]], ["review_required", "ready_to_prepare", null]);
 });
+
+test("a job whose boards are all switched off is parked, and screened again when one is switched back on", async t => {
+  const f = fixture(t, { applications: 2 });
+  const db = f.services.db;
+  f.services.sources.upsert({ id: "off-board", adapterId: "fixture", sourceKey: "off-board", config: { companyName: "Acme", boardId: "off" }, enabled: false });
+  const [parked, started] = f.applications.map(a => a.applicationId) as [string, string];
+  for (const id of [parked, started]) db.prepare("INSERT INTO job_aliases(id,job_id,source_id,external_id,original_url,discovered_at) VALUES(?,(SELECT job_id FROM applications WHERE id=?),?,?,?,?)").run(`alias-${id}`, id, "off-board", id.slice(0, 6), "u", "2026-01-01T00:00:00Z");
+  db.prepare("UPDATE applications SET state='screened'").run();
+  await f.tailor(1);
+  const { syncSwitchedOffBoards } = await import("../src/closed-postings.js");
+  assert.deepEqual(syncSwitchedOffBoards(f.services), { parked: 1, unparked: 0 }, "only a case not yet started is parked");
+  const state = (id: string) => String(db.prepare("SELECT state FROM applications WHERE id=?").get(id)!["state"]);
+  assert.equal(state(parked), "board_off");
+  assert.equal((await f.api("/api/work?view=history")).body.items[0].state, "board_off");
+  assert.ok(!(await f.api("/api/work")).body.items.some((item: { id: string }) => item.id === parked));
+  f.services.sources.upsert({ id: "off-board", adapterId: "fixture", sourceKey: "off-board", config: { companyName: "Acme", boardId: "off" }, enabled: true });
+  assert.deepEqual(syncSwitchedOffBoards(f.services), { parked: 0, unparked: 1 });
+  assert.equal(state(parked), "screened", "screened again: eligible, so back in the queue");
+});

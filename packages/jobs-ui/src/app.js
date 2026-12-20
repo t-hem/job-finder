@@ -171,8 +171,12 @@ const addToQueueButton = item => SENT.includes(item.state) ? h('span', { class: 
   : h('button', { title: 'Add it to the queue; it starts again from tailoring and stays in the queue past its company\'s limit',
     onclick: () => void act('Added to the queue', () => api(`/api/work/${item.id}/add-to-queue`, {})) }, 'Add to queue');
 /** How a case ended, in words. */
-const ENDED_AS = { posting_closed: 'Cancelled: posting no longer available', by_you: 'Cancelled by you', duplicate: 'Cancelled: same job', excluded: 'Excluded by screening' };
-const endedKey = item => item.state === 'excluded' ? 'excluded' : item.stateCode ?? 'by_you';
+const ENDED_AS = { posting_closed: 'Cancelled: posting no longer available', by_you: 'Cancelled by you', duplicate: 'Cancelled: same job', board_off: 'Board switched off', excluded: 'Excluded by screening' };
+const endedKey = item => item.state === 'excluded' ? 'excluded' : item.state === 'board_off' ? 'board_off' : item.stateCode ?? 'by_you';
+/** What a case that needs nothing from you is doing: an agent at work, or waiting in the queue for the background job. */
+const QUEUED = '__queued', WORKING = '__working', OTHER = '__other';
+const idleKind = item => item.waiting.length ? null : item.agent ? WORKING : STARTABLE.includes(item.state) ? QUEUED : OTHER;
+const IDLE_LABELS = { [WORKING]: 'An agent is working on it', [QUEUED]: 'In the queue: the background job starts it', [OTHER]: 'Something else (not waiting on me)' };
 const policyLabel = item => `résumé ${item.policies.resume} · application ${item.policies.application}`;
 
 function waitingLine(item) {
@@ -181,7 +185,8 @@ function waitingLine(item) {
   if (item.waiting.length) return item.waiting.map(entry => h('div', {}, pill(entry.kind.replace('-', ' '), entry.kind.startsWith('agent') ? 'bad' : 'warn'), ' ', entry.detail,
     entry.kind === 'questions' ? [' ', h('a', { href: '#/answers' }, 'Answer them')] : null,
     entry.kind === 'choose-kind' ? [' ', h('a', { href: `#/app/${item.id}` }, 'Choose one and press Start')] : null));
-  if (item.agent) return h('span', { class: 'muted' }, `agent ${item.agent.state}${item.agent.sessions ? ` · session ${item.agent.sessions}` : ''} · ${item.agent.toolCalls} tool calls`);
+  if (item.agent) return h('span', { class: 'muted' }, `An agent is working on it: ${item.agent.state}${item.agent.sessions ? ` · session ${item.agent.sessions}` : ''} · ${item.agent.toolCalls} tool calls`);
+  if (STARTABLE.includes(item.state)) return h('span', { class: 'muted' }, 'In the queue: the background job starts it (or press Start)');
   if (item.blockReason) return h('span', { class: 'muted' }, item.blockReason);
   return h('span', { class: 'muted' }, item.state);
 }
@@ -197,7 +202,6 @@ const WAITING_ORDER = Object.keys(WAITING_LABELS);
 const waitingLabel = entry => WAITING_LABELS[entry.kind] ?? entry.detail ?? entry.kind;
 const waitingRank = item => item.waiting.length
   ? Math.min(...item.waiting.map(entry => { const at = WAITING_ORDER.indexOf(entry.kind); return at < 0 ? WAITING_ORDER.length : at; })) : WAITING_ORDER.length + 1;
-const NOT_WAITING = '__none';
 const timeOf = value => typeof value === 'number' ? value : Date.parse(value) || 0;
 const SORTS = { company: item => item.company.toLowerCase(), role: item => item.title.toLowerCase(), stage: stageRank, waiting: waitingRank, updated: item => -timeOf(item.updatedAt),
   interview: item => item.interviewScheduled ? 0 : 1, stages: item => -Number(item.stages ?? 0), ended: item => ENDED_AS[endedKey(item)] ?? '' };
@@ -205,7 +209,9 @@ const order = (a, b) => typeof a === 'string' ? a.localeCompare(b) : a - b;
 /** Filters and sort order on each list, kept for this browser tab. */
 const LIST_DEFAULTS = { company: '', role: '', id: '', stage: '', waiting: '', duplicate: false, interview: '', ended: '', excluded: false, sort: null };
 const listStates = {};
-const listStateFor = view => listStates[view] ??= Object.assign({ ...LIST_DEFAULTS }, JSON.parse(sessionStorage.getItem(`jobs.list.${view}`) ?? (view === 'active' ? sessionStorage.getItem('jobs.list') : null) ?? '{}'));
+const listStateFor = view => listStates[view] ??= Object.assign({ ...LIST_DEFAULTS }, JSON.parse(sessionStorage.getItem(`jobs.list.${view}`) ?? (view === 'active' ? sessionStorage.getItem('jobs.list') : null) ?? '{}'),
+  // "Nothing" was split into what is happening instead.
+  view === 'active' && /"waiting":"__none"/.test(sessionStorage.getItem(`jobs.list.${view}`) ?? sessionStorage.getItem('jobs.list') ?? '') ? { waiting: '' } : {});
 const saveListState = view => sessionStorage.setItem(`jobs.list.${view}`, JSON.stringify(listStates[view]));
 const idMatches = (item, needle) => [item.id, item.jobId, ...(item.postingIds ?? [])].some(value => String(value ?? '').toLowerCase().includes(needle));
 const VIEW_TITLES = { active: 'Applications', held: 'Held', submitted: 'Submitted', history: 'History' };
@@ -236,7 +242,7 @@ async function workPage(view) {
       && (!role || item.title.toLowerCase().includes(role))
       && (!id || idMatches(item, id))
       && (view !== 'active' || !state.stage || item.stage?.stage === state.stage)
-      && (view !== 'active' || !state.waiting || (state.waiting === NOT_WAITING ? !item.waiting.length : item.waiting.some(entry => entry.kind === state.waiting)))
+      && (view !== 'active' || !state.waiting || (IDLE_LABELS[state.waiting] ? idleKind(item) === state.waiting : item.waiting.some(entry => entry.kind === state.waiting)))
       && (view !== 'active' || !state.duplicate || item.waiting.some(entry => entry.kind === 'possible-duplicate'))
       && (view !== 'submitted' || !state.interview || (state.interview === 'yes') === item.interviewScheduled)
       && (view !== 'history' || !state.ended || endedKey(item) === state.ended));
@@ -286,14 +292,14 @@ async function workPage(view) {
   const extras = [];
   if (view === 'active') {
     const stages = countBy(items, item => [item.stage?.stage ?? '']);
-    const waitingKinds = countBy(items, item => item.waiting.length ? [...new Set(item.waiting.map(entry => entry.kind))].filter(kind => kind !== 'possible-duplicate') : [NOT_WAITING]);
+    const waitingKinds = countBy(items, item => item.waiting.length ? [...new Set(item.waiting.map(entry => entry.kind))].filter(kind => kind !== 'possible-duplicate') : [idleKind(item)]);
     const kindLabels = new Map(items.flatMap(item => item.waiting.map(entry => [entry.kind, waitingLabel(entry)])));
-    const rank = kind => kind === NOT_WAITING ? 99 : WAITING_ORDER.indexOf(kind) >>> 0;
+    const rank = kind => IDLE_LABELS[kind] ? 90 + Object.keys(IDLE_LABELS).indexOf(kind) : WAITING_ORDER.indexOf(kind) >>> 0;
     extras.push(h('select', { onchange: e => set('stage', e.target.value) }, option('', 'Any stage', state.stage),
         [...stages.keys()].sort((a, b) => order(stageRank({ stage: { stage: a } }), stageRank({ stage: { stage: b } }))).map(stage => option(stage, `${stageName(stage || null)} (${stages.get(stage)})`, state.stage))),
       h('select', { onchange: e => set('waiting', e.target.value) }, option('', 'Waiting on anything', state.waiting),
         [...waitingKinds.keys()].sort((a, b) => order(rank(a), rank(b)))
-          .map(kind => option(kind, `${kind === NOT_WAITING ? 'Nothing (not waiting on me)' : kindLabels.get(kind)} (${waitingKinds.get(kind)})`, state.waiting))),
+          .map(kind => option(kind, `${IDLE_LABELS[kind] ?? kindLabels.get(kind)} (${waitingKinds.get(kind)})`, state.waiting))),
       h('label', { class: 'inline' }, h('input', { type: 'checkbox', checked: state.duplicate, onchange: e => set('duplicate', e.target.checked) }),
         `Possible duplicate (${items.filter(item => item.waiting.some(entry => entry.kind === 'possible-duplicate')).length})`));
   }
@@ -357,7 +363,7 @@ async function workPage(view) {
 
   return [title,
     view === 'held' ? h('p', { class: 'muted' }, `Eligible jobs past the per-company limit (${settings.value.perCompany ?? 3}; ${settings.value.perStaffingFirm ?? 25} for staffing firms), best first. Each moves into Applications when one ahead of it at the same company is cancelled, or now with Add to queue. A posting that is taken down is cancelled (checked daily at 4am). Change the limit in Settings.`) : null,
-    view === 'history' ? h('p', { class: 'muted' }, 'Cancelled cases, each with its reason. Jobs screening excluded are kept only so they are never screened again: show them with the box below.') : null,
+    view === 'history' ? h('p', { class: 'muted' }, 'Cancelled cases, each with its reason, and jobs parked because their board is switched off (screened again when it is switched back on). Jobs screening excluded are kept only so they are never screened again: show them with the box below.') : null,
     view === 'submitted' ? h('p', { class: 'muted' }, 'Sent applications. Add interview rounds on each one\'s page.') : null,
     view === 'active' && data.counts.held ? h('p', { class: 'muted' }, `${data.counts.held} more `, h('a', { href: '#/held' }, 'held'), ' behind the per-company limit.') : null,
     view === 'active' ? h('div', { class: 'row' },
@@ -576,13 +582,13 @@ async function applicationPage(id) {
 
   return [
     h('p', {}, item.state === 'submitted' ? h('a', { href: '#/submitted' }, '← Submitted') : item.state === 'held' ? h('a', { href: '#/held' }, '← Held')
-      : item.closed ? h('a', { href: '#/history' }, '← History') : h('a', { href: '#/' }, '← Applications')),
+      : item.closed || item.state === 'board_off' ? h('a', { href: '#/history' }, '← History') : h('a', { href: '#/' }, '← Applications')),
     h('h1', {}, `${item.company} — ${item.title}`),
     h('div', { class: 'row' }, pill(stageName(item.stage?.stage), item.needsYou ? 'warn' : ''), pill(item.state, item.state === 'error' ? 'bad' : ''),
       item.url ? h('a', { href: item.url, target: '_blank', rel: 'noopener noreferrer' }, 'Posting') : null,
       item.blockReason ? h('span', { class: 'muted' }, item.blockReason) : null,
       caseIds(item)),
-    item.closed && item.stateReason ? h('div', { class: 'row' }, pill(ENDED_AS[endedKey(item)] ?? item.state, item.stateCode === 'posting_closed' ? 'bad' : ''), h('span', { class: 'muted' }, item.stateReason)) : null,
+    (item.closed || item.state === 'board_off') && item.stateReason ? h('div', { class: 'row' }, pill(ENDED_AS[endedKey(item)] ?? item.state, item.stateCode === 'posting_closed' ? 'bad' : ''), h('span', { class: 'muted' }, item.stateReason)) : null,
     item.adapterTodo ? h('div', { class: 'row' }, pill('adapter todo', item.adapterTodo.unique ? 'warn' : ''), item.adapterTodo.note) : null,
     h('div', { class: 'row' },
       h('label', { class: 'inline' }, 'Résumé review ', policySelect('resume')),
@@ -600,7 +606,7 @@ async function applicationPage(id) {
         item.selectedResumeId ? 'Tailor again' : 'Start') : null,
       open && !SENT.includes(item.state) && item.attempt?.state !== 'unknown' ? h('button', { title: 'Don\'t apply: stops any work, cancels an unsent filled form and moves it to History with your reason (Add to queue undoes it)',
         onclick: () => { const reason = askCancelReason(); if (reason !== null) void act('Cancelled', () => cancelItem(item, reason)); } }, 'Cancel') : null,
-      (item.closed && item.state !== 'submitted') || item.state === 'held' ? addToQueueButton(item) : null),
+      (item.closed && item.state !== 'submitted') || ['held', 'board_off'].includes(item.state) ? addToQueueButton(item) : null),
 
     item.waiting.length ? h('div', { class: 'card attention' }, h('h3', {}, 'Waiting on you'),
       item.waiting.map(entry => h('div', { class: 'row' }, pill(entry.kind.replace('-', ' '), 'warn'), entry.detail,

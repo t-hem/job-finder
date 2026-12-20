@@ -10,11 +10,14 @@
  *   error      not ended: something went wrong that waits on you, with a reason (`state_code`:
  *              send_refused, outcome_unknown or terminal_failure). Each is logged as an error.
  *   held       not started: eligible, but behind its company's limit.
+ *   board_off  not started, parked: every board the job came from is switched off.
  * Everything else is in the queue or under way.
  */
 export const ENDED_STATES = ["submitted", "cancelled", "excluded"] as const;
 /** States that take no place in a company's limit: never started, or ended without a send. */
-export const UNSTARTED_STATES = ["discovered", "captured", "screened", "held"] as const;
+export const UNSTARTED_STATES = ["discovered", "captured", "screened", "held", "board_off"] as const;
+/** Not started, and parked: every board the job came from is switched off. Screened again when one is switched back on. */
+export const BOARD_OFF = "board_off";
 export const ENDED_UNSENT_STATES = ["cancelled", "excluded"] as const;
 export const POSTING_CLOSED = "Job posting no longer available";
 export type CancelCode = "posting_closed" | "by_you" | "duplicate";

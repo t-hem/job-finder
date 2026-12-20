@@ -60,7 +60,7 @@ export class Screening {
     const why = decision === "excluded" ? detail || "Excluded by screening" : decision === "skipped" ? reasons[0]?.detail ?? "Cancelled" : null;
     // An automatic pass only moves jobs not yet worked on; your own decision (a cancel, or adding
     // it to the queue) applies at any point short of a send. Sent applications are never reverted.
-    const movable = byYou ? ["discovered", "captured", "screened", "held", "excluded", "cancelled", "needs_input", "preparing", "review_required", "approved", "error"]
+    const movable = byYou ? ["discovered", "captured", "screened", "held", "board_off", "excluded", "cancelled", "needs_input", "preparing", "review_required", "approved", "error"]
       : ["discovered", "captured", "screened", "held", "excluded", "needs_input"];
     const before = this.db.prepare("SELECT id,state,current_stage FROM applications WHERE job_id=?").get(jobId) as Record<string, unknown> | undefined;
     // A new verdict clears the job's priority; the next rebalance ranks it again.
@@ -74,7 +74,7 @@ export class Screening {
     if (decision === "skipped" && after["state"] === "cancelled" && before?.["state"] !== "cancelled")
       enterStage(this.db, { applicationId: String(after["id"]), stage: "cancelled", by: code === "posting_closed" ? "posting check" : "you", detail: why ?? undefined, at: Date.parse(time) });
     // Back in the queue after being excluded or cancelled: say so, so the page never shows a stale ending.
-    if (decision === "eligible" && after["state"] === "screened" && ["excluded", "cancelled"].includes(String(before?.["state"] ?? "")))
+    if (decision === "eligible" && after["state"] === "screened" && ["excluded", "cancelled", "board_off"].includes(String(before?.["state"] ?? "")))
       enterStage(this.db, { applicationId: String(after["id"]), stage: "screened", by: byYou ? "you" : "screening",
         detail: byYou ? "Added to the queue by you" : `Back in the queue: ${detail}`.slice(0, 500), at: Date.parse(time) });
   }

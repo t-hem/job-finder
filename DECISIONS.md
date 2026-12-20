@@ -35,6 +35,11 @@ later decisions added.)
   every board it came from is cancelled, held ones included. Start (and Tailor again) also cancel
   a case whose page says the job is gone. A page that merely lacks the title is not taken as
   closed (it may be a reading problem); for Greenhouse jobs the board's own page is tried.
+- **Board switched off:** a case not yet started whose boards are all switched off is parked
+  (shown in History); when a board is switched back on it is screened again and goes wherever
+  that puts it. A case already under way stays where it is.
+- **Nothing on the main list is idle without saying why:** a case that needs nothing from you is
+  either being worked by an agent or waiting in the queue for the background job (5 every 30 min).
 - **Interviews** are kept on a submitted case: a time and a type each, notes optional. A round
   without both is refused, and only a round with both counts as an interview scheduled.
 
