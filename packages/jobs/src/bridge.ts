@@ -40,6 +40,9 @@ export const STAGE_TOOLS: Record<BridgeStage, BridgeTool[]> = {
       inputSchema: obj({ tags: { ...strings, description: "Only bullets carrying one of these tags" }, limit: { type: "integer", minimum: 1, maximum: 50 } }) },
     { name: "select_bullet", description: TOOLS["select_bullet"]!.description,
       inputSchema: obj({ sectionId: { type: "string", description: "Optional: the bullet's source decides its section" }, bulletId: { type: "string" } }, ["bulletId"]) },
+    { name: "find_skills", description: TOOLS["find_skills"]!.description, inputSchema: obj() },
+    { name: "select_skills", description: TOOLS["select_skills"]!.description,
+      inputSchema: obj({ skillIds: { ...strings, description: "Skill ids from find_skills, in the order to print them" } }, ["skillIds"]) },
     { name: "order_sections", description: TOOLS["order_sections"]!.description,
       inputSchema: obj({ order: { ...strings, description: "Every template section id exactly once" } }, ["order"]) },
     { name: "render_preview", description: TOOLS["render_preview"]!.description, inputSchema: obj() },
@@ -149,7 +152,7 @@ export class RunBridge {
     if (draft) return draft;
     if (!input.profileRevisionId || !input.templateRevisionId) throw new AppError("not_a_resume_stage", "This stage has no résumé draft");
     draft = new DraftState(this.deps.library, input.jobSnapshotId, input.profileRevisionId, input.templateRevisionId, input.target ?? undefined);
-    const replay = this.deps.db.prepare("SELECT tool_id,request_json FROM tool_events WHERE stage_run_id=? AND state='succeeded' AND tool_id IN('select_bullet','order_sections') ORDER BY sequence").all(runId);
+    const replay = this.deps.db.prepare("SELECT tool_id,request_json FROM tool_events WHERE stage_run_id=? AND state='succeeded' AND tool_id IN('select_bullet','select_skills','order_sections') ORDER BY sequence").all(runId);
     for (const row of replay) TOOLS[String(row["tool_id"])]!.run(draft, JSON.parse(String(row["request_json"])) as Record<string, unknown>);
     this.drafts.set(runId, draft);
     return draft;

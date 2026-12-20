@@ -4,7 +4,7 @@ import path from "node:path";
 import { transaction } from "./database.js";
 import { event } from "./events.js";
 import { AppError } from "./errors.js";
-import { validateBullets, validateProfileData, validateTemplateData, type BulletRevision, type Library } from "./library.js";
+import { validateBullets, validateProfileData, validateTemplateData, type BulletRevision, type Library, type SkillEntry } from "./library.js";
 
 /**
  * The career library as one editable JSON file beside the database: everything résumés are
@@ -30,10 +30,13 @@ export type LibraryFileStatus = {
 };
 
 type EditableBullet = { profileId?: string; bulletId: string; prose: string; tags: string[]; filters: Record<string, unknown>; evidence: unknown };
+/** A skill as the file lists it: like a bullet, top level, its profile named only when there are several. */
+type EditableSkill = { profileId?: string } & SkillEntry;
 export type EditableLibrary = {
   schemaVersion: 1;
   profiles: { profileId: string; data: unknown }[];
   bullets: EditableBullet[];
+  skills: EditableSkill[];
   templates: { templateId: string; data: unknown }[];
 };
 
@@ -78,7 +81,9 @@ export class LibraryFile {
     const several = latest.size > 1;
     return {
       schemaVersion: 1,
-      profiles: [...latest.values()].map(profile => ({ profileId: profile.profileId, data: profile.data })),
+      // Skills are stored on the profile but listed at the top level, like bullets.
+      profiles: [...latest.values()].map(profile => { const { skills: _skills, ...data } = profile.data; return { profileId: profile.profileId, data }; }),
+      skills: [...latest.values()].flatMap(profile => (profile.data.skills ?? []).map(skill => ({ ...(several ? { profileId: profile.profileId } : {}), ...skill }))),
       bullets: [...latest.values()].flatMap(profile => this.library.bullets(profile.id).map(bullet => ({
         ...(several ? { profileId: profile.profileId } : {}),
         bulletId: bullet.bulletId, prose: bullet.prose, tags: bullet.tags, filters: bullet.filters ?? {}, evidence: bullet.evidence ?? {} }))),
@@ -147,17 +152,33 @@ export class LibraryFile {
     // Profiles, validated as they would be stored. An export (with ids) is read too: its
     // bullets name a profile revision id rather than a profileId.
     const revisionToProfile = new Map<string, string>();
-    const profiles = new Map<string, ReturnType<typeof validateProfileData>>();
+    const rawProfiles = new Map<string, Record<string, unknown>>();
     list(value["profiles"], "profiles").forEach((entry, index) => {
       const item = record(entry, `profiles[${index}]`);
       const profileId = typeof item["profileId"] === "string" && item["profileId"].trim() ? item["profileId"].trim() : "";
       if (!profileId) throw new AppError("invalid_library_file", `profiles[${index}] needs a profileId`);
-      if (profiles.has(profileId)) throw new AppError("invalid_library_file", `Profile ${profileId} is listed twice`);
-      profiles.set(profileId, validateProfileData(item["data"]));
+      if (rawProfiles.has(profileId)) throw new AppError("invalid_library_file", `Profile ${profileId} is listed twice`);
+      rawProfiles.set(profileId, record(item["data"], `profiles[${index}].data`));
       if (typeof item["id"] === "string") revisionToProfile.set(item["id"], profileId);
     });
-    if (!profiles.size) throw new AppError("invalid_library_file", "The file needs at least one profile");
-    const only = profiles.size === 1 ? [...profiles.keys()][0]! : null;
+    if (!rawProfiles.size) throw new AppError("invalid_library_file", "The file needs at least one profile");
+    const only = rawProfiles.size === 1 ? [...rawProfiles.keys()][0]! : null;
+    // Top-level skills join their profile's data (a file without them keeps any the profile data lists itself, as an export does).
+    const skillsByProfile = new Map<string, unknown[]>();
+    if (value["skills"] !== undefined) {
+      for (const profileId of rawProfiles.keys()) skillsByProfile.set(profileId, []);
+      list(value["skills"], "skills").forEach((entry, index) => {
+        const { profileId: named, ...skill } = record(entry, `skills[${index}]`);
+        const profileId = typeof named === "string" ? named : only;
+        if (!profileId || !rawProfiles.has(profileId)) throw new AppError("invalid_library_file", `skills[${index}] (${String(skill["name"] ?? "?")}) needs the profileId of a profile in the file`);
+        skillsByProfile.get(profileId)!.push(skill);
+      });
+    }
+    const profiles = new Map<string, ReturnType<typeof validateProfileData>>();
+    for (const [profileId, data] of rawProfiles) {
+      const skills = skillsByProfile.get(profileId);
+      profiles.set(profileId, validateProfileData(skills === undefined ? data : { ...data, skills: skills.length ? skills : undefined }));
+    }
     const bulletsByProfile = new Map<string, unknown[]>();
     list(value["bullets"], "bullets").forEach((entry, index) => {
       const item = record(entry, `bullets[${index}]`);

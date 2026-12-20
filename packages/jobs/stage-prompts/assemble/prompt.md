@@ -5,7 +5,7 @@ name: Assemble résumé
 description: Selects approved bullets into a base template for a posting. The model is a placeholder.
 harness: pi
 model: openrouter/deepseek/deepseek-v4.1-flash
-tools: [list_templates, find_bullets, select_bullet, order_sections, render_preview, finalize_resume]
+tools: [list_templates, find_bullets, select_bullet, find_skills, select_skills, order_sections, render_preview, finalize_resume]
 skills: [bullet-selection]
 permissions:
   canSelectTemplates: false
@@ -42,9 +42,17 @@ Procedure:
    group's bullet that best explains its relevance to the posting first, then the specific
    contributions and results. Employers are listed newest first and projects by relevance;
    you do not need to order those.
-4. Leave the section order as the template sets it. Call `order_sections` only if the order
+4. Call `find_skills`. It lists only the skills the operator approved for this target, most
+   relevant first, with where the posting names each one and which eligible bullets or projects
+   show it. Call `select_skills` with the ones that fit this posting, most relevant first within
+   each category: they print as one line per category (Languages, Frameworks & APIs, AI &
+   Infrastructure, Databases & Tools). A term in the posting is not a skill unless it is in this
+   list; never try to add one. Prefer skills the posting names or your selected bullets show;
+   keep each line short. If you skip this step, skills are chosen automatically. If
+   `find_skills` returns none, this résumé prints its fixed skills line; skip this step.
+5. Leave the section order as the template sets it. Call `order_sections` only if the order
    is clearly wrong for this posting.
-5. Call `render_preview` to check the result; its `short` lists any employer or project still
+6. Call `render_preview` to check the result; its `short` lists any employer or project still
    under its minimum.
-6. Call `finalize_resume`. It submits the draft as the run's result; if it reports a
+7. Call `finalize_resume`. It submits the draft as the run's result; if it reports a
    problem, fix the draft and call it again.

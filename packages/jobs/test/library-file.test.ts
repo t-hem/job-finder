@@ -36,7 +36,7 @@ test("without a file one is written from the library, in an editable form withou
   const { file, read, dir } = fixture(t);
   assert.equal(file.sync().state, "synced");
   const written = read();
-  assert.deepEqual(Object.keys(written), ["schemaVersion", "profiles", "bullets", "templates"]);
+  assert.deepEqual(Object.keys(written), ["schemaVersion", "profiles", "skills", "bullets", "templates"]);
   assert.equal(written.profiles[0].profileId, "primary");
   assert.equal(written.profiles[0].data.facts[0].value, "Engineer building LLM systems.");
   assert.equal(written.profiles[0].id, undefined);

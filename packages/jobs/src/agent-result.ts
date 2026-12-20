@@ -138,10 +138,23 @@ export function validateAgentResult(value: unknown, context: AgentResultContext)
     if (unapplied.length) throw invalid(`Declared edits were not applied: ${unapplied.map(edit => edit.bulletId).join(", ")}`);
   }
 
+  // Skills: the ids the draft chose (an edit pass keeps the assembled ones); each is checked
+  // against the library when the résumé is rebuilt, and absent means chosen automatically.
+  const skillSource = context.stage === "assemble" ? structured["skillSelection"] : context.parent?.structured.skillSelection;
+  let skills: string[] | undefined;
+  if (skillSource !== undefined && skillSource !== null) {
+    if (!isRecord(skillSource) || !Array.isArray(skillSource["skillIds"]) || !(skillSource["skillIds"] as unknown[]).every(id => typeof id === "string")) throw invalid("Agent skillSelection is malformed");
+    if (String(skillSource["profileRevisionId"]) !== context.profile.id) throw invalid("Agent skills come from another profile revision");
+    skills = skillSource["skillIds"] as string[];
+  }
+  if (context.stage === "edit" && JSON.stringify(structured["skillSelection"] ?? null) !== JSON.stringify(context.parent?.structured.skillSelection ?? null))
+    throw unsupported("The edit pass must keep the assembled skills");
+
   // Everything else is derived from the profile and template, never from the model.
   const baseline = buildStructured({
     jobSnapshotId: context.jobSnapshotId, profile: context.profile, template: context.template, bullets: context.bullets,
     title: context.job.title, descriptionText: context.job.descriptionText, target, pick: section => placement.get(section.id) ?? [], overrides,
+    ...(skills ? { skills } : {}),
   });
   const bulletIds = new Set(bulletSections.map(section => section.id));
   const heading = structured["heading"] as Record<string, unknown>;

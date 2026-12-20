@@ -128,6 +128,9 @@ export function resumeHtml(resume: StructuredResume): string {
         body.push(`<li>${escape(item.text)}</li>`);
       });
       if (open) body.push("</ul>");
+    } else if (section.skills) {
+      // Chosen skills: one compact line per category, the category in bold.
+      blocks.push(`<div class="skills">${section.skills.map(line => `<p><strong>${escape(line.category)}:</strong> ${escape(line.names.join(", "))}</p>`).join("")}</div>`);
     } else if (section.lines.length === 1 && !section.lines[0]!.includes(" | ")) {
       blocks.push(`<p>${escape(section.lines[0]!)}</p>`);
     } else if (section.lines.every(line => line.includes(" | ") || DATE.test(line))) {
@@ -169,6 +172,7 @@ p { margin: 0 0 3pt; }
 .entry.org { margin-top: 0; }
 .when.link { font-size: 9pt; color: #1f3a5f; }
 a { color: inherit; text-decoration: none; }
+.skills p { margin: 0 0 1.5pt; }
 .keep { break-inside: avoid; page-break-inside: avoid; }
 .keep ul { margin-bottom: 0; }
 ul.more { margin-top: 0; }

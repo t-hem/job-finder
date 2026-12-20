@@ -3,6 +3,9 @@ import { AppError } from "./errors.js";
 import type { Services } from "./services.js";
 import { lineDiff } from "./stages.js";
 import { bulletMeta, eligibility, READINESS, templateTarget } from "./eligibility.js";
+import { reviewSkill, SKILL_CATEGORIES } from "./library.js";
+import { skillEligibility } from "./skills.js";
+import { containsTerm } from "./terms.js";
 import { buildStructured, renderText, type StructuredResume } from "./resume.js";
 import type { AgentEdit } from "./agent-result.js";
 
@@ -20,8 +23,24 @@ export function libraryRoutes(app: FastifyInstance, { library, libraryFile, rend
     // Each bullet with its source and, per target, whether it may be used and why not.
     const bullets = (latest ? library.bullets(latest.id) : []).map(bullet => ({ ...bullet, source: bulletMeta(bullet).source,
       eligibility: Object.fromEntries(targets.map(target => { const verdict = eligibility(bullet, target); return [target, verdict.eligible ? null : verdict.reason]; })) }));
-    return { profiles, templates: templates.map(template => ({ ...template, target: templateTarget(template) })), bullets, summary, readiness: READINESS, pdfRendering: false,
-      file: libraryFile.status() };
+    // Each skill with, per target, whether it may be printed and why not.
+    const skills = (latest?.data.skills ?? []).map(skill => ({ ...skill,
+      eligibility: Object.fromEntries(targets.map(target => { const verdict = skillEligibility(skill, target); return [target, verdict.eligible ? null : verdict.reason]; })) }));
+    // Hints: bullet tags and project technologies no skill names yet. Only suggestions for you to review; never printed as they are.
+    const named = (term: string) => (latest?.data.skills ?? []).some(skill => [skill.name, ...skill.aliases].some(name => name.toLowerCase() === term.toLowerCase() || containsTerm(name.toLowerCase(), term.toLowerCase())));
+    const hintCounts = new Map<string, { term: string; from: Set<string> }>();
+    for (const bullet of bullets) for (const tag of bullet.tags) {
+      const key = tag.toLowerCase(); if (named(tag)) continue;
+      const entry = hintCounts.get(key) ?? { term: tag, from: new Set<string>() }; entry.from.add(bullet.bulletId); hintCounts.set(key, entry);
+    }
+    for (const project of latest?.data.projects ?? []) for (const tech of project.technologies) {
+      const key = tech.toLowerCase(); if (named(tech)) continue;
+      const entry = hintCounts.get(key) ?? { term: tech, from: new Set<string>() }; entry.from.add(`project ${project.name}`); hintCounts.set(key, entry);
+    }
+    const skillHints = [...hintCounts.values()].map(entry => ({ term: entry.term, from: [...entry.from].slice(0, 5), count: entry.from.size }))
+      .sort((a, b) => b.count - a.count || a.term.localeCompare(b.term)).slice(0, 40);
+    return { profiles, templates: templates.map(template => ({ ...template, target: templateTarget(template) })), bullets, skills, skillHints, skillCategories: SKILL_CATEGORIES,
+      summary, readiness: READINESS, pdfRendering: false, file: libraryFile.status() };
   });
   /** Re-reads the career library file now (it is also watched). */
   app.post("/api/library/file/sync", async () => libraryFile.sync({ force: true }));
@@ -33,6 +52,20 @@ export function libraryRoutes(app: FastifyInstance, { library, libraryFile, rend
       profileRevisionId: { type: "string", minLength: 1 }, bulletId: { type: "string", minLength: 1 }, interviewReadiness: { type: "string" },
       targets: { type: "array", minItems: 1, items: { type: "string", pattern: "^[a-z0-9-]+$" } } } } },
   }, async req => thenWrite(library.setEligibility(req.body)));
+  /** Your review of one skill (approve, readiness, targets, category), or a new suggestion; each a new profile revision. */
+  app.post<{ Body: { profileId: string; skillId?: string; status?: "approved" | "suggested"; interviewReadiness?: string; targets?: string[]; category?: string;
+    suggest?: { name: string; category: string; evidence?: string } } }>("/api/library/skills/review", {
+    schema: { body: { type: "object", additionalProperties: false, required: ["profileId"], minProperties: 2, properties: {
+      profileId: { type: "string", minLength: 1 }, skillId: { type: "string", minLength: 1 }, status: { enum: ["approved", "suggested"] },
+      interviewReadiness: { type: "string" }, targets: { type: "array", items: { type: "string", pattern: "^[a-z0-9-]+$" } }, category: { type: "string", minLength: 1, maxLength: 40 },
+      suggest: { type: "object", additionalProperties: false, required: ["name", "category"], properties: { name: { type: "string", minLength: 1, maxLength: 80 },
+        category: { type: "string", minLength: 1, maxLength: 40 }, evidence: { type: "string", maxLength: 500 } } } } } },
+  }, async req => {
+    const { profileId, suggest, skillId, ...change } = req.body;
+    if (suggest) return thenWrite(reviewSkill(library, profileId, { suggest }));
+    if (!skillId) throw new AppError("invalid_skill", "Name the skill to review, or suggest a new one");
+    return thenWrite(reviewSkill(library, profileId, { skillId, ...change }));
+  });
   app.put<{ Body: { profileId: string; data: unknown; evidence?: unknown; carryBullets?: boolean } }>("/api/library/profile", {
     schema: { body: { type: "object", additionalProperties: false, required: ["profileId", "data"],
       properties: { profileId: { type: "string", minLength: 1, maxLength: 100 }, data: { type: "object" }, evidence: {}, carryBullets: { type: "boolean" } } } },

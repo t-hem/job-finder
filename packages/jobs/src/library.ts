@@ -27,7 +27,21 @@ export type ProfileData = {
   experience?: ExperienceEntry[];
   /** Independent projects' public details: the approved name, a short description, technologies, a public link, a status. */
   projects?: ProjectEntry[];
+  /**
+   * Your technical skills, one entry each, for a résumé's skills lines (see SkillEntry). A
+   * target with no eligible entry keeps printing its `skills_<target>` fact instead.
+   */
+  skills?: SkillEntry[];
 };
+/**
+ * One skill you can claim. Eligible for a résumé only when `status` is approved (a suggestion
+ * waits for your review), `interviewReadiness` is ready and the résumé's target is listed.
+ * `aliases` are other ways a posting may name it, for matching only; they are never printed.
+ */
+export type SkillEntry = { skillId: string; name: string; category: string; targets: string[]; interviewReadiness: string | null;
+  aliases: string[]; status: "approved" | "suggested"; evidence: string | null };
+/** The usual skill categories, printed in this order; any other category follows them. */
+export const SKILL_CATEGORIES = ["Languages", "Frameworks & APIs", "AI & Infrastructure", "Databases & Tools"] as const;
 export type ExperiencePosition = { title: string; start: string | null; end: string | null };
 export type ExperienceEntry = { id: string; employer: string; location: string | null; matches: string[]; positions: ExperiencePosition[]; context: string | null };
 export type ProjectEntry = { id: string; name: string; summary: string | null; technologies: string[]; link: string | null; status: string | null };
@@ -78,6 +92,7 @@ export function validateProfileData(input: unknown): ProfileData {
   };
   const experience = validateExperience(value["experience"]);
   const projects = validateProjects(value["projects"]);
+  const skills = validateSkills(value["skills"]);
   return {
     contact: { name, email: clean(contact["email"], 320), phone: clean(contact["phone"], 64), location: clean(contact["location"], 200), links },
     summary: clean(value["summary"], 4000),
@@ -86,7 +101,39 @@ export function validateProfileData(input: unknown): ProfileData {
     // Left out when absent, so a profile without it reads exactly as before.
     ...(experience ? { experience } : {}),
     ...(projects ? { projects } : {}),
+    ...(skills ? { skills } : {}),
   };
+}
+
+/** Skills as stored: ids unique, names unique ignoring case, readiness one of READINESS. */
+export function validateSkills(input: unknown): SkillEntry[] | null {
+  if (input === undefined || input === null) return null;
+  if (!Array.isArray(input)) throw new AppError("invalid_profile", "skills must be a list");
+  const ids = new Set<string>(), names = new Map<string, string>();
+  return input.map((entry, index): SkillEntry => {
+    const value = asRecord(entry), at = `skills[${index}]`;
+    const name = clean(value["name"], 80);
+    if (!name) throw new AppError("invalid_profile", `${at} needs a name`);
+    const skillId = value["skillId"] === undefined ? slugOf(name) : clean(value["skillId"], 64);
+    if (!skillId || !ID.test(skillId)) throw new AppError("invalid_profile", `${at}.skillId must be a lowercase slug`);
+    if (ids.has(skillId)) throw new AppError("invalid_profile", `Skill id ${skillId} is used twice`);
+    ids.add(skillId);
+    const key = name.toLowerCase();
+    if (names.has(key)) throw new AppError("invalid_profile", `Skill ${name} is listed twice (${names.get(key)} and ${skillId})`);
+    names.set(key, skillId);
+    const category = clean(value["category"], 40);
+    if (!category) throw new AppError("invalid_profile", `${at} (${name}) needs a category`);
+    const strings = (raw: unknown, field: string, max: number): string[] => raw === undefined || raw === null ? [] : Array.isArray(raw)
+      ? raw.map(item => clean(item, max)).filter((item): item is string => Boolean(item))
+      : (() => { throw new AppError("invalid_profile", `${at}.${field} must be a list`); })();
+    const targets = strings(value["targets"], "targets", 40);
+    if (targets.some(target => !/^[a-z0-9-]+$/.test(target))) throw new AppError("invalid_profile", `${at}.targets must be lowercase target names`);
+    const readiness = value["interviewReadiness"] === undefined || value["interviewReadiness"] === null ? null : clean(value["interviewReadiness"], 40);
+    if (readiness !== null && !(READINESS as readonly string[]).includes(readiness)) throw new AppError("invalid_profile", `${at}.interviewReadiness must be one of ${READINESS.join(", ")}`);
+    const status = value["status"] === undefined ? "approved" : value["status"];
+    if (status !== "approved" && status !== "suggested") throw new AppError("invalid_profile", `${at}.status must be approved or suggested`);
+    return { skillId, name, category, targets, interviewReadiness: readiness, aliases: strings(value["aliases"], "aliases", 80), status, evidence: clean(value["evidence"], 500) };
+  });
 }
 
 export const slugOf = (name: string): string => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
@@ -418,6 +465,26 @@ export class Library {
       bullets: [{ bulletId: current.bulletId, prose: current.prose, tags: current.tags, filters, evidence: current.evidence }] });
     return created!;
   }
+}
+
+export type SkillReview = { skillId: string; status?: "approved" | "suggested"; interviewReadiness?: string; targets?: string[]; category?: string };
+
+/** Changes one skill, or adds a suggestion, as a new profile revision (its bullets carried forward). */
+export function reviewSkill(library: Library, profileId: string, change: SkillReview | { suggest: { name: string; category: string; evidence?: string } }): ProfileRevision {
+  const current = library.latestProfile(profileId);
+  if (!current) throw new AppError("profile_missing", `No profile ${profileId}`, 404);
+  const skills = [...(current.data.skills ?? [])];
+  if ("suggest" in change) {
+    // A suggestion is not usable until you approve it, set it ready and pick its targets.
+    skills.push({ skillId: slugOf(change.suggest.name), name: change.suggest.name, category: change.suggest.category, targets: [], interviewReadiness: null,
+      aliases: [], status: "suggested", evidence: change.suggest.evidence ?? null });
+  } else {
+    const index = skills.findIndex(skill => skill.skillId === change.skillId);
+    if (index < 0) throw new AppError("unknown_skill", `Skill ${change.skillId} is not in ${profileId}`, 404);
+    skills[index] = { ...skills[index]!, ...(change.status ? { status: change.status } : {}), ...(change.interviewReadiness !== undefined ? { interviewReadiness: change.interviewReadiness } : {}),
+      ...(change.targets ? { targets: change.targets } : {}), ...(change.category ? { category: change.category } : {}) };
+  }
+  return library.addProfile({ profileId, data: { ...current.data, skills }, evidence: { source: "operator", skill: "suggest" in change ? change.suggest.name : change.skillId }, carryBullets: true });
 }
 
 export type ImportSummary = {

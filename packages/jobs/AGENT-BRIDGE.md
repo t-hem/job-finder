@@ -55,13 +55,14 @@ or a poll loop per agent.
 
 | Stage | Tools |
 |---|---|
-| assemble | `get_task`, `list_templates`, `find_bullets`, `select_bullet`, `order_sections`, `render_preview`, **`finalize_resume`** |
+| assemble | `get_task`, `list_templates`, `find_bullets`, `select_bullet`, `find_skills`, `select_skills`, `order_sections`, `render_preview`, **`finalize_resume`** |
 | edit | `get_task`, **`get_assembled_resume`**, **`submit_edits`** |
 
 The assemble stage's target and template are pinned before it starts: `list_templates` shows
 them, `find_bullets` offers only bullets eligible for the target (with source, evidence and
 whether figures are approximate), and `select_bullet` refuses any other by id or a bullet
-already used. The edit stage's `get_assembled_resume` gives each bullet's evidence too; its
+already used. `find_skills` offers only skills you approved, marked ready and cleared for the
+target, ranked by the posting; `select_skills` refuses any other. The edit stage's `get_assembled_resume` gives each bullet's evidence too; its
 rewrites are checked as described in the jobs README.
 | answer | `get_task`, **`submit_answers`** (every question answered or declined; it stores the answers per company or application, and the worker then prepares the application again) |
 

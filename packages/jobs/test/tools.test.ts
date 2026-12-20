@@ -49,7 +49,7 @@ function fixture(t: TestContext) {
 test("scoped tools only allow choosing among validated revisions and bounded layout", (t) => {
   const { library, snapshotId, profile, template } = fixture(t);
   const draft = new DraftState(library, snapshotId, profile.id, template.id);
-  assert.deepEqual(toolIds(), ["finalize_resume", "find_bullets", "list_templates", "order_sections", "render_preview", "select_bullet"]);
+  assert.deepEqual(toolIds(), ["finalize_resume", "find_bullets", "find_skills", "list_templates", "order_sections", "render_preview", "select_bullet", "select_skills"]);
 
   const templates = runTool(draft, "list_templates") as { pinned: { templateId: string; target: string | null } };
   assert.deepEqual([templates.pinned.templateId, templates.pinned.target], ["base", null], "a legacy template without a target");

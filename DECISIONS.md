@@ -125,3 +125,22 @@ later decisions added.)
 - When the reader changes (`PAY_READER_VERSION`), the pay cache is read again and each job the
   filter screened last gets a new screening row where only its pay reason changed (history kept,
   no case moved; a verdict that would change is left for a rescreen of its source).
+
+## Skills chosen per posting from a reviewed catalog (2026-12-20)
+
+- Skills live in the career library like bullets: a top-level `skills` list in
+  `career-library.json` (stored on the profile, so every change is a profile revision), each with
+  a name, a category, targets, interview readiness, optional matching aliases and a status
+  (`approved`, or `suggested` for the operator to review). Only approved, ready skills cleared for
+  the résumé's target can be printed.
+- The assembly agent picks and orders them with `find_skills` / `select_skills`; without a choice
+  they are picked automatically: per category, those the posting names (by name or alias) first,
+  then those eligible bullets or project technologies show, a few others only to fill a short line.
+  Posting terms, tags and technologies only rank skills already approved; the Library page lists
+  unnamed tags and technologies as hints that can become suggestions, never as printed skills.
+- They print as one line per category (Languages, Frameworks & APIs, AI & Infrastructure,
+  Databases & Tools; other categories after), empty ones hidden. The résumé records the skill ids
+  and profile revision (`skillSelection`), so it rebuilds the same; an edit pass keeps them; a
+  skill withdrawn later blocks approval like a withdrawn bullet.
+- A target with no eligible skill keeps printing its `skills_<target>` fact (Pega résumés now).
+

@@ -1092,6 +1092,31 @@ async function libraryPage() {
       h('td', {}, readiness), h('td', {}, boxes));
   };
 
+  // Skills: like bullets, usable only when approved, ready and ticked for the kind of résumé.
+  const reviewSkill = (skill, change, message = 'Skill saved as a new profile revision') => act(message, () =>
+    api('/api/library/skills/review', { profileId: profile.profileId, skillId: skill.skillId, ...change }));
+  const skillRow = skill => {
+    const readiness = h('select', { onchange: () => void reviewSkill(skill, { interviewReadiness: readiness.value }) },
+      (skill.interviewReadiness ? [] : ['']).concat(data.readiness).map(value => h('option', { value, selected: (skill.interviewReadiness ?? '') === value }, value || '— not classified —')));
+    const boxes = targets.map(target => {
+      const box = h('input', { type: 'checkbox', checked: skill.targets.includes(target), onchange: () =>
+        void reviewSkill(skill, { targets: targets.filter(t => (t === target ? box.checked : skill.targets.includes(t))) }) });
+      const reason = skill.eligibility[target];
+      return h('label', { class: 'inline', title: reason ?? 'usable' }, box, target, reason ? '' : ' ✓');
+    });
+    return h('tr', { class: skill.status === 'suggested' ? 'needs-you' : '' },
+      h('td', {}, skill.name, h('div', { class: 'muted' }, skill.skillId), skill.aliases.length ? h('div', { class: 'muted' }, `also: ${skill.aliases.join(', ')}`) : null),
+      h('td', {}, skill.category),
+      h('td', {}, skill.status === 'suggested' ? [pill('suggestion', 'warn'), ' ', h('button', { onclick: () => void reviewSkill(skill, { status: 'approved' }, 'Skill approved') }, 'Approve')] : pill('approved', 'good'),
+        skill.evidence ? h('div', { class: 'muted' }, skill.evidence) : null),
+      h('td', {}, readiness), h('td', {}, boxes));
+  };
+  const suggestSkill = (name, from = '') => {
+    const category = prompt(`Category for ${name}? (${data.skillCategories.join(', ')})`, data.skillCategories[0]);
+    if (!category) return;
+    void act(`${name} added as a suggestion to review`, () => api('/api/library/skills/review', { profileId: profile.profileId, suggest: { name, category, ...(from ? { evidence: from } : {}) } }));
+  };
+
   return [
     h('h1', {}, 'Library'),
     h('p', { class: 'muted' }, `${data.profiles.length} profile(s), ${data.bullets.length} bullet(s), ${data.templates.length} template(s). Every change is a new revision; résumés already made keep the revisions they used.`),
@@ -1116,6 +1141,13 @@ async function libraryPage() {
     h('h2', {}, 'Bullets'),
     h('p', { class: 'muted' }, 'Only "ready" bullets are used, and only in the kinds of résumé ticked. Changing either makes a new revision of the bullet; a résumé that used a bullet you withdraw can no longer be approved or sent.'),
     table(['Bullet', 'Text', 'Readiness', 'Usable in'], data.bullets.map(bulletRow)),
+    h('h2', {}, 'Skills'),
+    h('p', { class: 'muted' }, 'Each résumé prints the skills chosen for its posting, one line per category. Only approved, "ready" skills ticked for that kind of résumé can be chosen; a kind with none keeps printing its fixed skills fact. Edit names, categories and aliases in the library file (the top-level "skills" list), like bullets.'),
+    (data.skills ?? []).length ? table(['Skill', 'Category', 'Status', 'Readiness', 'Usable in'], data.skills.map(skillRow)) : h('p', { class: 'empty' }, 'No skills yet: add them to the library file\'s "skills" list.'),
+    profile && (data.skillHints ?? []).length ? h('details', {}, h('summary', {}, `Possible skills (${data.skillHints.length}): bullet tags and project technologies no skill names yet`),
+      h('p', { class: 'muted' }, 'Hints only: nothing here is printed. Add one as a suggestion, then approve it, set it ready and tick where it may be used.'),
+      table(['Term', 'Seen in', ''], data.skillHints.map(hint => h('tr', {}, h('td', {}, hint.term), h('td', { class: 'muted' }, hint.from.join(', ')),
+        h('td', {}, h('button', { onclick: () => suggestSkill(hint.term, `Seen in ${hint.from.join(', ')}`) }, 'Suggest')))))) : null,
     h('h2', {}, 'Profile'), profileEditor,
     h('div', { class: 'row' }, h('button', { class: 'primary', onclick: () => void act('Profile saved', () => api('/api/library/profile', { profileId: profile?.profileId ?? 'primary', data: parse(profileEditor), carryBullets: true }, 'PUT')) }, 'Save profile')),
     h('h2', {}, 'Bullets (raw)'), bulletsEditor,

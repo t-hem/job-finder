@@ -2,6 +2,7 @@ import { AppError } from "./errors.js";
 import { Library, type BulletRevision, type ProfileRevision, type TemplateRevision, type TemplateSection } from "./library.js";
 import { autoPick, autoPlan, buildStructured, destinationOf, groupCounts, groupShortfall, MAX_GROUP_BULLETS, MIN_GROUP_BULLETS, routedTemplate, rankBullets, renderText, templateBudget, type ResumeSection, type SelectedBullet, type StructuredResume } from "./resume.js";
 import { bulletMeta, eligibility, eligibleFor, templateTarget } from "./eligibility.js";
+import { checkSkillSelection, eligibleSkills, evidenceBullets, isSkillsSection, MAX_SKILLS, MAX_SKILLS_PER_CATEGORY, rankSkills, skillLines } from "./skills.js";
 
 type BulletSection = Extract<TemplateSection, { type: "bullets" }>;
 
@@ -20,6 +21,8 @@ export class DraftState {
 
   private readonly selection = new Map<string, string[]>();
   private sectionOrder: string[];
+  /** The skills chosen with select_skills, in order; undefined: chosen automatically for the posting. */
+  private skillIds: string[] | undefined;
 
   constructor(readonly library: Library, readonly jobSnapshotId: string, profileRevisionId: string, templateRevisionId: string, target?: string | null) {
     const snapshot = library.db.prepare("SELECT s.description_text,j.title FROM job_snapshots s JOIN jobs j ON j.id=s.job_id WHERE s.id=?").get(jobSnapshotId) as Record<string, unknown> | undefined;
@@ -102,6 +105,21 @@ export class DraftState {
     this.selection.set(sectionId, [...ids, bullet.id]);
     return this.selectionFor(sectionId);
   }
+  /** Skills this draft may print: your approved, ready skills cleared for the target, most relevant to the posting first. */
+  skillPool() {
+    return rankSkills(eligibleSkills(this.profile.data, this.target), { title: this.jobTitle, descriptionText: this.descriptionText },
+      { bullets: evidenceBullets(this.bullets, this.target), projects: this.profile.data.projects });
+  }
+  /** Whether the template prints skills from the library (it has a skills section and the target has eligible skills). */
+  choosesSkills(): boolean { return eligibleSkills(this.profile.data, this.target).length > 0 && this.template.data.sections.some(isSkillsSection); }
+  chosenSkills(): string[] | undefined { return this.skillIds ? [...this.skillIds] : undefined; }
+  selectSkills(ids: string[]): string[] {
+    if (!this.choosesSkills()) throw new AppError("no_skills_section", "This résumé prints no skills from your library (no skills section, or no eligible skill for its target)");
+    if (!ids.length) throw new AppError("invalid_tool_input", "Choose at least one skill");
+    checkSkillSelection(ids, this.profile.data, this.target);
+    this.skillIds = [...ids];
+    return this.chosenSkills()!;
+  }
   order(ids: string[]): string[] {
     const expected = this.template.data.sections.map(section => section.id).sort();
     const provided = [...ids].sort();
@@ -125,6 +143,7 @@ export class DraftState {
     const { structured, selectedBullets } = buildStructured({
       jobSnapshotId: this.jobSnapshotId, profile: this.profile, template: this.template, bullets: this.bullets,
       title: this.jobTitle, descriptionText: this.descriptionText, target: this.target, pick: (section, used) => this.pick(section, used),
+      ...(this.skillIds ? { skills: this.skillIds } : {}),
     });
     // Re-apply any explicit section ordering chosen through order_sections.
     const byId = new Map(structured.sections.map(section => [section.id, section]));
@@ -189,13 +208,31 @@ export const TOOLS: Record<string, ScopedTool> = {
         ...(draft.routed() ? { groups: draft.groups() } : {}) };
     },
   },
+  find_skills: {
+    id: "find_skills", version: "1", description: "List the skills you may print for this run's target (approved by the operator, ready, cleared for the target), most relevant first: whether the posting names it (and how), which eligible bullets or projects show it, and its category. A skill not listed here cannot be printed, however the posting words it.",
+    run(draft) {
+      if (!draft.choosesSkills()) return { skills: [], note: "This résumé prints no skills from the library; its skills line (if any) is a fixed fact." };
+      const chosen = draft.chosenSkills();
+      return { skills: draft.skillPool().map(skill => ({ ...skill, selected: chosen ? chosen.includes(skill.skillId) : null })),
+        limits: { perCategory: MAX_SKILLS_PER_CATEGORY, total: MAX_SKILLS }, chosen: chosen ?? "automatic (until select_skills is called)" };
+    },
+  },
+  select_skills: {
+    id: "select_skills", version: "1", description: "Choose the skills to print, in order, by skillId (from find_skills); this replaces any earlier choice. They print as one line per category in the usual category order, each line in the order you give. Only eligible skills are accepted.",
+    run(draft, args) {
+      const ids = list(args["skillIds"], "skillIds");
+      const chosen = draft.selectSkills(ids);
+      const byId = new Map((draft.profile.data.skills ?? []).map(skill => [skill.skillId, skill]));
+      return { skillIds: chosen, lines: skillLines(chosen.map(id => byId.get(id)!)) };
+    },
+  },
   order_sections: {
     id: "order_sections", version: "1", description: "Reorder the template's sections.",
     run(draft, args) { return { order: draft.order(list(args["order"], "order")) }; },
   },
   render_preview: {
     id: "render_preview", version: "1", description: "Render the current draft to structured text.",
-    run(draft) { const built = draft.build(); return { text: built.text, missing: built.structured.missing, ...short(draft, built), selections: draft.bulletSections().map(section => ({ sectionId: section.id, bullets: draft.selectionFor(section.id).map(bullet => bullet.bulletId) })) }; },
+    run(draft) { const built = draft.build(); return { text: built.text, missing: built.structured.missing, ...short(draft, built), skills: built.structured.skillSelection?.skillIds ?? null, selections: draft.bulletSections().map(section => ({ sectionId: section.id, bullets: draft.selectionFor(section.id).map(bullet => bullet.bulletId) })) }; },
   },
   finalize_resume: {
     id: "finalize_resume", version: "1", description: "Finalize the draft into a structured resume for persistence.",

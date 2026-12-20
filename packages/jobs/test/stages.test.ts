@@ -170,7 +170,7 @@ test("stages for different applications run in parallel up to the limit, and fin
   assert.deepEqual(Object.keys(request).sort(), ["harness", "idempotencyKey", "label", "mcpServers", "model", "prompt", "tools"]);
   assert.equal(request.mcpServers![0]!.url, "http://127.0.0.1:7796/mcp");
   assert.ok(request.prompt!.includes("Call get_task first"));
-  assert.deepEqual(request.tools!.sort(), ["finalize_resume", "find_bullets", "get_task", "list_templates", "order_sections", "render_preview", "select_bullet"].sort());
+  assert.deepEqual(request.tools!.sort(), ["finalize_resume", "find_bullets", "find_skills", "get_task", "list_templates", "order_sections", "render_preview", "select_bullet", "select_skills"].sort());
 
   // One agent finishes: its stage completes, its session is closed, and its edit stage is next in line.
   assert.equal((await finishStage(f, tokenOf(request))).isError, false);

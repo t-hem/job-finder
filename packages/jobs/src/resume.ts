@@ -9,6 +9,7 @@ import { Library, engagementOf, slugOf, type BulletRevision, type ExperienceEntr
 
 type BulletSection = Extract<TemplateSection, { type: "bullets" }>;
 import { bulletMeta, eligibility, templateTarget, withdrawnBullets, type BulletSource } from "./eligibility.js";
+import { autoSkills, checkSkillSelection, eligibleSkills, evidenceBullets, isSkillsSection, rankSkills, skillLines, skillLineText, withdrawnSkills, type SkillLine, type SkillSelection } from "./skills.js";
 
 /** Deterministic, explainable bullet selection. Model-driven tailoring is a later stage. */
 export type SelectedBullet = { bulletId: string; revisionId: string; prose: string; tags: string[]; matched: string[]; score: number };
@@ -31,7 +32,8 @@ export type ResumeItem = { revisionId: string; bulletId: string; sourceId: strin
 export type ExperienceGroup = { kind?: "engagement" | "project"; sourceId: string | null; name: string; location: string | null;
   positions: { title: string; dates: string | null }[]; note: string | null; summary: string | null;
   link?: string | null; technologies?: string[]; status?: string | null; items: number[] };
-export type ResumeSection = { id: string; title: string; lines: string[]; items?: ResumeItem[]; groups?: ExperienceGroup[] };
+/** `skills`: the section prints chosen skills, one line per category (its `lines` are those lines as text). */
+export type ResumeSection = { id: string; title: string; lines: string[]; items?: ResumeItem[]; groups?: ExperienceGroup[]; skills?: SkillLine[] };
 export type StructuredResume = {
   jobSnapshotId: string; profileRevisionId: string; templateRevisionId: string;
   /** The kind of résumé this is (pega, software, ai…); null for a legacy template without one. */
@@ -40,6 +42,8 @@ export type StructuredResume = {
   sections: ResumeSection[];
   /** Required facts or bullet slots the profile could not fill: for the operator, never printed in the résumé. */
   missing: string[];
+  /** The skills chosen from your library, when the résumé prints them (absent when it printed a skills fact instead). */
+  skillSelection?: SkillSelection;
 };
 export type RenderedResume = { resumeVersionId: string; textHash: string; text: string; structured: StructuredResume; selectedBullets: SelectedBullet[]; created: boolean };
 
@@ -125,6 +129,8 @@ export function buildStructured(input: {
   pick: (section: Extract<TemplateRevision["data"]["sections"][number], { type: "bullets" }>, used: Set<string>) => BulletRevision[];
   /** Accepted rewrites by revision id; every other line is the bullet's approved prose. */
   overrides?: Map<string, string>;
+  /** Chosen skill ids in order (by the agent, or a stored résumé's); absent: chosen automatically for the posting. */
+  skills?: string[];
 }): { structured: StructuredResume; selectedBullets: SelectedBullet[]; text: string } {
   const target = input.target === undefined ? templateTarget(input.template) : input.target;
   const job = { title: input.title, descriptionText: input.descriptionText };
@@ -148,8 +154,24 @@ export function buildStructured(input: {
     const match = /^project_summary:(.+)$/.exec(fact.key);
     return match ? [[`project:${match[1]!.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}`, fact.value] as const] : [];
   }));
+  // Skills from your library, when the target has eligible ones; otherwise the skills facts print as before.
+  const catalog = eligibleSkills(input.profile.data, target);
+  let skillSelection: SkillSelection | undefined;
+  const skillsFor = (): SkillLine[] => {
+    if (!skillSelection) {
+      const ids = input.skills ?? autoSkills(rankSkills(catalog, job, { bullets: evidenceBullets(input.bullets, target), projects: input.profile.data.projects }));
+      checkSkillSelection(ids, input.profile.data, target);
+      skillSelection = { profileRevisionId: input.profile.id, skillIds: ids };
+    }
+    return skillLines(skillSelection.skillIds.map(id => input.profile.data.skills!.find(skill => skill.skillId === id)!));
+  };
+  if (input.skills?.length && !catalog.length) throw new AppError("ineligible_skill", `No skill in your library is eligible for ${target ?? "this"} résumé`);
   for (const section of input.template.data.sections) {
-    if (section.type === "facts") {
+    if (catalog.length && isSkillsSection(section)) {
+      const lines = skillsFor();
+      if (!lines.length) missing.push(`${section.title}: skills`);
+      sections.push({ id: section.id, title: section.title, lines: lines.map(skillLineText), skills: lines });
+    } else if (section.type === "facts") {
       const lines: string[] = [];
       for (const key of section.factKeys) {
         // `summary` is prose held on the profile; other keys are repeated facts (education, certification…).
@@ -203,6 +225,7 @@ export function buildStructured(input: {
   const structured: StructuredResume = {
     jobSnapshotId: input.jobSnapshotId, profileRevisionId: input.profile.id, templateRevisionId: input.template.id, target,
     heading: { name: input.profile.data.contact.name, contact }, sections, missing,
+    ...(skillSelection ? { skillSelection } : {}),
   };
   return { structured, selectedBullets, text: renderText(structured) };
 }
@@ -420,8 +443,8 @@ export function renderText(structured: StructuredResume): string {
       });
       continue;
     }
-    // A one-line facts section (a summary, a skills line) is a paragraph, not a list.
-    if (!section.items && section.lines.length === 1) { lines.push(section.lines[0]!); continue; }
+    // A one-line facts section (a summary, a skills line) is a paragraph, not a list; skills lines are lines.
+    if (section.skills || (!section.items && section.lines.length === 1)) { lines.push(...section.lines); continue; }
     if (!section.items) { for (const line of section.lines) lines.push(`- ${line}`); continue; }
     let header: string | null = null;
     section.items.forEach((item, index) => {
@@ -447,8 +470,8 @@ export function withdrawnFromResume(db: DatabaseSync, resumeVersionId: string): 
   const structured = JSON.parse(String(row["source_json"])) as StructuredResume;
   const library = new Library(db);
   const profile = library.latestProfile(String(row["profile_id"]));
-  return withdrawnBullets({ profile, bullets: profile ? library.bullets(profile.id) : [] }, structured.target ?? null,
-    JSON.parse(String(row["selected_bullets_json"])) as SelectedBullet[]);
+  return [...withdrawnBullets({ profile, bullets: profile ? library.bullets(profile.id) : [] }, structured.target ?? null,
+    JSON.parse(String(row["selected_bullets_json"])) as SelectedBullet[]), ...withdrawnSkills(profile?.data ?? null, structured.target ?? null, structured.skillSelection)];
 }
 
 /** Renders validated library data into structured source plus a text artifact. PDF is deferred. */
@@ -458,11 +481,11 @@ export class ResumeRenderer {
 
   /** Builds structured content for explicit bullet revisions (used by the assembly tools). */
   buildFor(input: { jobSnapshotId: string; profileRevisionId: string; templateRevisionId: string;
-    selection?: Map<string, BulletRevision[]> }): { structured: StructuredResume; selectedBullets: SelectedBullet[]; text: string } {
+    selection?: Map<string, BulletRevision[]>; skills?: string[] }): { structured: StructuredResume; selectedBullets: SelectedBullet[]; text: string } {
     const { profile, template, title, descriptionText, bullets } = this.load(input.jobSnapshotId, input.profileRevisionId, input.templateRevisionId);
     const target = templateTarget(template);
     return buildStructured({
-      jobSnapshotId: input.jobSnapshotId, profile, template, bullets, title, descriptionText, target,
+      jobSnapshotId: input.jobSnapshotId, profile, template, bullets, title, descriptionText, target, ...(input.skills ? { skills: input.skills } : {}),
       pick: (() => {
         // An explicit selection is used as given; otherwise the whole template is planned at once.
         const plan = input.selection ?? autoPlan(bullets, { title, descriptionText }, template, target);
