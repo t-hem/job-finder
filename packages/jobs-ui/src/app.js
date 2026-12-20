@@ -712,16 +712,9 @@ async function applicationPage(id) {
       h('td', {}, d.by === 'lazy' ? pill('lazy pass', 'lazy') : d.by), h('td', {}, d.reason)))),
     h('details', {}, h('summary', {}, `Event log (${item.events.length})`),
       table(['When', 'Event', 'Detail'], item.events.map(e => h('tr', {}, h('td', { class: 'muted' }, when(e.at)), h('td', {}, e.kind), h('td', {}, h('details', {}, h('summary', {}, 'show'), json(e.payload))))))),
-    // The whole case as JSON (posting text, résumés, filled form, history): handy to hand to an LLM for a second look.
-    h('div', { class: 'row' },
-      h('button', { onclick: () => void copyText(JSON.stringify(record, null, 2)) }, 'Copy full record'),
-      h('button', { onclick: () => {
-        const url = URL.createObjectURL(new Blob([JSON.stringify(record, null, 2)], { type: 'application/json' }));
-        const name = `${item.company}-${item.title}`.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 80);
-        h('a', { href: url, download: `${name || 'case'}-${short(id)}.json` }).click();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-      } }, 'Download full record')),
-    h('details', {}, h('summary', {}, 'Full record (JSON)'), json(record)),
+    // The case as JSON, to hand to an LLM for a second look: the summary is what a review needs, the full record is everything.
+    jsonSection('Summary record for review (JSON)', reviewSummary(record, item), `${`${item.company}-${item.title}`.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 80) || 'case'}-${short(id)}-summary.json`),
+    jsonSection('Full record (JSON)', record, `${`${item.company}-${item.title}`.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 80) || 'case'}-${short(id)}.json`),
   ];
 }
 /** Shows a stored screenshot, with a download button. */
@@ -810,6 +803,54 @@ function caseIds(item) {
   return h('span', { class: 'case-ids' }, id('Case', item.id, 'This application\'s id'),
     (item.postingIds ?? []).map(value => id('Posting', value, 'The job board\'s id for the posting')));
 }
+/** A collapsible JSON block with copy and download icons on its heading line. */
+function jsonSection(title, data, filename) {
+  const text = () => JSON.stringify(data, null, 2);
+  const icon = (svg, label, action) => {
+    // A click on an icon does its job without opening or closing the section.
+    const button = h('button', { class: 'icon', title: label, 'aria-label': label, onclick: event => { event.preventDefault(); event.stopPropagation(); action(); } });
+    button.innerHTML = svg;
+    return button;
+  };
+  return h('details', { class: 'json-section' }, h('summary', {}, title,
+    h('span', { class: 'summary-actions' },
+      icon(COPY_ICON, 'Copy to clipboard', () => void copyText(text())),
+      icon(DOWNLOAD_ICON, 'Download', () => {
+        const url = URL.createObjectURL(new Blob([text()], { type: 'application/json' }));
+        h('a', { href: url, download: filename }).click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }))), json(data));
+}
+
+/** What a reviewer needs to judge a case: the posting, the résumé sent and how it was tailored, the filled form, and how it got here. No agent logs. */
+function reviewSummary(record, item) {
+  const parse = value => { try { return typeof value === 'string' ? JSON.parse(value) : value; } catch { return value; } };
+  const app = record.application ?? {}, job = record.job ?? {};
+  const snapshot = (record.snapshots ?? []).at(-1);
+  const resumes = record.resumes ?? [];
+  const selected = resumes.find(resume => resume.id === app.selected_resume_id) ?? resumes.at(-1);
+  const attempt = (record.attempts ?? []).at(-1);
+  const manifest = attempt?.manifest ?? parse(attempt?.manifest_json);
+  const values = new Map((manifest?.filled ?? []).map(entry => [entry.field, entry.value]));
+  return {
+    case: { id: app.id, company: job.company, title: job.title, location: job.location, state: app.state, stage: app.current_stage,
+      reason: app.state_reason ?? undefined, postingUrl: job.canonical_url, postingIds: item.postingIds },
+    posting: snapshot ? { url: snapshot.final_url ?? snapshot.fetched_url, capturedAt: snapshot.captured_at, completeness: snapshot.completeness, text: snapshot.description_text } : null,
+    candidateProfile: parse((record.profileRevisions ?? []).at(-1)?.data_json),
+    selectedResume: selected ? { id: selected.id, createdAt: selected.created_at, text: selected.text,
+      tailoringEdits: parse(selected.edits_json)?.edits ?? parse(selected.edits_json) ?? [] } : null,
+    otherResumes: resumes.filter(resume => resume !== selected).map(resume => ({ id: resume.id, phase: resume.phase, createdAt: resume.created_at })),
+    filledApplication: manifest ? { attemptState: attempt.state, formUrl: manifest.finalUrl ?? manifest.formUrl, preparedAt: manifest.preparedAt,
+      uploads: (manifest.uploads ?? []).map(upload => ({ field: upload.field, filename: upload.filename })),
+      answers: (manifest.fields ?? []).filter(field => field.type !== 'file').map(field => ({ question: field.label || field.name, required: field.required || undefined,
+        answer: values.get(field.name) ?? '', from: answerSource(manifest.answerSources?.[field.name]) || undefined })) } : null,
+    screening: (record.screening ?? []).map(entry => ({ decision: entry.decision, score: entry.score, by: entry.actor, at: entry.created_at, reasons: parse(entry.reasons_json) })),
+    reviewDecisions: (record.decisions ?? []).map(entry => ({ on: entry.subject_type, decision: entry.decision, reason: entry.reason, at: entry.created_at })),
+    questionsForYou: (record.attention ?? []).map(entry => ({ title: entry.title, detail: entry.detail, state: entry.state, at: entry.created_at })),
+    stageHistory: (record.stageHistory ?? []).map(entry => ({ stage: entry.stage, at: entry.entered_at, by: entry.entered_by, detail: entry.detail ?? undefined, outcome: entry.outcome ?? undefined })),
+  };
+}
+
 function copyIcon(value) {
   const button = h('button', { class: 'icon', title: 'Copy', onclick: () => void copyText(value) });
   button.innerHTML = COPY_ICON;
@@ -1133,6 +1174,7 @@ const waitsOnYou = entry => entry.answer === null && entry.declined !== null;
 const needsYou = question => question.scope === 'everywhere' ? question.answer === null : question.scoped.some(waitsOnYou);
 
 /** Two overlapping pages: the usual "copy" icon. */
+const DOWNLOAD_ICON = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 20h14"/></svg>';
 const COPY_ICON = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
 async function copyText(value) {
   try { await navigator.clipboard.writeText(value); }
