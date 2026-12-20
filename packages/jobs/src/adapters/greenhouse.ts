@@ -112,7 +112,7 @@ type ApiField = { name?: unknown; type?: unknown; values?: unknown };
  * Greenhouse's public questions API names every field's type and, for dropdowns, its options;
  * the page shows them only once a dropdown is opened. The answer bank asks with these.
  */
-async function describeGreenhouse(fields: FormField[], formUrl: string, context: ApplicationContext, api = "https://boards-api.greenhouse.io"): Promise<FormField[]> {
+export async function describeGreenhouse(fields: FormField[], formUrl: string, context: ApplicationContext, api = "https://boards-api.greenhouse.io"): Promise<FormField[]> {
   const posting = greenhousePosting(formUrl);
   if (!posting) return fields;
   const response = await context.http.get(`${api}/v1/boards/${encodeURIComponent(posting.board)}/jobs/${posting.jobId}?questions=true`, { accept: "application/json" });
@@ -123,9 +123,14 @@ async function describeGreenhouse(fields: FormField[], formUrl: string, context:
     record(job["demographic_questions"])["questions"]];
   const byName = new Map<string, ApiField>();
   for (const group of groups) for (const question of Array.isArray(group) ? group : []) {
-    for (const field of Array.isArray(record(question)["fields"]) ? record(question)["fields"] as ApiField[] : []) {
+    const entry = record(question);
+    for (const field of Array.isArray(entry["fields"]) ? entry["fields"] as ApiField[] : []) {
       if (typeof field.name === "string") byName.set(field.name, field);
     }
+    // A demographic question has no fields: the page names its input by the question's id, and
+    // its choices are `answer_options`.
+    if (!Array.isArray(entry["fields"]) && (typeof entry["id"] === "number" || typeof entry["id"] === "string") && Array.isArray(entry["answer_options"]))
+      byName.set(String(entry["id"]), { name: String(entry["id"]), type: entry["type"], values: entry["answer_options"] });
   }
   return fields.map(field => {
     const api = byName.get(field.name);
