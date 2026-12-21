@@ -49,6 +49,9 @@ async function main(): Promise<void> {
       try { await worker.stop(); await app.close(); }
       catch(error) { console.error("Jobs shutdown failed:",error instanceof Error?error.message:error); process.exitCode=1; }
       finally { await browser?.close().catch(()=>undefined); }
+      // Background work (a board finder search) must not hold the process open: a run cut off
+      // here is marked interrupted on the next start and resumes from its last checkpoint.
+      process.exit();
     })();
   });
 }

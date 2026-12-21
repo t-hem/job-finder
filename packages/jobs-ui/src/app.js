@@ -1014,17 +1014,24 @@ function boardFinderSection(finder, sources) {
     const button = event.currentTarget;
     button.disabled = true; button.textContent = 'Searching…';
     status.textContent = `Searching ${viaName[via] ?? via}… this can take a few minutes; the page updates when it is done.`;
-    void act('', async () => {
-      const r = await api('/api/board-finder/harvest', { via });
-      toast(`${viaName[via] ?? via}: ${r.boards} boards in ${r.urls} links, ${r.created} new, ${r.alreadySources} already sources${r.complete ? '' : ' (more to read next run)'}`);
-    });
+    // The search runs on the server; this page checks back and shows the result when it ends.
+    void act('', () => api('/api/board-finder/harvest', { via }));
   } }, running.has(via) ? 'Searching…' : label);
   // Opened while a search runs (started before a reload, say): check back until it ends, then redraw once.
   if (running.size) {
     const poll = async () => {
       if (location.hash !== '#/sources') return;
       const now = await api('/api/board-finder?state=checked&limit=1').catch(() => null);
-      if (now && !(now.running ?? []).length) return void render();
+      if (now && !(now.running ?? []).length) {
+        // The result of each search that just ended, from its run.
+        for (const via of running) {
+          const run = now.runs.find(r => r.via === via);
+          if (!run) continue;
+          if (run.error) toast(`${viaName[via] ?? via}: ${run.error.message}`, true);
+          else if (run.counts) toast(`${viaName[via] ?? via}: ${run.counts.boards} boards in ${run.counts.urls} links, ${run.counts.created} new, ${run.counts.alreadySources} already sources${run.state === 'partial' ? ' (more to read next run)' : ''}`);
+        }
+        return void render();
+      }
       setTimeout(poll, 5000);
     };
     setTimeout(poll, 5000);

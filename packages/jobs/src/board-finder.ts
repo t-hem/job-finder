@@ -64,6 +64,9 @@ export class BoardFinder {
   private readonly active = new Set<string>();
   constructor(readonly db: DatabaseSync, readonly sources: Sources, readonly http: HttpClient, readonly now: () => number = Date.now) {
     this.screening = new Screening(db, now);
+    // Nothing runs when the service starts: a run still marked running was cut off by a stop.
+    db.prepare(`UPDATE board_finder_runs SET state='partial', finished_at=?, error_json=? WHERE state='running'`)
+      .run(new Date(now()).toISOString(), JSON.stringify({ code: "interrupted", message: "The service stopped during this run; the next run carries on from its last checkpoint" }));
   }
   private time(): string { return new Date(this.now()).toISOString(); }
 
@@ -117,6 +120,17 @@ export class BoardFinder {
     if (this.active.has(via)) throw new AppError("harvest_running", `A ${via} search is already running; its result appears when it finishes`, 409);
     this.active.add(via);
     try { return await this.#harvest(harvester, via, options); } finally { this.active.delete(via); }
+  }
+  /**
+   * Starts a harvest in the background and returns at once (a search can take minutes, longer
+   * than a web request should stay open); its run row records the outcome.
+   */
+  start(via: string, options: HarvestOptions = {}): { started: string } {
+    if (!harvesters.has(via)) throw new AppError("unknown_harvester", `No board finder source is registered as ${via}`, 400);
+    if (this.active.has(via)) throw new AppError("harvest_running", `A ${via} search is already running; its result appears when it finishes`, 409);
+    // Its failure is already recorded on the run; nothing waits for it here.
+    void this.harvest(via, options).catch(() => undefined);
+    return { started: via };
   }
   /** Whether a harvester is running now in this process. */
   running(): string[] { return [...this.active]; }

@@ -23,9 +23,10 @@ export function boardFinderRoutes(app: FastifyInstance, services: Services): voi
     schema: { body: { type: "object", additionalProperties: false, required: ["via"], properties: {
       via: { type: "string", minLength: 1, maxLength: 32 }, threads: { type: "integer", minimum: 1, maximum: 6 },
       pagesPerHost: { type: "integer", minimum: 1, maximum: 5 }, hosts: { type: "array", maxItems: 20, items: { type: "string", maxLength: 32 } } } } },
-  }, async req => {
+  }, async (req, reply) => {
     const { via, ...options } = req.body;
-    return boardFinder.harvest(via, options);
+    reply.code(202);
+    return boardFinder.start(via, options);
   });
 
   app.post<{ Body: { limit?: number; ids?: string[] } }>("/api/board-finder/check", {

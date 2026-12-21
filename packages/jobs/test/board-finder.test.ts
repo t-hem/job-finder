@@ -246,8 +246,18 @@ test("the board finder's routes harvest, list, add and refuse what they should",
 
   assert.equal((await app.inject({ url: "/api/board-finder/harvest", method: "POST", headers, payload: { via: "hn", extra: 1 } })).statusCode, 400);
   const harvested = await app.inject({ url: "/api/board-finder/harvest", method: "POST", headers, payload: { via: "hn" } });
-  assert.equal(harvested.statusCode, 200, harvested.body);
-  assert.equal(harvested.json().created, 3);
+  assert.equal(harvested.statusCode, 202, harvested.body);
+  assert.deepEqual(harvested.json(), { started: "hn" }, "the search runs in the background; the request returns at once");
+  const until = Date.now() + 5000;
+  let runs: { state: string; counts: { created: number } | null }[] = [];
+  while (Date.now() < until) {
+    const state = (await app.inject({ url: "/api/board-finder", headers })).json() as { running: string[]; runs: typeof runs };
+    runs = state.runs;
+    if (!state.running.length) break;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.equal(runs[0]!.state, "completed");
+  assert.equal(runs[0]!.counts!.created, 3);
   const checked = await app.inject({ url: "/api/board-finder/check", method: "POST", headers, payload: { limit: 5 } });
   assert.equal(checked.json().checked, 1);
   const listed = (await app.inject({ url: "/api/board-finder?state=checked", headers })).json();
