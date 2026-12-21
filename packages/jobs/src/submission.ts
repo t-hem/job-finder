@@ -50,6 +50,10 @@ function trackSubmit(inner: FormSession, beforePress: () => void): { session: Fo
     submitForm: options => { beforePress(); pressed = true; return inner.submitForm(options); },
     screenshot: () => inner.screenshot(),
     close: () => inner.close(),
+    // The optional steps too: without newFields a question an answer reveals (Greenhouse's race
+    // after "Hispanic/Latino: No") was never filled at send time, and the form was refused.
+    ...(inner.newFields ? { newFields: () => inner.newFields!() } : {}),
+    ...(inner.pageScreenshots ? { pageScreenshots: () => inner.pageScreenshots!() } : {}),
   };
   return { session, pressed: () => pressed };
 }

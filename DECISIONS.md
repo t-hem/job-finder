@@ -202,4 +202,8 @@ later decisions added.)
 - Breezy now renders its form with React: the one-page form's submit is a plain submit button in
   `li.apply-button` (no `ng-click="apply()"`), and a sent application shows
   `.confirmation-container .application-confirmed`. Both are in the Breezy profile.
+- The send's session wrapper (which records the moment submit is pressed) passed on only the
+  required session steps, so at send time questions revealed by an answer were never read or
+  filled, and confirmations were captured as the visible part only. It passes on the optional
+  steps (`newFields`, `pageScreenshots`) too.
 

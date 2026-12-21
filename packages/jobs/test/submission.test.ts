@@ -449,3 +449,27 @@ test("with a code inbox set up, the emailed code is read from it and the send fi
   const events = JSON.stringify(f.store.db.prepare("SELECT * FROM events WHERE subject_id=?").all(f.applicationId));
   assert.ok(events.includes("application.code_from_inbox") && !events.includes("INBOX123") && !events.includes("secret"));
 });
+
+test("the send's session keeps the optional steps: revealed questions are filled and the page captured whole", async (t) => {
+  const used: string[] = [];
+  const session: FormSession = {
+    ...sessionThatFails(() => { throw new Error("unused"); }),
+    async submitForm() { used.push("submit"); return { finalUrl: "u", confirmationText: "Thank you", externalId: null, result: null }; },
+    async newFields() { used.push("newFields"); return []; },
+    async pageScreenshots() { used.push("pageScreenshots"); return []; },
+  };
+  class RevealingAdapter extends ScriptedAdapter {
+    override async submit(_input: unknown, context?: { session?: FormSession }): Promise<SubmitOutcome> {
+      this.calls++;
+      const live = context!.session!;
+      assert.ok(live.newFields && live.pageScreenshots, "the tracked session offers them");
+      await live.newFields();
+      await live.submitForm();
+      await live.pageScreenshots();
+      return { outcome: "submitted", confirmationText: "Thank you" };
+    }
+  }
+  const f = await prepared(t, { adapter: () => new RevealingAdapter({ outcome: "submitted" }), createSession: () => session });
+  assert.equal((await f.submission.submit(f.attemptId, { actor: "operator" })).state, "submitted");
+  assert.deepEqual(used, ["newFields", "submit", "pageScreenshots"]);
+});
