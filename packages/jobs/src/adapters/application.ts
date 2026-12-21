@@ -57,6 +57,8 @@ export type SiteProfile = {
    * and submit is pressed again.
    */
   emailCode?: { inputs: string; error?: string };
+  /** A field's error message ("This field is required"): shown after submit, the form was refused before it was sent. */
+  formError?: string;
 };
 export type QuestionLayout = { container: string; label: string; requiredMarker?: string };
 export type FileUpload = { field: string; /** SHA-256 of the bytes, as 64 hex characters. */ hash: string; filename: string; mimeType: string; /** Local file the browser must upload (a copy under data/uploads); absent for in-process adapters. */ localPath?: string };

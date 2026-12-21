@@ -68,12 +68,14 @@ export class BreezyAdapter implements SourceAdapter {
   }
 }
 
-/** The form's markup, read from a live Breezy form (an AngularJS page). */
+/** The form's markup, read from a live Breezy form (an AngularJS page, now rendered by React with the same markup). */
 export const BREEZY_FORM: SiteProfile = {
   // Questionnaire and EEO questions: an `li.question` titled by its `h3`. Optional ones carry a hidden marker.
   question: { container: "li.question", label: "h3", requiredMarker: ".required:not(.ng-hide)" },
-  submit: "button[ng-click='apply()']",
-  confirmation: { url: "/(?:success|thank-?you|confirmation)(?:[/?#].*)?$", text: "application (?:has been |was )?(?:successfully )?(?:submitted|received|sent)|thank(?:s| you) for (?:applying|your application)" },
+  // The multi-step form keeps ng-click="apply()"; the one-page React form has a plain submit
+  // button in li.apply-button (beside it, only on a consent page, the consent buttons).
+  submit: "button[ng-click='apply()'], li.apply-button > button[type='submit']:not([ng-click^='consent']), li.apply-button > button.polygot",
+  confirmation: { selector: ".confirmation-container:not(.ng-hide) .application-confirmed:not(.red)", url: "/(?:success|thank-?you|confirmation)(?:[/?#].*)?$", text: "application (?:has been |was )?(?:successfully )?(?:submitted|received|sent)|thank(?:s| you) for (?:applying|your application)" },
 };
 const BREEZY_HOST = /^[a-z0-9-]+\.breezy\.hr$/i;
 /** A position URL (`<company>.breezy.hr/p/<position>`) applies at `/apply`. */

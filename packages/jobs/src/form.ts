@@ -657,8 +657,14 @@ export class PuppeteerFormSession implements FormSession {
           text: (${confirmed.selector ? `document.querySelector(${JSON.stringify(confirmed.selector)})` : "null"} || document.querySelector("main") || document.body)?.innerText?.trim().slice(0, 2000) ?? null,
           challenge: ${CHALLENGE_SCRIPT}.visible,
           code: ${this.site.emailCode ? `[...document.querySelectorAll(${JSON.stringify(this.site.emailCode.inputs)})].filter(el => el.offsetParent !== null).length` : "0"},
-          codeError: ${this.site.emailCode?.error ? `document.querySelector(${JSON.stringify(this.site.emailCode.error)})?.innerText?.trim() || null` : "null"} }))()`).catch(() => null) as
-          { confirmed: boolean; text: string | null; challenge: boolean; code: number; codeError: string | null } | null;
+          codeError: ${this.site.emailCode?.error ? `document.querySelector(${JSON.stringify(this.site.emailCode.error)})?.innerText?.trim() || null` : "null"},
+          // Each visible field error with its question: the field's label, a few levels up.
+          formErrors: ${this.site.formError ? `[...document.querySelectorAll(${JSON.stringify(this.site.formError)})].filter(el => el.offsetParent !== null && el.innerText.trim()).slice(0, 5).map(el => {
+            let at = el, label = null;
+            for (let up = 0; up < 4 && at && !label; up++) { at = at.parentElement; label = at?.querySelector("label")?.innerText?.replace(/\\*\s*$/, "").trim() || null; }
+            return (label ? label + ": " : "") + el.innerText.trim();
+          })` : "[]"} }))()`).catch(() => null) as
+          { confirmed: boolean; text: string | null; challenge: boolean; code: number; codeError: string | null; formErrors: string[] } | null;
         if (state?.confirmed) { finish(true); finishCode(true); return { finalUrl: page.url(), confirmationText: state.text || null, externalId: null, result: null }; }
         // Only on the page that was pressed: after a navigation the form was posted, and a
         // challenge on the next page says nothing about whether it arrived.
@@ -680,6 +686,9 @@ export class PuppeteerFormSession implements FormSession {
           deadline = Date.now() + timeout;
           continue;
         }
+        // The site's own validation stopped the form on this page: it was never posted.
+        if (state?.formErrors?.length && unsent && !state.code && !state.challenge)
+          throw new NothingSentError("form_invalid", `The site refused the form before sending it: ${state.formErrors.join("; ")}`, false);
         if (state?.challenge && unsent && !asked) {
           if (!handoff) throw new NothingSentError("challenge_presented", "The site asked for a CAPTCHA puzzle before sending; nothing was sent", false);
           // A person solves it in this window; the site posts the form once it is solved.

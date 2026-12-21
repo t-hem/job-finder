@@ -96,6 +96,8 @@ export const GREENHOUSE_FORM: SiteProfile = {
   submit: "#application-form button[type='submit']",
   // When its bot check is unsure, Greenhouse emails an 8-character code and posts the form only with it.
   emailCode: { inputs: "input[id^='security-input-']", error: "#email-verification-error" },
+  // A required answer the site found missing: its form was never posted.
+  formError: ".helper-text--error:not(#email-verification-error)",
   confirmation: { url: "/confirmation(?:[?#].*)?$", text: "thank you for applying|application (?:has been |was )?(?:successfully )?(?:submitted|received)" },
 };
 const GREENHOUSE_HOST = /^(job-boards|boards)(\.eu)?\.greenhouse\.io$/;

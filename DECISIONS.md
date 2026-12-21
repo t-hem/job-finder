@@ -194,3 +194,12 @@ later decisions added.)
   is sent. One step per click: an approval does not also send. Both ask first with the counts
   ("Approve 2 and SEND 3…"), and a send the service refuses is reported, never counted as sent.
 
+## Field errors after submit mean nothing was sent; Breezy's React form (2026-12-20)
+
+- A site whose own validation stops the form (Greenhouse's "This field is required") leaves it on
+  the page unposted: a send that sees such errors after pressing submit is now "nothing was
+  sent", naming the questions, instead of an unknown outcome to reconcile by hand.
+- Breezy now renders its form with React: the one-page form's submit is a plain submit button in
+  `li.apply-button` (no `ng-click="apply()"`), and a sent application shows
+  `.confirmation-container .application-confirmed`. Both are in the Breezy profile.
+
