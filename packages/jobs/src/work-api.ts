@@ -403,11 +403,11 @@ function build(db: DatabaseSync, engine: StageEngine, settings: Settings, id: st
 }
 
 function summary(db: DatabaseSync, engine: StageEngine, settings: Settings, id: string) {
-  const { application, state, closed, stage, agent, waiting, needsYou, policies, adapterTodo: todo } = build(db, engine, settings, id);
+  const { application, state, closed, stage, agent, waiting, needsYou, policies, attempt, adapterTodo: todo } = build(db, engine, settings, id);
   const stages = Number((db.prepare("SELECT count(*) AS n FROM stage_history WHERE application_id=?").get(id) as Row)["n"]);
   return { id, company: application["company"], title: application["title"], location: application["location"], url: application["canonical_url"],
     state, closed, needsYou, waiting, updatedAt: application["updated_at"], createdAt: application["created_at"], blockReason: application["block_reason"],
-    stage, stages, agent: agent ? { id: agent.id, stage: agent.stage, state: agent.state, idle: agent.idle, toolCalls: agent.toolCalls, sessions: agent.sessions } : null, policies,
+    sending: attempt?.["state"] === "submitting", stage, stages, agent: agent ? { id: agent.id, stage: agent.stage, state: agent.state, idle: agent.idle, toolCalls: agent.toolCalls, sessions: agent.sessions } : null, policies,
     adapterTodo: todo, priority: application["priority_json"] ? JSON.parse(String(application["priority_json"])) : null, ...caseFacts(db, application) };
 }
 
@@ -436,7 +436,7 @@ function detail(db: DatabaseSync, engine: StageEngine, settings: Settings, id: s
   const snapshot = db.prepare("SELECT id,completeness,captured_at FROM job_snapshots WHERE job_id=? ORDER BY completeness='complete' DESC, captured_at DESC, rowid DESC LIMIT 1").get(String(application["job_id"])) ?? null;
   return {
     id, company: application["company"], title: application["title"], location: application["location"], url: application["canonical_url"],
-    state: built.state, closed: built.closed, needsYou: built.needsYou, waiting: built.waiting, adapterTodo: built.adapterTodo, blockReason: application["block_reason"], updatedAt: application["updated_at"],
+    state: built.state, closed: built.closed, needsYou: built.needsYou, waiting: built.waiting, adapterTodo: built.adapterTodo, blockReason: application["block_reason"], sending: built.attempt?.["state"] === "submitting", updatedAt: application["updated_at"],
     selectedResumeId: application["selected_resume_id"] ?? null, snapshot, stage: built.stage, agent: built.agent, ...caseFacts(db, application),
     interviews: (db.prepare("SELECT id,scheduled_at,type,notes,created_at,updated_at FROM interviews WHERE application_id=? ORDER BY scheduled_at, created_at").all(id) as Row[])
       .map(row => ({ id: row["id"], scheduledAt: row["scheduled_at"], type: row["type"], notes: row["notes"] ?? "", createdAt: row["created_at"], updatedAt: row["updated_at"] })),

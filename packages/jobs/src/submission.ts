@@ -111,6 +111,8 @@ export class SubmissionService {
       const gate: Gate = { code: "already_in_progress", detail: "This attempt is already being sent or has finished; nothing was sent twice" };
       return { attemptId, state: String((db.prepare("SELECT state FROM application_attempts WHERE id=?").get(attemptId) as Record<string, unknown>)["state"]), outcome: null, receiptHash: null, externalId: null, blocked: gate };
     }
+    // A reason left by an earlier try is no longer true while this one runs; a failure writes its own.
+    db.prepare("UPDATE applications SET block_reason=NULL, updated_at=? WHERE id=?").run(time, applicationId);
     event(db, "application.send_started", "application", applicationId, { attemptId, actor: input.actor, idempotencyKey: attempt["idempotency_key"] }, this.now());
 
     // 4. Send, then record exactly what came back.

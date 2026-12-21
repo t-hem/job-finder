@@ -244,6 +244,8 @@ function waitingLine(item) {
   if (item.waiting.length) return item.waiting.map(entry => h('div', {}, pill(entry.kind.replace('-', ' '), entry.kind.startsWith('agent') ? 'bad' : 'warn'), ' ', entry.detail,
     entry.kind === 'questions' ? [' ', h('a', { href: '#/answers' }, 'Answer them')] : null,
     entry.kind === 'choose-kind' ? [' ', h('a', { href: `#/app/${item.id}` }, 'Choose one and press Start')] : null));
+  // A send in progress (it may be waiting on an emailed code): nothing to do but wait.
+  if (item.sending) return h('span', {}, pill('sending', 'good'), ' Sending to the employer…');
   if (item.agent) return h('span', { class: 'muted' }, `An agent is working on it: ${item.agent.state}${item.agent.sessions ? ` · session ${item.agent.sessions}` : ''} · ${item.agent.toolCalls} tool calls`);
   if (STARTABLE.includes(item.state)) return h('span', { class: 'muted' }, 'In the queue: the background job starts it (or press Start)');
   if (item.blockReason) return h('span', { class: 'muted' }, item.blockReason);
@@ -649,7 +651,7 @@ async function applicationPage(id) {
     h('h1', {}, `${item.company} — ${item.title}`),
     h('div', { class: 'row' }, pill(stageName(item.stage?.stage), item.needsYou ? 'warn' : ''), pill(item.state, item.state === 'error' ? 'bad' : ''),
       item.url ? h('a', { href: item.url, target: '_blank', rel: 'noopener noreferrer' }, 'Posting') : null,
-      item.blockReason ? h('span', { class: 'muted' }, item.blockReason) : null,
+      item.sending ? h('span', {}, pill('sending', 'good'), ' Sending to the employer…') : item.blockReason ? h('span', { class: 'muted' }, item.blockReason) : null,
       caseIds(item)),
     (item.closed || item.state === 'board_off') && item.stateReason ? h('div', { class: 'row' }, pill(ENDED_AS[endedKey(item)] ?? item.state, item.stateCode === 'posting_closed' ? 'bad' : ''), h('span', { class: 'muted' }, item.stateReason)) : null,
     item.adapterTodo ? h('div', { class: 'row' }, pill('adapter todo', item.adapterTodo.unique ? 'warn' : ''), item.adapterTodo.note) : null,
