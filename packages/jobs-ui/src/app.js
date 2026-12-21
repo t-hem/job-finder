@@ -996,7 +996,7 @@ function sourceConfigEditor(source) {
 
 /**
  * The board finder: company boards linked from HN Who's Hiring or seen by Common Crawl, checked
- * with their own adapter. Adding makes a switched-off source with a template source's filters.
+ * with their own adapter. Adding makes a source (switched on, or off if you ask) with a template source's filters.
  */
 function boardFinderSection(finder, sources) {
   const viaName = { hn: "HN Who's Hiring", commoncrawl: 'Common Crawl' };
@@ -1029,10 +1029,14 @@ function boardFinderSection(finder, sources) {
     };
     setTimeout(poll, 5000);
   }
+  // Added boards are switched on (read every discovery run) unless you pick "Add switched off".
+  const addButton = (enabled, label, cls = '') => h('button', { class: cls, onclick: () => { const ids = picked(); if (!ids.length) return toast('Pick some boards first.', true);
+    void act('', async () => { const r = await api('/api/board-finder/add', { ids, enabled, ...(template.value ? { templateSourceId: template.value } : {}) });
+      toast(`${r.added.length} added as ${enabled ? 'sources, switched on' : 'switched-off sources'}${r.skipped.length ? `, ${r.skipped.length} skipped` : ''}`); }); } }, label);
   const c = finder.counts;
   return [
     h('h2', {}, 'Board finder'),
-    h('p', { class: 'muted' }, 'Finds company boards on the sites this app already reads, checks each one with its adapter, and lets you add the ones you want as sources. Added sources start switched off; dismissed boards are never proposed again.'),
+    h('p', { class: 'muted' }, 'Finds company boards on the sites this app already reads, checks each one with its adapter, and lets you add the ones you want as sources. Added sources are switched on unless you add them switched off; dismissed boards are never proposed again.'),
     h('p', {}, `${c.found} to check, ${c.checked} checked, ${c.invalid} unreadable, ${c.added} added, ${c.dismissed} dismissed.`),
     h('div', { class: 'row' },
       searchButton('hn', "Find in HN Who's Hiring"),
@@ -1054,9 +1058,7 @@ function boardFinderSection(finder, sources) {
     checked.length ? h('div', { class: 'row' },
       h('label', { class: 'inline' }, all, 'All'),
       h('label', {}, 'Filters from ', template),
-      h('button', { class: 'primary', onclick: () => { const ids = picked(); if (!ids.length) return toast('Pick some boards first.', true);
-        void act('', async () => { const r = await api('/api/board-finder/add', { ids, ...(template.value ? { templateSourceId: template.value } : {}) });
-          toast(`${r.added.length} added as switched-off sources${r.skipped.length ? `, ${r.skipped.length} skipped` : ''}`); }); } }, 'Add as sources (off)'),
+      addButton(true, 'Add as sources', 'primary'), addButton(false, 'Add switched off'),
       h('button', { onclick: () => { const ids = picked(); if (!ids.length) return toast('Pick some boards first.', true);
         void act('Dismissed', () => api('/api/board-finder/dismiss', { ids })); } }, 'Dismiss')) : null,
     finder.runs.length ? h('details', {}, h('summary', {}, 'Recent finder runs'),
