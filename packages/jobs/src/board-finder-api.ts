@@ -11,12 +11,12 @@ const ids = { type: "array", minItems: 1, maxItems: 500, items: { type: "string"
  */
 export function boardFinderRoutes(app: FastifyInstance, services: Services): void {
   const { boardFinder } = services;
-  app.get<{ Querystring: { state?: CandidateState; limit?: number } }>("/api/board-finder", {
+  app.get<{ Querystring: { state?: CandidateState; limit?: string } }>("/api/board-finder", {
     schema: { querystring: { type: "object", additionalProperties: false, properties: {
-      state: { enum: ["found", "checked", "invalid", "added", "dismissed"] }, limit: { type: "integer", minimum: 1, maximum: 1000 } } } },
+      state: { enum: ["found", "checked", "invalid", "added", "dismissed"] }, limit: { type: "string", pattern: "^[1-9][0-9]{0,3}$" } } } },
   }, async req => ({
     harvesters: harvesterIds(), commonCrawlHosts: Object.keys(COMMON_CRAWL_PATTERNS),
-    counts: boardFinder.counts(), runs: boardFinder.runs(), candidates: boardFinder.list({ state: req.query.state, limit: req.query.limit }),
+    counts: boardFinder.counts(), runs: boardFinder.runs(), running: boardFinder.running(), candidates: boardFinder.list({ state: req.query.state, limit: req.query.limit === undefined ? undefined : Number(req.query.limit) }),
   }));
 
   app.post<{ Body: { via: string; threads?: number; pagesPerHost?: number; hosts?: string[] } }>("/api/board-finder/harvest", {

@@ -60,6 +60,8 @@ export function harvesterIds(): string[] { return [...harvesters.keys()].sort();
 
 export class BoardFinder {
   readonly screening: Screening;
+  /** Harvesters running in this process: a second start of the same one is refused, not run alongside. */
+  private readonly active = new Set<string>();
   constructor(readonly db: DatabaseSync, readonly sources: Sources, readonly http: HttpClient, readonly now: () => number = Date.now) {
     this.screening = new Screening(db, now);
   }
@@ -112,8 +114,16 @@ export class BoardFinder {
   async harvest(via: string, options: HarvestOptions = {}): Promise<{ runId: string; urls: number; boards: number; created: number; alreadySources: number; complete: boolean; note?: string }> {
     const harvester = harvesters.get(via);
     if (!harvester) throw new AppError("unknown_harvester", `No board finder source is registered as ${via}`, 400);
+    if (this.active.has(via)) throw new AppError("harvest_running", `A ${via} search is already running; its result appears when it finishes`, 409);
+    this.active.add(via);
+    try { return await this.#harvest(harvester, via, options); } finally { this.active.delete(via); }
+  }
+  /** Whether a harvester is running now in this process. */
+  running(): string[] { return [...this.active]; }
+
+  async #harvest(harvester: BoardHarvester, via: string, options: HarvestOptions) {
     const runId = randomUUID(), startedAt = this.time();
-    // A run still marked running was cut off by a restart; close it so this one can resume.
+    // A run still marked running (and not running now) was cut off by a restart; close it so this one can resume.
     this.db.prepare(`UPDATE board_finder_runs SET state='partial', finished_at=?, error_json=? WHERE via=? AND state='running'`)
       .run(startedAt, JSON.stringify({ code: "interrupted", message: "The service stopped during this run" }), via);
     const checkpoint = this.resumePoint(via);
@@ -374,8 +384,11 @@ export const commonCrawl: BoardHarvester = {
     const saved = record(checkpoint) as Partial<CrawlCheckpoint>;
     const state: CrawlCheckpoint = saved.crawl === crawl ? { crawl, next: { ...(saved.next ?? {}) }, pages: { ...(saved.pages ?? {}) } } : { crawl, next: {}, pages: {} };
     const urls: FoundUrl[] = [];
+    const failed: string[] = [];
     let finished = 0;
     for (const host of wanted) {
+     // The index is often slow: a host that fails is skipped this run and read again next time.
+     try {
       const pattern = encodeURIComponent(COMMON_CRAWL_PATTERNS[host]!);
       if (state.pages[host] === undefined) {
         const info = await withRetries(2, () => getOk(http, `${api}?url=${pattern}&showNumPages=true&output=json`, "Common Crawl", { timeoutMs: 60_000, emptyOn404: true }));
@@ -391,10 +404,16 @@ export const commonCrawl: BoardHarvester = {
         state.next[host] = page + 1;
       }
       if ((state.next[host] ?? 0) >= state.pages[host]!) finished++;
+     } catch (error) {
+      if (!(error instanceof SourceError) || !error.retryable) throw error;
+      failed.push(`${host} (${error.message})`);
+     }
     }
+    if (failed.length === wanted.length) throw new SourceError("source_http", `Common Crawl did not answer for any site: ${failed.join("; ")}`, true);
     const complete = finished === wanted.length;
     return { urls, complete, checkpoint: complete ? null : state,
-      note: `${crawl}: ${wanted.map(h => `${h} ${Math.min(state.next[h] ?? 0, state.pages[h] ?? 0)}/${state.pages[h] ?? 0}`).join(", ")} pages read` };
+      note: `${crawl}: ${wanted.map(h => `${h} ${Math.min(state.next[h] ?? 0, state.pages[h] ?? 0)}/${state.pages[h] ?? "?"}`).join(", ")} pages read`
+        + (failed.length ? `; not answering, tried again next run: ${failed.join("; ")}` : "") };
   },
 };
 

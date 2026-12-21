@@ -131,6 +131,33 @@ test("Common Crawl is read a page per host per run and resumes from its checkpoi
   assert.equal(finder.runs()[0]!["state"], "completed");
 });
 
+test("a slow Common Crawl host is skipped for the next run, and a second start while one runs is refused", async (t) => {
+  const crawl = "CC-MAIN-2026-49", api = `${COMMON_CRAWL_INDEX}/${crawl}-index`;
+  let release: () => void = () => {};
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const http = fakeHttp({
+    [`${COMMON_CRAWL_INDEX}/collinfo.json`]: [{ id: crawl, "cdx-api": api }],
+    [api]: (url: string) => {
+      const query = new URL(url).searchParams;
+      if (query.get("url") === "jobs.ashbyhq.com/*") return respond(url, "Gateway Timeout", 504);
+      if (query.get("showNumPages")) return respond(url, { pages: 1 });
+      return respond(url, JSON.stringify({ url: "https://jobs.lever.co/alpha/1" }) + "\n");
+    },
+  });
+  const slow: HttpClient = { async get(url, options) { await gate; return http.get(url, options); } };
+  const { finder } = fixture(t, slow);
+  const first = finder.harvest("commoncrawl", { hosts: ["lever", "ashby"] });
+  await assert.rejects(finder.harvest("commoncrawl", { hosts: ["lever"] }), /already running/);
+  assert.deepEqual(finder.running(), ["commoncrawl"]);
+  release();
+  const result = await first;
+  assert.equal(result.complete, false, "the slow host is read again next run");
+  assert.match(result.note!, /not answering, tried again next run: ashby/);
+  assert.deepEqual(finder.list().map(c => c.boardId), ["alpha"], "the hosts that answered still count");
+  assert.deepEqual(finder.running(), []);
+  assert.equal(finder.runs().length, 1, "the refused start left no run behind");
+});
+
 const greenhouseBoard = { jobs: [
   { id: 1, title: "Platform Engineer", absolute_url: "https://job-boards.greenhouse.io/globex/jobs/1", location: { name: "Remote, US" }, content: "Kubernetes and Go", departments: [] },
   { id: 2, title: "Account Executive", absolute_url: "https://job-boards.greenhouse.io/globex/jobs/2", location: { name: "Remote, US" }, content: "Quota", departments: [] },

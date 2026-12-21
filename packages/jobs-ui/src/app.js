@@ -1007,22 +1007,42 @@ function boardFinderSection(finder, sources) {
   const boxes = new Map(checked.map(c => [c.id, h('input', { type: 'checkbox' })]));
   const picked = () => [...boxes].filter(([, box]) => box.checked).map(([id]) => id);
   const all = h('input', { type: 'checkbox', onchange: event => { for (const box of boxes.values()) box.checked = event.target.checked; } });
-  const harvest = (via, body = {}) => act('', async () => {
-    const r = await api('/api/board-finder/harvest', { via, ...body });
-    toast(`${viaName[via] ?? via}: ${r.boards} boards in ${r.urls} links, ${r.created} new, ${r.alreadySources} already sources${r.complete ? '' : ' (more to read next run)'}`);
-  });
+  // A search can take minutes (Common Crawl is slow): its button says so and stays disabled until it ends.
+  const running = new Set(finder.running ?? []);
+  const status = h('p', { class: 'muted' }, running.size ? `Searching ${[...running].map(v => viaName[v] ?? v).join(' and ')}… this can take a few minutes; the page updates when it is done.` : '');
+  const searchButton = (via, label) => h('button', { disabled: running.has(via), onclick: event => {
+    const button = event.currentTarget;
+    button.disabled = true; button.textContent = 'Searching…';
+    status.textContent = `Searching ${viaName[via] ?? via}… this can take a few minutes; the page updates when it is done.`;
+    void act('', async () => {
+      const r = await api('/api/board-finder/harvest', { via });
+      toast(`${viaName[via] ?? via}: ${r.boards} boards in ${r.urls} links, ${r.created} new, ${r.alreadySources} already sources${r.complete ? '' : ' (more to read next run)'}`);
+    });
+  } }, running.has(via) ? 'Searching…' : label);
+  // Opened while a search runs (started before a reload, say): check back until it ends, then redraw once.
+  if (running.size) {
+    const poll = async () => {
+      if (location.hash !== '#/sources') return;
+      const now = await api('/api/board-finder?state=checked&limit=1').catch(() => null);
+      if (now && !(now.running ?? []).length) return void render();
+      setTimeout(poll, 5000);
+    };
+    setTimeout(poll, 5000);
+  }
   const c = finder.counts;
   return [
     h('h2', {}, 'Board finder'),
     h('p', { class: 'muted' }, 'Finds company boards on the sites this app already reads, checks each one with its adapter, and lets you add the ones you want as sources. Added sources start switched off; dismissed boards are never proposed again.'),
     h('p', {}, `${c.found} to check, ${c.checked} checked, ${c.invalid} unreadable, ${c.added} added, ${c.dismissed} dismissed.`),
     h('div', { class: 'row' },
-      h('button', { onclick: () => void harvest('hn') }, "Find in HN Who's Hiring"),
-      h('button', { onclick: () => void harvest('commoncrawl') }, 'Find in Common Crawl'),
-      h('button', { disabled: !c.found, onclick: () => void act('', async () => {
+      searchButton('hn', "Find in HN Who's Hiring"),
+      searchButton('commoncrawl', 'Find in Common Crawl'),
+      h('button', { disabled: !c.found, onclick: event => { event.currentTarget.disabled = true; event.currentTarget.textContent = 'Checking…';
+        status.textContent = 'Checking boards one at a time… this can take a minute or two.'; void act('', async () => {
         const r = await api('/api/board-finder/check', { limit: 20 });
         toast(`${r.checked} checked, ${r.invalid} unreadable, ${r.failed} to retry`);
-      }) }, `Check ${Math.min(c.found, 20)} boards`)),
+      }); } }, `Check ${Math.min(c.found, 20)} boards`)),
+    status,
     table(['', 'Board', 'Site', 'Postings', 'Your filters keep', 'Sample titles', 'Found in'], checked.map(cand => h('tr', {},
       h('td', { class: 'check' }, boxes.get(cand.id)),
       h('td', {}, cand.companyName ?? cand.boardId, h('div', { class: 'muted' }, h('a', { href: cand.exampleUrl, target: '_blank', rel: 'noopener noreferrer' }, cand.boardId))),
