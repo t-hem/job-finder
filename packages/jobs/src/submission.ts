@@ -10,7 +10,7 @@ import { reviewPolicy } from "./applications.js";
 import { AUTO_REASON } from "./reviews.js";
 import type { HttpClient } from "./net.js";
 import { Policies, type Policy } from "./policies.js";
-import { createApplicationAdapter, type ApplicationAdapter, type ChallengeHandoff, type FormSession, type SubmitOutcome } from "./adapters/application.js";
+import { createApplicationAdapter, type ApplicationAdapter, type ChallengeHandoff, type CodeHandoff, type FormSession, type SubmitOutcome } from "./adapters/application.js";
 import { MAX_CAPTURE_AGE_MS, releaseUpload, resumeFileUpload, resumeUpload } from "./evidence.js";
 import { ResumeFiles } from "./resume-pdf.js";
 import type { FileUpload } from "./adapters/application.js";
@@ -24,6 +24,10 @@ export const SUBMISSION_GRACE_MS = 10 * 60 * 1000;
 export const CHALLENGE_WAIT_MS = 8 * 60 * 1000;
 /** A send waiting on a person at the browser window right now. Lives only as long as the send. */
 export type LiveChallenge = { applicationId: string; attemptId: string; company: string; title: string; formUrl: string; since: string; until: string };
+/** A send waiting for the code the site emailed you; `error` is the site's message about the last code tried. */
+export type LiveCode = LiveChallenge & { error: string | null };
+/** How long a send waits for you to enter an emailed code. */
+export const CODE_WAIT_MS = 15 * 60_000;
 export { MAX_CAPTURE_AGE_MS } from "./evidence.js";
 
 export type Gate = { code: string; detail: string };
@@ -61,7 +65,8 @@ export class SubmissionService {
   private readonly createSession?: () => FormSession;
   constructor(private readonly deps: { store: SettingsStore; db: DatabaseSync; dir: string; http: HttpClient;
     now?: () => number; captureAgeMs?: number; createAdapter?: (id: string) => ApplicationAdapter; createSession?: () => FormSession; graceMs?: number; allowPrivate?: boolean;
-    /** 0 (headless) stops at a puzzle; otherwise how long to wait for a person to solve it. */ challengeWaitMs?: number }) {
+    /** 0 (headless) stops at a puzzle; otherwise how long to wait for a person to solve it. */ challengeWaitMs?: number;
+    /** How long to wait for an emailed code (default CODE_WAIT_MS); it is entered in the app, so headless is fine. */ codeWaitMs?: number }) {
     this.now = deps.now ?? Date.now;
     this.captureAge = deps.captureAgeMs ?? MAX_CAPTURE_AGE_MS;
     this.createAdapter = deps.createAdapter ?? (id => createApplicationAdapter(id));
@@ -119,7 +124,7 @@ export class SubmissionService {
       resume = stored ? resumeFileUpload(this.deps.dir, stored) : resumeUpload(this.deps.db, this.deps.dir, applicationId, String(manifest["resumeTextHash"]));
       result = await adapter.submit({ attemptId, formUrl, idempotencyKey: String(attempt["idempotency_key"]),
         answers: (manifest["answers"] ?? {}) as Record<string, string>, resume }, { http: this.deps.http, allowPrivate: this.deps.allowPrivate === true, session: tracked?.session,
-        challenge: this.#handoff(attemptId, applicationId, formUrl) });
+        challenge: this.#handoff(attemptId, applicationId, formUrl), code: this.#codeHandoff(attemptId, applicationId, formUrl) });
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       const code = error instanceof SourceError ? error.code : "submit_failed";
@@ -229,6 +234,43 @@ export class SubmissionService {
       done: solved => {
         if (!this.#live.delete(attemptId)) return;
         event(this.deps.db, "application.challenge_done", "application", applicationId, { attemptId, solved }, this.now());
+      },
+    };
+  }
+
+  readonly #codes = new Map<string, LiveCode & { resolve: ((code: string | null) => void) | null }>();
+  /** Sends waiting right now for a code the site emailed you. */
+  liveCodes(): LiveCode[] { return [...this.#codes.values()].filter(entry => entry.resolve).map(({ resolve: _resolve, ...entry }) => entry); }
+  /** Your code for a waiting send: typed into the page by the send, never stored. */
+  enterCode(applicationId: string, code: string): { accepted: true } {
+    const entry = [...this.#codes.values()].find(candidate => candidate.applicationId === applicationId && candidate.resolve);
+    if (!entry) throw new AppError("no_code_wanted", "No send for this application is waiting for a code", 404);
+    const clean = code.replace(/[\s-]+/g, "");
+    if (!/^[A-Za-z0-9]{4,12}$/.test(clean)) throw new AppError("invalid_code", "The code should be the letters and digits from the email", 400);
+    const resolve = entry.resolve!;
+    entry.resolve = null;
+    event(this.deps.db, "application.code_entered", "application", applicationId, { attemptId: entry.attemptId }, this.now());
+    resolve(clean);
+    return { accepted: true };
+  }
+  #codeHandoff(attemptId: string, applicationId: string, formUrl: string): CodeHandoff {
+    const waitMs = this.deps.codeWaitMs ?? CODE_WAIT_MS;
+    return {
+      waitMs,
+      ask: error => new Promise(resolve => {
+        const job = this.deps.db.prepare("SELECT j.company,j.title FROM applications a JOIN jobs j ON j.id=a.job_id WHERE a.id=?").get(applicationId) as Record<string, unknown> | undefined;
+        const timer = setTimeout(() => { const entry = this.#codes.get(attemptId); if (entry?.resolve) { entry.resolve = null; resolve(null); } }, waitMs);
+        this.#codes.set(attemptId, { applicationId, attemptId, company: String(job?.["company"] ?? ""), title: String(job?.["title"] ?? ""), formUrl, error,
+          since: new Date(this.now()).toISOString(), until: new Date(this.now() + waitMs).toISOString(),
+          resolve: code => { clearTimeout(timer); resolve(code); } });
+        event(this.deps.db, "application.code_waiting", "application", applicationId, { attemptId, waitMs, retry: error !== null }, this.now());
+      }),
+      done: sent => {
+        const entry = this.#codes.get(attemptId);
+        if (!entry) return;
+        entry.resolve?.(null);
+        this.#codes.delete(attemptId);
+        event(this.deps.db, "application.code_done", "application", applicationId, { attemptId, sent }, this.now());
       },
     };
   }

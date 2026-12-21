@@ -28,8 +28,12 @@ export function submissionRoutes(app: FastifyInstance, { store, db, now, submiss
       JOIN applications ap ON ap.id=a.application_id JOIN jobs j ON j.id=ap.job_id WHERE a.state='unknown' ORDER BY a.send_started_at DESC LIMIT 100`).all(),
   }));
 
-  // Sends waiting right now for you to solve a CAPTCHA puzzle in the browser window.
-  app.get("/api/challenges", async () => ({ challenges: submission.liveChallenges() }));
+  // Sends waiting right now for you: a CAPTCHA puzzle in the browser window, or a code the site emailed you.
+  app.get("/api/challenges", async () => ({ challenges: submission.liveChallenges(), codes: submission.liveCodes() }));
+  /** The code the site emailed you, for a send waiting on it. Typed into the page, never stored. */
+  app.post<{ Params: { id: string }; Body: { code: string } }>("/api/applications/:id/email-code", {
+    schema: { body: { type: "object", additionalProperties: false, required: ["code"], properties: { code: { type: "string", minLength: 1, maxLength: 40 } } } },
+  }, async req => submission.enterCode(req.params.id, req.body.code));
 
   app.post<{ Params: { id: string } }>("/api/attempts/:id/submit", async req => {
     if (!createSession) throw new AppError("browser_unavailable", "No supervised browser is configured; submissions cannot be sent", 409);

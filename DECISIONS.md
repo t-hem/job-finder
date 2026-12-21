@@ -172,3 +172,12 @@ later decisions added.)
 - Layout unchanged: a heading stays with its first content, bullets are never split, no padding or
   shrinking; the current library lays out on two pages for every template.
 
+## Emailed codes are asked for in the app (2026-12-20)
+
+- When Greenhouse's bot check is unsure, Submit does not post the form: it emails an 8-character
+  code and shows a box for it. A send that meets such a box now waits (15 minutes) and asks you
+  in the app's alert banner; the code you enter is typed into the page and submit pressed again.
+  A code the site refuses is asked for again with its message, three tries at most.
+- No code in time, or three refusals, is "nothing was sent" (the approval stands, send again);
+  only the site's confirmation page counts as sent. The code is never stored or logged.
+

@@ -80,3 +80,8 @@ table.interviews td.notes { min-width: 260px; }
 table.interviews td.notes textarea { font-family: inherit; }
 .money-hint { color: #f0b46a; font-weight: 600; }
 details.json-section > summary .summary-actions { float: right; display: inline-flex; gap: 6px; }
+.bad-text { color: var(--bad, #b42318); font-weight: 600; }
+.challenge-banner form { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; width: 100%; margin: 0; }
+.challenge-banner form button { margin-left: 0; }
+.challenge-banner .bad-text { color: #fde68a; }
+.challenge-banner .muted { color: #fed7aa; }

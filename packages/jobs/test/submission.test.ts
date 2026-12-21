@@ -13,7 +13,7 @@ import { Applications } from "../src/applications.js";
 import { SubmissionService } from "../src/submission.js";
 import { Policies } from "../src/policies.js";
 import { NothingSentError, SourceError } from "../src/errors.js";
-import type { ApplicationAdapter, FormSession, SubmitOutcome } from "../src/adapters/application.js";
+import type { ApplicationAdapter, CodeHandoff, FormSession, SubmitOutcome } from "../src/adapters/application.js";
 import type { HttpClient } from "../src/net.js";
 import type { Settings } from "../src/settings.js";
 import { ResumeTexts, hashKey } from "../src/texts.js";
@@ -38,7 +38,7 @@ class ScriptedAdapter implements ApplicationAdapter {
   async submit(): Promise<SubmitOutcome> { this.calls++; return typeof this.behaviour === "function" ? await this.behaviour() : this.behaviour; }
 }
 
-function fixture(t: TestContext, options: { settings?: Partial<Settings>; adapter?: (adapter: ApplicationAdapter) => ApplicationAdapter; createSession?: () => FormSession; pdf?: boolean } = {}) {
+function fixture(t: TestContext, options: { settings?: Partial<Settings>; adapter?: (adapter: ApplicationAdapter) => ApplicationAdapter; createSession?: () => FormSession; pdf?: boolean; codeWaitMs?: number } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jobs-submit-"));
   const store = new SettingsStore(path.join(dir, "jobs.sqlite"));
   t.after(() => { store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
@@ -70,7 +70,7 @@ function fixture(t: TestContext, options: { settings?: Partial<Settings>; adapte
 
   const holder: { adapter: ApplicationAdapter } = { adapter: new ScriptedAdapter({ outcome: "submitted", confirmationText: "Thank you", externalId: "REF-1" }) };
   let injected: ApplicationAdapter | null = null;
-  const submission = new SubmissionService({ store, db: store.db, dir, http: offline, now: () => NOW, createSession: options.createSession,
+  const submission = new SubmissionService({ store, db: store.db, dir, http: offline, now: () => NOW, createSession: options.createSession, codeWaitMs: options.codeWaitMs,
     createAdapter: () => {
       if (!options.adapter) return holder.adapter;
       injected ??= options.adapter(holder.adapter);
@@ -394,4 +394,42 @@ test("the form gets the PDF résumé, and the send uploads the same bytes under 
     [["Ada-Lovelace-Resume.pdf", "application/pdf", manifest.resumeFile.hash]], "the form was given the PDF");
   assert.equal((await f.submission.submit(f.attemptId, { actor: "operator" })).state, "submitted");
   assert.deepEqual(sent, { filename: "Ada-Lovelace-Resume.pdf", mimeType: "application/pdf", bytes: "%PDF-1.7 fixture resume", hash: manifest.resumeFile.hash });
+});
+
+/** A site that emails a code before it accepts the form: the send asks for it and types what it gets. */
+class EmailCodeAdapter extends ScriptedAdapter {
+  typed: (string | null)[] = [];
+  override async submit(_input: unknown, context?: { code?: CodeHandoff }): Promise<SubmitOutcome> {
+    this.calls++;
+    const code = await context!.code!.ask(null);
+    this.typed.push(code);
+    context!.code!.done(code !== null);
+    if (!code) throw new NothingSentError("email_code_missing", "No code was entered; nothing was sent", false);
+    return { outcome: "submitted", confirmationText: "Thank you for applying" };
+  }
+}
+
+test("a send waiting for an emailed code asks you for it, types what you enter, and sends", async (t) => {
+  const f = await prepared(t, { adapter: () => new EmailCodeAdapter({ outcome: "submitted" }) });
+  const sending = f.submission.submit(f.attemptId, { actor: "operator" });
+  while (!f.submission.liveCodes().length) await new Promise(resolve => setTimeout(resolve, 5));
+  const [waiting] = f.submission.liveCodes();
+  assert.deepEqual([waiting!.applicationId, waiting!.company, waiting!.error], [f.applicationId, "Acme", null]);
+  assert.throws(() => f.submission.enterCode(f.applicationId, "no!"), /letters and digits/);
+  assert.throws(() => f.submission.enterCode("someone-else", "ABCD1234"), /No send for this application/);
+  f.submission.enterCode(f.applicationId, " abcd-1234 ");
+  const result = await sending;
+  assert.equal(result.state, "submitted");
+  assert.deepEqual((f.holder.adapter as EmailCodeAdapter).typed, ["abcd1234"]);
+  assert.deepEqual(f.submission.liveCodes(), []);
+  const stored = JSON.stringify(f.store.db.prepare("SELECT * FROM events WHERE subject_id=?").all(f.applicationId));
+  assert.ok(stored.includes("application.code_entered") && !stored.includes("abcd1234"), "the code itself is never stored");
+});
+
+test("no code within the wait means nothing was sent and the approval stands", async (t) => {
+  const f = await prepared(t, { adapter: () => new EmailCodeAdapter({ outcome: "submitted" }), codeWaitMs: 20 });
+  const result = await f.submission.submit(f.attemptId, { actor: "operator" });
+  assert.equal(result.blocked?.code, "email_code_missing");
+  assert.equal(f.store.db.prepare("SELECT state FROM application_attempts WHERE id=?").get(f.attemptId)!.state, "approved", "nothing was sent, so it can be sent again");
+  assert.deepEqual(f.submission.liveCodes(), []);
 });

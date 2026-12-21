@@ -94,6 +94,8 @@ export const GREENHOUSE_FORM: SiteProfile = {
   combobox: { input: "input.select__input[role='combobox']", option: ".select__menu .select__option", container: ".select__control",
     value: ".select__single-value", values: ".select__multi-value__label" },
   submit: "#application-form button[type='submit']",
+  // When its bot check is unsure, Greenhouse emails an 8-character code and posts the form only with it.
+  emailCode: { inputs: "input[id^='security-input-']", error: "#email-verification-error" },
   confirmation: { url: "/confirmation(?:[?#].*)?$", text: "thank you for applying|application (?:has been |was )?(?:successfully )?(?:submitted|received)" },
 };
 const GREENHOUSE_HOST = /^(job-boards|boards)(\.eu)?\.greenhouse\.io$/;

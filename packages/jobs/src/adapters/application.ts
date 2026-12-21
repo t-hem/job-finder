@@ -50,6 +50,13 @@ export type SiteProfile = {
    * pattern for the page's text (regular expressions, case-insensitive for text). Any one is enough.
    */
   confirmation?: { url?: string; selector?: string; text?: string };
+  /**
+   * A code the site emails you before it accepts the form (Greenhouse, when its bot check is
+   * unsure): the code's inputs (one per character, or one for all) and the element showing
+   * the site's error for a wrong or expired code. The form is sent only once the code is in
+   * and submit is pressed again.
+   */
+  emailCode?: { inputs: string; error?: string };
 };
 export type QuestionLayout = { container: string; label: string; requiredMarker?: string };
 export type FileUpload = { field: string; /** SHA-256 of the bytes, as 64 hex characters. */ hash: string; filename: string; mimeType: string; /** Local file the browser must upload (a copy under data/uploads); absent for in-process adapters. */ localPath?: string };
@@ -89,7 +96,7 @@ export interface FormSession {
    * Presses the site's real submit control. Called only by the submission service. Throw
    * `NothingSentError` only for a failure known to precede the press.
    */
-  submitForm(options?: { challenge?: ChallengeHandoff }): Promise<SubmitConfirmation>;
+  submitForm(options?: { challenge?: ChallengeHandoff; code?: CodeHandoff }): Promise<SubmitConfirmation>;
   screenshot(): Promise<Uint8Array>;
   /** The whole page, top to bottom, in as many WebP images as its height needs. */
   pageScreenshots?(): Promise<Uint8Array[]>;
@@ -103,7 +110,13 @@ export interface FormSession {
  * when it stops, solved or not. With `waitMs` 0 nobody is asked and nothing waits.
  */
 export type ChallengeHandoff = { waitMs: number; waiting(): void; done(solved: boolean): void };
-export type ApplicationContext = { http: HttpClient; allowPrivate: boolean; session?: FormSession; challenge?: ChallengeHandoff };
+/**
+ * Asks you for a code the site emailed you, while the send waits. `ask` resolves with the code
+ * you enter, or null when none came within `waitMs`; `error` is the site's message about the
+ * last code tried. The code is typed into the page and never stored.
+ */
+export type CodeHandoff = { waitMs: number; ask(error: string | null): Promise<string | null>; done(sent: boolean): void };
+export type ApplicationContext = { http: HttpClient; allowPrivate: boolean; session?: FormSession; challenge?: ChallengeHandoff; code?: CodeHandoff };
 
 export interface ApplicationAdapter {
   readonly id: string;
@@ -301,7 +314,7 @@ export class BrowserFormAdapter implements ApplicationAdapter {
       const more = await fillLiveForm(session, fresh, input.answers, input.resume);
       if (more.missing.length) throw new SourceError("unsupported_required_fields", `A question appeared that the approved answers do not cover: ${more.missing.join(", ")}`, false);
     }
-    const confirmation = await session.submitForm({ challenge: context.challenge });
+    const confirmation = await session.submitForm({ challenge: context.challenge, code: context.code });
     const image = await session.screenshot().catch(() => null);
     const text = confirmation.confirmationText?.trim() ?? null;
     // No readable confirmation is not a success: it is an unknown the operator must resolve.

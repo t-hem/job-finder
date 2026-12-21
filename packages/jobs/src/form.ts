@@ -3,7 +3,8 @@ import { NothingSentError, SourceError } from "./errors.js";
 import { assertImportableUrl } from "./net.js";
 import { guardBrowserRequests } from "./browser-network.js";
 import { webpScreenshot } from "./screenshots.js";
-import type { ChallengeHandoff, FormField, FormInspection, FormSession, ObservedForm, SiteProfile, SubmitConfirmation } from "./adapters/application.js";
+import type { ChallengeHandoff, CodeHandoff, FormField, FormInspection, FormSession, ObservedForm, SiteProfile, SubmitConfirmation } from "./adapters/application.js";
+type Page = import("puppeteer-core").Page;
 
 /** Narrow browser-side interop: these callbacks are serialized into the page, not run in Node. */
 type ControlLike = {
@@ -626,26 +627,10 @@ export class PuppeteerFormSession implements FormSession {
    * Nothing is inferred: if the site shows no readable confirmation, both fields are null
    * and the caller must treat the send as unknown.
    */
-  async submitForm(options: { challenge?: ChallengeHandoff } = {}): Promise<SubmitConfirmation> {
+  async submitForm(options: { challenge?: ChallengeHandoff; code?: CodeHandoff } = {}): Promise<SubmitConfirmation> {
     const page = this.requirePage();
-    const handle = this.site.submit ? await page.evaluateHandle((selector: string) => (globalThis as unknown as FormGlobals).document.querySelector(selector), this.site.submit)
-      : await page.evaluateHandle((marked: string, generic: string[]) => {
-      const g = globalThis as unknown as FormGlobals;
-      const explicit = g.document.querySelector(marked);
-      if (explicit) return explicit;
-      const owners = new Map<unknown, number>();
-      for (const element of Array.from(g.document.querySelectorAll("input[name], select[name], textarea[name]"))) {
-        const form = (element as NamedControl).form;
-        if (form) owners.set(form, (owners.get(form) ?? 0) + 1);
-      }
-      let best: ControlLike | null = null, most = 0;
-      for (const [form, count] of owners) if (count > most) { best = form as ControlLike; most = count; }
-      if (!best) return null;
-      for (const selector of generic) { const found = best.querySelectorAll(selector); if (found.length) return found[0]; }
-      return null;
-    }, MARKED_SUBMIT_SELECTOR, FORM_SUBMIT_SELECTORS);
-    const control = handle.asElement() as unknown as ClickHandle | null;
-    if (!control) { await handle.dispose(); throw new NothingSentError("submit_control_missing", "The form has no submit control; nothing was sent", false); }
+    const control = await this.#submitControl(page);
+    if (!control) throw new NothingSentError("submit_control_missing", "The form has no submit control; nothing was sent", false);
     const timeout = Math.min(this.options.timeoutMs ?? 20_000, 15_000);
     // A native form navigates after the click, while a script-driven one updates in place.
     // Listen for navigation before clicking so a fast one is not missed.
@@ -661,18 +646,40 @@ export class PuppeteerFormSession implements FormSession {
       // challenge puzzle the press brought up means the form was never posted.
       let deadline = Date.now() + timeout;
       const handoff = options.challenge && options.challenge.waitMs > 0 ? options.challenge : null;
-      let asked = false;
+      const codes = this.site.emailCode && options.code ? options.code : null;
+      let asked = false, codeTries = 0, codeAsked = false;
       const finish = (solved: boolean) => { if (asked) { asked = false; handoff!.done(solved); } };
+      const finishCode = (sent: boolean) => { if (codeAsked) { codeAsked = false; codes!.done(sent); } };
       try { for (;;) {
         const state = await page.evaluate(`(() => ({ confirmed: ${confirmed.url ? `new RegExp(${JSON.stringify(confirmed.url)}).test(location.href)` : "false"}
           || ${confirmed.selector ? `document.querySelector(${JSON.stringify(confirmed.selector)}) !== null` : "false"}
           || ${confirmed.text ? `new RegExp(${JSON.stringify(confirmed.text)}, "i").test(document.body?.innerText ?? "")` : "false"},
           text: (${confirmed.selector ? `document.querySelector(${JSON.stringify(confirmed.selector)})` : "null"} || document.querySelector("main") || document.body)?.innerText?.trim().slice(0, 2000) ?? null,
-          challenge: ${CHALLENGE_SCRIPT}.visible }))()`).catch(() => null) as { confirmed: boolean; text: string | null; challenge: boolean } | null;
-        if (state?.confirmed) { finish(true); return { finalUrl: page.url(), confirmationText: state.text || null, externalId: null, result: null }; }
+          challenge: ${CHALLENGE_SCRIPT}.visible,
+          code: ${this.site.emailCode ? `[...document.querySelectorAll(${JSON.stringify(this.site.emailCode.inputs)})].filter(el => el.offsetParent !== null).length` : "0"},
+          codeError: ${this.site.emailCode?.error ? `document.querySelector(${JSON.stringify(this.site.emailCode.error)})?.innerText?.trim() || null` : "null"} }))()`).catch(() => null) as
+          { confirmed: boolean; text: string | null; challenge: boolean; code: number; codeError: string | null } | null;
+        if (state?.confirmed) { finish(true); finishCode(true); return { finalUrl: page.url(), confirmationText: state.text || null, externalId: null, result: null }; }
         // Only on the page that was pressed: after a navigation the form was posted, and a
         // challenge on the next page says nothing about whether it arrived.
         const unsent = !left && page.url() === pressedAt;
+        // The site emailed you a code: it is asked for here, typed in, and submit pressed again.
+        // The first time it shows, and again after a code the site said was wrong or expired.
+        if (state && state.code > 0 && unsent && (codeTries === 0 || state.codeError)) {
+          if (!codes) throw new NothingSentError("email_code_requested", "The site emailed a code to confirm the application and this send cannot ask for it; nothing was sent", false);
+          if (codeTries >= 3) throw new NothingSentError("email_code_rejected", `The site refused the code three times (${state.codeError}); nothing was sent`, false);
+          codeAsked = true;
+          const code = await codes.ask(codeTries === 0 ? null : state.codeError);
+          if (!code) throw new NothingSentError("email_code_missing", `No code was entered within ${Math.round(codes.waitMs / 60000)} minutes; nothing was sent`, false);
+          await this.#typeCode(page, this.site.emailCode!.inputs, code);
+          const again = await this.#submitControl(page);
+          if (!again) throw new NothingSentError("submit_control_missing", "The submit control went away after the code was entered; nothing was sent", false);
+          try { await again.click(); } finally { await again.dispose().catch(() => undefined); }
+          codeTries++;
+          await page.waitForNetworkIdle({ idleTime: 600, timeout }).catch(() => undefined);
+          deadline = Date.now() + timeout;
+          continue;
+        }
         if (state?.challenge && unsent && !asked) {
           if (!handoff) throw new NothingSentError("challenge_presented", "The site asked for a CAPTCHA puzzle before sending; nothing was sent", false);
           // A person solves it in this window; the site posts the form once it is solved.
@@ -690,8 +697,52 @@ export class PuppeteerFormSession implements FormSession {
           return { finalUrl: page.url(), confirmationText: null, externalId: null, result: null };
         }
         await new Promise(resolve => setTimeout(resolve, 400));
-      } } finally { finish(false); }
+      } } finally { finish(false); finishCode(false); }
     }
+    return this.#readConfirmation(page, navigated);
+  }
+
+  /** Types a code into the site's code inputs: a character per input when there is one for each, else all in the first. */
+  async #typeCode(page: Page, selector: string, code: string): Promise<void> {
+    const inputs = (await page.$$(selector)).filter(Boolean);
+    try {
+      const each = inputs.length > 1 && inputs.length >= code.length;
+      for (const [index, input] of (each ? inputs : inputs.slice(0, 1)).entries()) {
+        // Whatever an earlier try left is cleared first.
+        await input.click();
+        await input.evaluate(element => { (element as unknown as { value: string }).value = ""; });
+        await page.keyboard.press("End"); await page.keyboard.press("Backspace");
+        const part = each ? code[index] ?? "" : code;
+        if (part) await input.type(part);
+      }
+    } finally { await Promise.all(inputs.map((input: import("puppeteer-core").ElementHandle) => input.dispose().catch(() => undefined))); }
+  }
+
+  /** The control that submits the form: the site's own, else a marked one, else the main form's submit button. */
+  async #submitControl(page: Page): Promise<ClickHandle | null> {
+    const handle = this.site.submit ? await page.evaluateHandle((selector: string) => (globalThis as unknown as FormGlobals).document.querySelector(selector), this.site.submit)
+      : await page.evaluateHandle((marked: string, generic: string[]) => {
+      const g = globalThis as unknown as FormGlobals;
+      const explicit = g.document.querySelector(marked);
+      if (explicit) return explicit;
+      const owners = new Map<unknown, number>();
+      for (const element of Array.from(g.document.querySelectorAll("input[name], select[name], textarea[name]"))) {
+        const form = (element as NamedControl).form;
+        if (form) owners.set(form, (owners.get(form) ?? 0) + 1);
+      }
+      let best: ControlLike | null = null, most = 0;
+      for (const [form, count] of owners) if (count > most) { best = form as ControlLike; most = count; }
+      if (!best) return null;
+      for (const selector of generic) { const found = best.querySelectorAll(selector); if (found.length) return found[0]; }
+      return null;
+    }, MARKED_SUBMIT_SELECTOR, FORM_SUBMIT_SELECTORS);
+    const control = handle.asElement() as unknown as ClickHandle | null;
+    if (!control) { await handle.dispose(); return null; }
+    return control;
+  }
+
+  /** The confirmation a site without its own confirmation profile renders: marked elements only, nothing inferred. */
+  async #readConfirmation(page: Page, navigated: Promise<boolean>): Promise<SubmitConfirmation> {
     const read = () => page.evaluate((selectors: { confirmation: string; reference: string }) => {
       const g = globalThis as unknown as FormGlobals;
       const read = (selector: string): { text: string | null; result: string | null } => {

@@ -103,6 +103,7 @@ async function refreshHeader() {
     $('review-count').textContent = String(work.needsYou); $('review-count').hidden = work.needsYou === 0;
     $('answer-count').textContent = String(answers.unanswered); $('answer-count').hidden = answers.unanswered === 0;
     showChallenges(live.challenges);
+    showCodes(live.codes ?? []);
   } catch { /* the page itself reports errors */ }
 }
 
@@ -124,6 +125,42 @@ function showChallenges(challenges) {
     if (alerted.has(c.attemptId)) continue;
     alerted.add(c.attemptId);
     if ('Notification' in window && Notification.permission === 'granted') new Notification('Job finder: solve a CAPTCHA', { body: `${c.company} — ${c.title}: solve it in the job-finder browser window.` });
+  }
+}
+// A send waiting for the code a site emailed you (Greenhouse's email verification): enter it
+// here and the send types it in and presses submit again. Redrawn only when what it shows
+// changes, so a code being typed is never wiped by the refresh.
+let codesShown = '';
+function showCodes(codes) {
+  const banner = $('code-banner');
+  const key = JSON.stringify(codes.map(c => [c.attemptId, c.error]));
+  if (key === codesShown) return;
+  codesShown = key;
+  banner.hidden = codes.length === 0;
+  if (!codes.length) { banner.replaceChildren(); return; }
+  const time = iso => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  banner.replaceChildren(...codes.map(c => {
+    const input = h('input', { type: 'text', autocomplete: 'one-time-code', inputmode: 'text', placeholder: 'Code from the email', size: 14, spellcheck: false });
+    const send = h('button', { class: 'primary', type: 'submit' }, 'Send code');
+    return h('form', { class: 'row', onsubmit: event => {
+      event.preventDefault();
+      if (!input.value.trim()) return toast('Enter the code from the email first.', true);
+      send.disabled = true; send.textContent = 'Sending…';
+      void api(`/api/applications/${c.applicationId}/email-code`, { code: input.value }).then(() => toast('Code entered: the application is being sent'), error => {
+        toast(error.message, true); send.disabled = false; send.textContent = 'Send code';
+      });
+    } },
+      h('strong', {}, 'Enter the code the site emailed you: '),
+      h('a', { href: `#/app/${c.applicationId}` }, `${c.company} — ${c.title}`), ' ',
+      c.error ? h('span', { class: 'bad-text' }, `The site said: ${c.error} `) : null,
+      input, send, h('span', { class: 'muted' }, ` waiting until ${time(c.until)}; without it nothing is sent.`));
+  }));
+  banner.querySelector('input')?.focus();
+  for (const c of codes) {
+    const id = `code:${c.attemptId}:${c.error ?? ''}`;
+    if (alerted.has(id)) continue;
+    alerted.add(id);
+    if ('Notification' in window && Notification.permission === 'granted') new Notification('Job finder: enter the emailed code', { body: `${c.company} — ${c.title}: enter the code the site emailed you.` });
   }
 }
 setInterval(() => { if (!document.hidden) void refreshHeader(); }, 8000);
