@@ -13,6 +13,7 @@ import { Applications } from "../src/applications.js";
 import { SubmissionService } from "../src/submission.js";
 import { Policies } from "../src/policies.js";
 import { NothingSentError, SourceError } from "../src/errors.js";
+import type { findCode, InboxConfig } from "../src/inbox.js";
 import type { ApplicationAdapter, CodeHandoff, FormSession, SubmitOutcome } from "../src/adapters/application.js";
 import type { HttpClient } from "../src/net.js";
 import type { Settings } from "../src/settings.js";
@@ -38,7 +39,8 @@ class ScriptedAdapter implements ApplicationAdapter {
   async submit(): Promise<SubmitOutcome> { this.calls++; return typeof this.behaviour === "function" ? await this.behaviour() : this.behaviour; }
 }
 
-function fixture(t: TestContext, options: { settings?: Partial<Settings>; adapter?: (adapter: ApplicationAdapter) => ApplicationAdapter; createSession?: () => FormSession; pdf?: boolean; codeWaitMs?: number } = {}) {
+function fixture(t: TestContext, options: { settings?: Partial<Settings>; adapter?: (adapter: ApplicationAdapter) => ApplicationAdapter; createSession?: () => FormSession; pdf?: boolean; codeWaitMs?: number;
+  codeInbox?: () => InboxConfig | null; findCode?: typeof findCode } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jobs-submit-"));
   const store = new SettingsStore(path.join(dir, "jobs.sqlite"));
   t.after(() => { store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
@@ -71,6 +73,7 @@ function fixture(t: TestContext, options: { settings?: Partial<Settings>; adapte
   const holder: { adapter: ApplicationAdapter } = { adapter: new ScriptedAdapter({ outcome: "submitted", confirmationText: "Thank you", externalId: "REF-1" }) };
   let injected: ApplicationAdapter | null = null;
   const submission = new SubmissionService({ store, db: store.db, dir, http: offline, now: () => NOW, createSession: options.createSession, codeWaitMs: options.codeWaitMs,
+    codeInbox: options.codeInbox, findCode: options.findCode, inboxPollMs: 5,
     createAdapter: () => {
       if (!options.adapter) return holder.adapter;
       injected ??= options.adapter(holder.adapter);
@@ -432,4 +435,17 @@ test("no code within the wait means nothing was sent and the approval stands", a
   assert.equal(result.blocked?.code, "email_code_missing");
   assert.equal(f.store.db.prepare("SELECT state FROM application_attempts WHERE id=?").get(f.attemptId)!.state, "approved", "nothing was sent, so it can be sent again");
   assert.deepEqual(f.submission.liveCodes(), []);
+});
+
+test("with a code inbox set up, the emailed code is read from it and the send finishes with no one there", async (t) => {
+  let looks = 0;
+  const f = await prepared(t, { adapter: () => new EmailCodeAdapter({ outcome: "submitted" }),
+    codeInbox: () => ({ host: "imap.example.com", user: "codes@example.com", password: "secret" }),
+    // The email arrives on the third look.
+    findCode: async (_config, input) => { looks++; assert.equal(input.company, "Acme"); return looks < 3 ? null : { code: "INBOX123", uid: 7, receivedAt: new Date(), subject: "Security code" }; } });
+  const result = await f.submission.submit(f.attemptId, { actor: "operator" });
+  assert.equal(result.state, "submitted");
+  assert.deepEqual((f.holder.adapter as EmailCodeAdapter).typed, ["INBOX123"]);
+  const events = JSON.stringify(f.store.db.prepare("SELECT * FROM events WHERE subject_id=?").all(f.applicationId));
+  assert.ok(events.includes("application.code_from_inbox") && !events.includes("INBOX123") && !events.includes("secret"));
 });

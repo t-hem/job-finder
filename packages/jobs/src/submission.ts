@@ -17,6 +17,7 @@ import type { FileUpload } from "./adapters/application.js";
 import { isWebp, Screenshots, screenshotHex, screenshotKey } from "./screenshots.js";
 import { enterStage, finishStage, receiptArtifact } from "./history.js";
 import { Receipts, ResumeTexts, hashKey } from "./texts.js";
+import { findCode as findInboxCode, type InboxConfig } from "./inbox.js";
 
 /** How long a `submitting` attempt may stay unresolved before it is honestly called unknown. */
 export const SUBMISSION_GRACE_MS = 10 * 60 * 1000;
@@ -25,7 +26,9 @@ export const CHALLENGE_WAIT_MS = 8 * 60 * 1000;
 /** A send waiting on a person at the browser window right now. Lives only as long as the send. */
 export type LiveChallenge = { applicationId: string; attemptId: string; company: string; title: string; formUrl: string; since: string; until: string };
 /** A send waiting for the code the site emailed you; `error` is the site's message about the last code tried. */
-export type LiveCode = LiveChallenge & { error: string | null };
+export type LiveCode = LiveChallenge & { error: string | null; /** Whether the code inbox is being read for it, and what went wrong reading it. */ inbox: { reading: boolean; error: string | null } };
+/** How often a waiting send looks in the code inbox. */
+export const INBOX_POLL_MS = 5000;
 /** How long a send waits for you to enter an emailed code. */
 export const CODE_WAIT_MS = 15 * 60_000;
 export { MAX_CAPTURE_AGE_MS } from "./evidence.js";
@@ -66,7 +69,9 @@ export class SubmissionService {
   constructor(private readonly deps: { store: SettingsStore; db: DatabaseSync; dir: string; http: HttpClient;
     now?: () => number; captureAgeMs?: number; createAdapter?: (id: string) => ApplicationAdapter; createSession?: () => FormSession; graceMs?: number; allowPrivate?: boolean;
     /** 0 (headless) stops at a puzzle; otherwise how long to wait for a person to solve it. */ challengeWaitMs?: number;
-    /** How long to wait for an emailed code (default CODE_WAIT_MS); it is entered in the app, so headless is fine. */ codeWaitMs?: number }) {
+    /** How long to wait for an emailed code (default CODE_WAIT_MS); it is entered in the app, so headless is fine. */ codeWaitMs?: number;
+    /** The code inbox's settings, read at each send (null: none set up); `findCode` is a test seam. */
+    codeInbox?: () => InboxConfig | null; findCode?: typeof findInboxCode; inboxPollMs?: number }) {
     this.now = deps.now ?? Date.now;
     this.captureAge = deps.captureAgeMs ?? MAX_CAPTURE_AGE_MS;
     this.createAdapter = deps.createAdapter ?? (id => createApplicationAdapter(id));
@@ -255,15 +260,45 @@ export class SubmissionService {
   }
   #codeHandoff(attemptId: string, applicationId: string, formUrl: string): CodeHandoff {
     const waitMs = this.deps.codeWaitMs ?? CODE_WAIT_MS;
+    // Codes already typed: a refused one is never read from the inbox again.
+    const tried: string[] = [];
+    let firstAsked: number | null = null;
     return {
       waitMs,
       ask: error => new Promise(resolve => {
         const job = this.deps.db.prepare("SELECT j.company,j.title FROM applications a JOIN jobs j ON j.id=a.job_id WHERE a.id=?").get(applicationId) as Record<string, unknown> | undefined;
-        const timer = setTimeout(() => { const entry = this.#codes.get(attemptId); if (entry?.resolve) { entry.resolve = null; resolve(null); } }, waitMs);
-        this.#codes.set(attemptId, { applicationId, attemptId, company: String(job?.["company"] ?? ""), title: String(job?.["title"] ?? ""), formUrl, error,
-          since: new Date(this.now()).toISOString(), until: new Date(this.now() + waitMs).toISOString(),
-          resolve: code => { clearTimeout(timer); resolve(code); } });
-        event(this.deps.db, "application.code_waiting", "application", applicationId, { attemptId, waitMs, retry: error !== null }, this.now());
+        const company = String(job?.["company"] ?? "");
+        firstAsked ??= this.now();
+        const inbox = this.deps.codeInbox?.() ?? null;
+        let poll: ReturnType<typeof setTimeout> | null = null;
+        const timer = setTimeout(() => { const entry = this.#codes.get(attemptId); if (entry?.resolve) { entry.resolve = null; if (poll) clearTimeout(poll); resolve(null); } }, waitMs);
+        const entry: LiveCode & { resolve: ((code: string | null) => void) | null } = { applicationId, attemptId, company, title: String(job?.["title"] ?? ""), formUrl, error,
+          since: new Date(this.now()).toISOString(), until: new Date(this.now() + waitMs).toISOString(), inbox: { reading: inbox !== null, error: null },
+          resolve: code => { clearTimeout(timer); if (poll) clearTimeout(poll); if (code) tried.push(code); resolve(code); } };
+        this.#codes.set(attemptId, entry);
+        event(this.deps.db, "application.code_waiting", "application", applicationId, { attemptId, waitMs, retry: error !== null, inbox: inbox !== null }, this.now());
+        // The code inbox is read alongside: whichever comes first, it or you, is typed in.
+        if (inbox) {
+          const find = this.deps.findCode ?? findInboxCode;
+          // From a minute before the code was first asked for: the email follows the press, and clocks differ.
+          const since = new Date(firstAsked - 60_000);
+          const look = async (): Promise<void> => {
+            if (!entry.resolve) return;
+            try {
+              const found = await find(inbox, { since, company, exclude: tried });
+              entry.inbox.error = null;
+              if (found && entry.resolve) {
+                const take = entry.resolve;
+                entry.resolve = null;
+                event(this.deps.db, "application.code_from_inbox", "application", applicationId, { attemptId, messageUid: found.uid, subject: found.subject.slice(0, 200) }, this.now());
+                take(found.code);
+                return;
+              }
+            } catch (problem) { entry.inbox.error = problem instanceof Error ? problem.message : String(problem); }
+            if (entry.resolve) poll = setTimeout(() => void look(), this.deps.inboxPollMs ?? INBOX_POLL_MS);
+          };
+          void look();
+        }
       }),
       done: sent => {
         const entry = this.#codes.get(attemptId);

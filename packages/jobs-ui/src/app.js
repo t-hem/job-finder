@@ -133,7 +133,7 @@ function showChallenges(challenges) {
 let codesShown = '';
 function showCodes(codes) {
   const banner = $('code-banner');
-  const key = JSON.stringify(codes.map(c => [c.attemptId, c.error]));
+  const key = JSON.stringify(codes.map(c => [c.attemptId, c.error, c.inbox?.reading, c.inbox?.error]));
   if (key === codesShown) return;
   codesShown = key;
   banner.hidden = codes.length === 0;
@@ -153,7 +153,8 @@ function showCodes(codes) {
       h('strong', {}, 'Enter the code the site emailed you: '),
       h('a', { href: `#/app/${c.applicationId}` }, `${c.company} — ${c.title}`), ' ',
       c.error ? h('span', { class: 'bad-text' }, `The site said: ${c.error} `) : null,
-      input, send, h('span', { class: 'muted' }, ` waiting until ${time(c.until)}; without it nothing is sent.`));
+      input, send, h('span', { class: 'muted' }, ` waiting until ${time(c.until)}; without it nothing is sent.`),
+      c.inbox?.reading ? h('span', { class: 'muted' }, c.inbox.error ? ` The code inbox could not be read: ${c.inbox.error}` : ' Also watching the code inbox: it is entered by itself if the email arrives there.') : null);
   }));
   banner.querySelector('input')?.focus();
   for (const c of codes) {

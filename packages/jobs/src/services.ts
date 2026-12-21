@@ -9,6 +9,7 @@ import { Postings } from "./postings.js";
 import { Sources } from "./sources.js";
 import { Discovery } from "./discovery.js";
 import { BoardFinder } from "./board-finder.js";
+import { readInboxConfig } from "./inbox.js";
 import { SchedulerLock } from "./lease.js";
 import { Reviews } from "./reviews.js";
 import { Library } from "./library.js";
@@ -107,7 +108,9 @@ export function createServices(config: ServiceConfig, store: SettingsStore, dir:
     } }),
     submission: new SubmissionService({ store, db, dir, http, now, createSession, allowPrivate: config.allowPrivateImport === true,
       // Only a window someone can see can be handed to them.
-      challengeWaitMs: deps.challengeWaitMs ?? (config.browserVisible === true ? CHALLENGE_WAIT_MS : 0) }),
+      challengeWaitMs: deps.challengeWaitMs ?? (config.browserVisible === true ? CHALLENGE_WAIT_MS : 0),
+      // The code inbox (data/email-inbox.json), read at each send so setting it up needs no restart.
+      codeInbox: () => { try { return readInboxConfig(dir); } catch { return null; } } }),
     records: new Records({ db, now }),
     screening: new Screening(db, now),
     scheduler: new DiscoveryScheduler({ store, sources, discovery, lock, owner: `jobs-${process.pid}`, now }),

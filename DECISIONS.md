@@ -180,4 +180,10 @@ later decisions added.)
   A code the site refuses is asked for again with its message, three tries at most.
 - No code in time, or three refusals, is "nothing was sent" (the approval stands, send again);
   only the site's confirmation page counts as sent. The code is never stored or logged.
+- A code inbox of its own (never your personal mailbox) can receive these codes: your mail
+  forwards the site's code emails to it, and a waiting send reads it every few seconds alongside
+  the banner, typing the newest code for that company that arrived since the send. Settings live
+  in `data/email-inbox.json` (host, port, user, password; not in git). It is read with a small
+  read-only IMAP client: EXAMINE and BODY.PEEK, so nothing is marked read, moved or deleted, and
+  no mail library is added. `npm run inbox-check` tests the login without printing a code.
 

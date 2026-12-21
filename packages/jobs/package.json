@@ -11,7 +11,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "node --test --import tsx test/*.test.ts",
     "start": "node dist/index.js",
-    "dev": "tsx src/index.ts"
+    "dev": "tsx src/index.ts",
+    "inbox-check": "node scripts/inbox-check.mjs"
   },
   "dependencies": { "fastify": "5.12.4", "puppeteer-core": "25.11.0" },
   "devDependencies": { "@types/node": "22.18.1", "tsx": "4.23.13", "typescript": "5.9.3" }
