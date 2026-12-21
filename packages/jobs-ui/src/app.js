@@ -194,6 +194,25 @@ async function approveWaiting(item, reason, settingsRevision) {
   }
   return any;
 }
+/**
+ * Moves an application one step on: approves what waits on your approval, or, when it is
+ * approved and ready, sends it. Returns false when it had neither. A send the service refused
+ * (draft mode, a site that stops sending…) is reported as a failure, never counted as sent.
+ */
+async function advance(item, reason, settingsRevision) {
+  if (await approveWaiting(item, reason, settingsRevision)) return true;
+  const send = item.waiting.find(entry => entry.kind === 'send');
+  if (!send) return false;
+  const result = await api(`/api/attempts/${send.attemptId}/submit`, {});
+  if (result.blocked) throw new Error(`not sent: ${result.blocked.detail}`);
+  if (result.outcome && result.outcome !== 'submitted') throw new Error(`send finished as ${result.outcome}${result.detail ? `: ${result.detail}` : ''}`);
+  return true;
+}
+const stepCounts = list => ({ approve: list.filter(item => item.waiting.some(entry => entry.reviewId || entry.kind === 'application-approval')).length,
+  send: list.filter(item => !item.waiting.some(entry => entry.reviewId || entry.kind === 'application-approval') && item.waiting.some(entry => entry.kind === 'send')).length });
+const stepQuestion = (list, how) => { const { approve, send } = stepCounts(list);
+  if (!approve && !send) return `Nothing${how.replace(/^ for/, ' among')} is waiting on an approval or a send. Continue anyway?`;
+  return `${[approve ? `Approve ${approve}` : null, send ? `SEND ${send} to the employer${send === 1 ? '' : 's'} now` : null].filter(Boolean).join(' and ')}${how}?${send ? ' A sent application cannot be taken back.' : ''}`; };
 const cancelItem = (item, reason) => api(`/api/work/${item.id}/cancel`, { reason });
 /** Asks for the reason, then cancels. Returns null if you changed your mind. */
 const askCancelReason = (what = 'this application') => {
@@ -301,7 +320,7 @@ async function workPage(view) {
     refresh();
   } });
   const chosen = () => visible.filter(item => selected.has(item.id));
-  const waitingApprovals = () => visible.filter(item => item.waiting.some(entry => entry.reviewId || entry.kind === 'application-approval'));
+  const nextSteps = () => visible.filter(item => item.waiting.some(entry => entry.reviewId || entry.kind === 'application-approval' || entry.kind === 'send'));
   const bulk = (label, fn, opts = {}) => h('button', { class: opts.class, onclick: () => {
     const picked = opts.all ? visible : chosen();
     if (!picked.length) return toast(opts.all ? 'Nothing to do.' : 'Select at least one application.', true);
@@ -310,8 +329,9 @@ async function workPage(view) {
     if (opts.ask && extra === null) return;
     void act(null, () => runBulk(label, picked, item => fn(item, extra)));
   } }, label);
-  const lazy = bulk('Lazy pass', item => approveWaiting(item, LAZY_REASON, settings.revision), {
-    class: 'lazy', all: true, confirm: () => `Approve everything waiting on ${waitingApprovals().length} application(s)${visible.length < items.length ? ' shown' : ''} without reviewing it? Each is recorded as a lazy pass.` });
+  // Both move applications one step on: an approval is given, an approved one is sent.
+  const lazy = bulk('Lazy pass', item => advance(item, LAZY_REASON, settings.revision), {
+    class: 'lazy', all: true, confirm: () => nextSteps().length ? stepQuestion(nextSteps(), ` for every application${visible.length < items.length ? ' shown' : ''}, without reviewing them (recorded as a lazy pass)`) : 'Nothing is waiting on an approval or a send.' });
 
   // ----- filters -----
   const set = (field, value) => { state[field] = value; save(); refresh(); };
@@ -393,7 +413,8 @@ async function workPage(view) {
     for (const id of [...selected]) if (!visible.some(item => item.id === id)) selected.delete(id);
     checkAll.checked = visible.length > 0 && visible.every(item => selected.has(item.id));
     const filtered = visible.length < items.length;
-    lazy.textContent = `Lazy pass: approve all ${waitingApprovals().length} waiting${filtered ? ' shown' : ''}`;
+    { const { approve, send } = stepCounts(visible);
+      lazy.textContent = `Lazy pass: ${[approve ? `approve ${approve}` : null, send ? `send ${send}` : null].filter(Boolean).join(', ') || 'nothing waiting'}${filtered ? ' shown' : ''}`; }
     const more = data.total > data.items.length ? ` (the first ${data.items.length} of ${data.total}: narrow it down to see the rest)` : '';
     showing.textContent = filtered ? `Showing ${visible.length} of ${items.length}${more}` : more.trim();
     clear.hidden = !filterFields.some(field => state[field] !== LIST_DEFAULTS[field]);
@@ -414,7 +435,7 @@ async function workPage(view) {
     view === 'active' ? h('div', { class: 'row' },
       h('label', { class: 'inline' }, checkAll, 'Select all'),
       bulk('Start', item => api(`/api/work/${item.id}/start`, {}), { class: 'primary' }),
-      bulk('Approve', item => approveWaiting(item, 'Approved from the list', settings.revision)),
+      bulk('Approve', item => advance(item, 'Approved from the list', settings.revision), { confirm: () => stepQuestion(chosen(), ' for the selected applications') }),
       bulk('Cancel', (item, reason) => cancelItem(item, reason), { ask: n => askCancelReason(`${n} application(s)`) }),
       lazy) : null,
     filters,

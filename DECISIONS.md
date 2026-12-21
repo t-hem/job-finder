@@ -187,3 +187,10 @@ later decisions added.)
   read-only IMAP client: EXAMINE and BODY.PEEK, so nothing is marked read, moved or deleted, and
   no mail library is added. `npm run inbox-check` tests the login without printing a code.
 
+## Bulk Approve and Lazy pass move applications one step on (2026-12-20)
+
+- On the list, Approve (the ticked applications) and Lazy pass (every application shown) take
+  each one's next step: an approval waiting on you is given, and an application already approved
+  is sent. One step per click: an approval does not also send. Both ask first with the counts
+  ("Approve 2 and SEND 3…"), and a send the service refuses is reported, never counted as sent.
+
