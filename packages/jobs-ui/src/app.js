@@ -711,6 +711,7 @@ async function applicationPage(id) {
           });
         } }, 'Send application') : entry.stageRunId ? h('a', { href: `#/stage/${entry.stageRunId}` }, 'Open stage') : null))) : null,
 
+    item.state === 'submitted' ? confirmationCard(record) : null,
     item.state === 'submitted' ? interviewsCard(item) : null,
 
     agent ? h('div', { class: 'card' }, h('h3', {}, `Agent: ${agent.label}`),
@@ -758,13 +759,21 @@ async function applicationPage(id) {
     jsonSection('Full record (JSON)', record, `${`${item.company}-${item.title}`.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 80) || 'case'}-${short(id)}.json`),
   ];
 }
+/** What the site showed when the application was sent: its screenshot and the receipt text. */
+function confirmationCard(record) {
+  const sent = (record.attempts ?? []).filter(a => a.state === 'submitted').at(-1);
+  if (!sent || (!sent.receipt_screenshot_hash && !sent.receiptText)) return null;
+  return h('details', { class: 'card' }, h('summary', {}, `Confirmation from the site (sent ${when(sent.finished_at)})`),
+    sent.receipt_screenshot_hash ? screenshotView(sent.receipt_screenshot_hash, `confirmation-${short(sent.id)}.webp`, 'Confirmation page') : null,
+    sent.receiptText ? h('pre', {}, sent.receiptText) : null);
+}
 /** Shows a stored screenshot, with a download button. */
-function screenshotView(hash, name) {
+function screenshotView(hash, name, alt = 'Captured posting') {
   const holder = h('div', { class: 'screenshot' });
   void (async () => {
     const response = await fetch(`/api/screenshots/${hash}`);
     if (!response.ok) { holder.textContent = 'Screenshot unavailable.'; return; }
-    holder.replaceChildren(h('img', { src: URL.createObjectURL(await response.blob()), alt: 'Captured posting' }));
+    holder.replaceChildren(h('img', { src: URL.createObjectURL(await response.blob()), alt }));
   })();
   return [h('button', { onclick: () => void download(hash, name, 'screenshot') }, 'Download screenshot'), holder];
 }

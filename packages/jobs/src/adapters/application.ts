@@ -315,7 +315,8 @@ export class BrowserFormAdapter implements ApplicationAdapter {
       if (more.missing.length) throw new SourceError("unsupported_required_fields", `A question appeared that the approved answers do not cover: ${more.missing.join(", ")}`, false);
     }
     const confirmation = await session.submitForm({ challenge: context.challenge, code: context.code });
-    const image = await session.screenshot().catch(() => null);
+    // The whole confirmation page, like a posting capture; the visible part only if that fails.
+    const image = (session.pageScreenshots ? (await session.pageScreenshots().catch(() => []))[0] : undefined) ?? await session.screenshot().catch(() => null);
     const text = confirmation.confirmationText?.trim() ?? null;
     // No readable confirmation is not a success: it is an unknown the operator must resolve.
     if (!text && !confirmation.externalId) return { outcome: "unknown", confirmationText: null, confirmationImage: image, detail: "The site showed no readable confirmation of the send" };

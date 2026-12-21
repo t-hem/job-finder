@@ -15,7 +15,7 @@ import { MAX_CAPTURE_AGE_MS, releaseUpload, resumeFileUpload, resumeUpload } fro
 import { ResumeFiles } from "./resume-pdf.js";
 import type { FileUpload } from "./adapters/application.js";
 import { isWebp, Screenshots, screenshotHex, screenshotKey } from "./screenshots.js";
-import { enterStage, finishStage, receiptArtifact } from "./history.js";
+import { enterStage, finishStage, receiptArtifact, screenshotArtifact } from "./history.js";
 import { Receipts, ResumeTexts, hashKey } from "./texts.js";
 import { findCode as findInboxCode, type InboxConfig } from "./inbox.js";
 
@@ -172,7 +172,8 @@ export class SubmissionService {
       db.prepare("UPDATE applications SET state=?, block_reason=NULL, state_code=NULL, state_reason=NULL, updated_at=? WHERE id=?").run(state === "submitted" ? "submitted" : "error", finishedAt, applicationId);
       const stage = state === "submitted" ? "submitted" : state === "rejected" ? "send_refused" : "outcome_unknown";
       finishStage(db, { applicationId, producedBy: "browser send", outcome: state === "unknown" ? "failed" : "done", result: `Send ${stage.replace("_", " ")}`,
-        resultData: { attemptId, externalId: result.externalId ?? null }, artifacts: receiptHash ? [receiptArtifact(receiptHash)] : [], at: this.now() });
+        // The confirmation as the site showed it: its text and its full-page screenshot.
+        resultData: { attemptId, externalId: result.externalId ?? null }, artifacts: [...(receiptHash ? [receiptArtifact(receiptHash)] : []), ...(imageHash ? [screenshotArtifact(imageHash)] : [])], at: this.now() });
       enterStage(db, { applicationId, stage, by: "browser send", detail: result.detail ?? undefined, at: this.now() });
     });
     event(db, state === "submitted" ? "application.submitted" : state === "rejected" ? "application.rejected" : "application.submission_unknown",
