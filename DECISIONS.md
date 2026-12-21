@@ -207,3 +207,10 @@ later decisions added.)
   filled, and confirmations were captured as the visible part only. It passes on the optional
   steps (`newFields`, `pageScreenshots`) too.
 
+## Type-ahead fields retry before failing (2026-12-20)
+
+- A type-ahead's suggestions come from the site's search as the value is typed; a slow or dropped
+  search showed none and failed a send (Greenhouse's school, which the same search answers a
+  minute later). The value is typed up to three times, with a growing pause, before the field
+  is reported as having no match.
+

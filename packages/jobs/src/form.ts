@@ -543,11 +543,18 @@ export class PuppeteerFormSession implements FormSession {
     const input = await page.$(selector);
     if (!input) throw new SourceError("field_missing", `The form no longer has a field named ${field}`, true);
     try {
-      await input.click({ count: 3 });
-      await page.keyboard.press("Backspace");
-      await input.type(value, { delay: 40 });
-      await page.waitForFunction(`[...document.querySelectorAll(${JSON.stringify(option)})].some(el => el.getClientRects().length)`, { timeout: 15_000 })
-        .catch(() => { throw new SourceError("autocomplete_no_match", `The site suggested nothing for ${field} = ${JSON.stringify(value)}`, false); });
+      // The suggestions come from the site's search as you type; a slow or dropped search shows
+      // none. Typed again (which searches again) before deciding the site has nothing.
+      let shown = false;
+      for (let typing = 0; typing < 3 && !shown; typing++) {
+        if (typing) { await page.keyboard.press("Escape").catch(() => undefined); await new Promise(resolve => setTimeout(resolve, 1500 * typing)); }
+        await input.click({ count: 3 });
+        await page.keyboard.press("Backspace");
+        await input.type(value, { delay: 40 });
+        shown = await page.waitForFunction(`[...document.querySelectorAll(${JSON.stringify(option)})].some(el => el.getClientRects().length)`, { timeout: 15_000 })
+          .then(() => true, () => false);
+      }
+      if (!shown) throw new SourceError("autocomplete_no_match", `The site suggested nothing for ${field} = ${JSON.stringify(value)} (typed 3 times)`, false);
       // Suggestion lists redraw as they filter: the match is found and clicked in one step in
       // the page, by its text at that moment, and tried again if the list was still changing.
       const wanted = value.replace(/\s+/g, " ").trim().toLowerCase();
