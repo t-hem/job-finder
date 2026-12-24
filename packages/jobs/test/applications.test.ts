@@ -153,6 +153,9 @@ test("a Greenhouse posting on the company's own careers page is prepared from th
   const applicationId = String(store.db.prepare("SELECT id FROM applications WHERE job_id=?").get(jobId)!.id);
   assert.deepEqual(preparationTarget(store.db, applicationId, {}),
     { adapterId: "greenhouse", formUrl: "https://job-boards.greenhouse.io/embed/job_app?for=talkco&token=5739521004" });
+  // "Prepare again" sends the posting's own page back with the adapter: still the embed form.
+  assert.equal(preparationTarget(store.db, applicationId, { formUrl: "https://www.talk.example/careers/job?gh_jid=5739521004", adapterId: "greenhouse" }).formUrl,
+    "https://job-boards.greenhouse.io/embed/job_app?for=talkco&token=5739521004");
   // A form URL given by hand is kept as it is.
   assert.equal(preparationTarget(store.db, applicationId, { formUrl: "https://www.talk.example/apply", adapterId: "greenhouse" }).formUrl, "https://www.talk.example/apply");
 });

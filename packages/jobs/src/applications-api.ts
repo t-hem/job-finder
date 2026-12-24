@@ -39,11 +39,13 @@ export async function continueHandoff(services: Services, applicationId: string,
 export function preparationTarget(db: Services["store"]["db"], applicationId: string, given: { adapterId?: string; formUrl?: string }): { adapterId: string; formUrl: string } {
   const job = db.prepare("SELECT j.id,j.canonical_url FROM applications a JOIN jobs j ON j.id=a.job_id WHERE a.id=?").get(applicationId) as { id: string; canonical_url: string } | undefined;
   if (!job) throw new AppError("application_missing", "Application not found", 404);
-  let formUrl = given.formUrl ?? job.canonical_url;
+  // The posting's own page, sent back by "Prepare again", counts as no form URL given.
+  const asked = given.formUrl && given.formUrl !== job.canonical_url ? given.formUrl : undefined;
+  let formUrl = asked ?? job.canonical_url;
   // A Greenhouse posting the company shows on its own careers page (Talkspace's
   // `/careers/job?gh_jid=`) has the form in a frame there, behind the site's cookie banner: the
   // board's embed page is that form itself.
-  if (!given.formUrl && !given.adapterId && !applicationAdapterForUrl(formUrl)) formUrl = greenhouseEmbed(db, job.id) ?? formUrl;
+  if (!asked && (!given.adapterId || given.adapterId === "greenhouse") && !applicationAdapterForUrl(formUrl)) formUrl = greenhouseEmbed(db, job.id) ?? formUrl;
   const fromSource = () => {
     const ids = new Set(applicationAdapterIds());
     const rows = db.prepare("SELECT DISTINCT s.adapter_id FROM applications a JOIN job_aliases j ON j.job_id=a.job_id JOIN sources s ON s.id=j.source_id WHERE a.id=?")
