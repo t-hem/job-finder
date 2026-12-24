@@ -4,6 +4,7 @@ import { AppError } from "./errors.js";
 import { event } from "./events.js";
 import { createApplicationAdapter, applicationAdapterIds, applicationAdapterForUrl } from "./adapters/application.js";
 import type { Services } from "./services.js";
+import { greenhouseEmbed } from "./start.js";
 
 /**
  * Preparation, review package, approval and manual reconciliation. Preparation is the only
@@ -36,8 +37,13 @@ export async function continueHandoff(services: Services, applicationId: string,
  * site on the employer's own domain).
  */
 export function preparationTarget(db: Services["store"]["db"], applicationId: string, given: { adapterId?: string; formUrl?: string }): { adapterId: string; formUrl: string } {
-  const formUrl = given.formUrl ?? String((db.prepare("SELECT j.canonical_url FROM applications a JOIN jobs j ON j.id=a.job_id WHERE a.id=?")
-    .get(applicationId) ?? (() => { throw new AppError("application_missing", "Application not found", 404); })())["canonical_url"]);
+  const job = db.prepare("SELECT j.id,j.canonical_url FROM applications a JOIN jobs j ON j.id=a.job_id WHERE a.id=?").get(applicationId) as { id: string; canonical_url: string } | undefined;
+  if (!job) throw new AppError("application_missing", "Application not found", 404);
+  let formUrl = given.formUrl ?? job.canonical_url;
+  // A Greenhouse posting the company shows on its own careers page (Talkspace's
+  // `/careers/job?gh_jid=`) has the form in a frame there, behind the site's cookie banner: the
+  // board's embed page is that form itself.
+  if (!given.formUrl && !given.adapterId && !applicationAdapterForUrl(formUrl)) formUrl = greenhouseEmbed(db, job.id) ?? formUrl;
   const fromSource = () => {
     const ids = new Set(applicationAdapterIds());
     const rows = db.prepare("SELECT DISTINCT s.adapter_id FROM applications a JOIN job_aliases j ON j.job_id=a.job_id JOIN sources s ON s.id=j.source_id WHERE a.id=?")

@@ -226,3 +226,14 @@ later decisions added.)
   still sent to Switchboard as `tools`. A new harness (e.g. Vibe) is a stage prompt's `harness:`
   line, with nothing harness-specific here.
 
+## Company-hosted Greenhouse postings, and consent managers (2026-12-23)
+
+- A Greenhouse board's `absolute_url` can be the company's own careers page (Talkspace's
+  `/careers/job?gh_jid=`), where the form sits in a frame behind the site's cookie banner. The
+  form reader saw only the banner's switches and asked them as questions. When the posting's
+  page belongs to no application adapter and the job came from a Greenhouse board, preparation
+  now uses the board's embed form (`job-boards.greenhouse.io/embed/job_app?for=<board>&token=<id>`).
+- Fields inside a cookie or consent manager (matched by "cookie" or the common tools' names:
+  OneTrust, Cookiebot, TrustArc, Osano, Didomi, Usercentrics, iubenda, Quantcast, Termly) are
+  never questions. A bare "consent" is not matched, since application forms ask for consent too.
+

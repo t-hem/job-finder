@@ -87,6 +87,17 @@ type Target = { selector: string; type: string; control: "input" | "buttons" | "
  * Runs in the page with the site profile. Reads every question: its key, text, type, options and
  * whether it is required. Plain JavaScript, so nothing here depends on Node's types.
  */
+/**
+ * A cookie or consent manager's banner and settings panel, whichever site draws it: by the words
+ * "cookie" or the common consent tools' own names (OneTrust, Cookiebot, TrustArc, Osano, Didomi,
+ * Usercentrics, iubenda, Quantcast, Termly). Not a bare "consent", which application forms use
+ * for their own questions ("I consent to the processing of my data").
+ */
+export const CONSENT_MANAGER = ["[id*='cookie' i]", "[class*='cookie' i]", "[data-ui*='cookie' i]", "[aria-label*='cookie' i]",
+  "[id^='onetrust' i]", "[class*='onetrust' i]", "[id^='ot-sdk' i]", "[class*='ot-sdk' i]", "[id*='cookiebot' i]", "[id*='truste' i]",
+  "[class*='truste' i]", "[class*='osano' i]", "[id*='didomi' i]", "[id*='usercentrics' i]", "[id*='iubenda' i]", "[class*='qc-cmp' i]",
+  "[id*='termly' i]"].join(", ");
+
 const READ_FORM = String.raw`(profile) => {
   const questions = profile.question ? [].concat(profile.question) : [];
   // "Question *", "Question*Required" (a screen-reader word after the star), "Required. Question".
@@ -215,7 +226,7 @@ const READ_FORM = String.raw`(profile) => {
     // Only the application form, when the site names it: not a cookie banner's switches.
     if (profile.form && !el.closest(profile.form)) return null;
     // A cookie dialog's switches are never questions, whichever site draws it.
-    if (el.closest("[id*='cookie' i], [class*='cookie' i], [data-ui*='cookie' i], [aria-label*='cookie' i]")) return null;
+    if (el.closest(${JSON.stringify(CONSENT_MANAGER)})) return null;
     if (!["radio", "checkbox", "file", "select", "hidden"].includes(type) && concealed(el)) return null;
     const key = keyOf(el);
     if (!key) return null;
@@ -313,7 +324,7 @@ const FILL = String.raw`({ selector, control, value, option, byLabel }) => {
 /** Runs in the page: what each known field shows now. A group reports once. */
 /** Presses a cookie banner's decline/reject control, if there is one; returns whether it did. */
 const DECLINE_COOKIES = String.raw`(async () => {
-  const banner = "[id*='cookie' i], [class*='cookie' i], [data-ui*='cookie' i], [aria-label*='cookie' i], [id*='consent' i], [class*='consent' i], [data-ui*='consent' i]";
+  const banner = ${JSON.stringify(CONSENT_MANAGER + ", [id*='consent' i], [class*='consent' i], [data-ui*='consent' i]")};
   const text = el => (el.textContent || "").replace(/\s+/g, " ").trim();
   const find = pattern => [...document.querySelectorAll("button, [role='button'], a")].find(el => el.closest(banner) && el.getClientRects().length
     && pattern.test(text(el)) && !/(?:accept|allow) all/i.test(text(el)));

@@ -44,8 +44,8 @@ export function notThePosting(title: string, text: string, finalUrl: string): st
   return null;
 }
 
-/** The Greenhouse embed page for a job discovered on a Greenhouse board, else null. */
-function greenhouseEmbed(db: StartDeps["db"], jobId: string): string | null {
+/** The Greenhouse embed page (posting and form) for a job discovered on a Greenhouse board, else null. */
+export function greenhouseEmbed(db: Pick<StartDeps["db"], "prepare">, jobId: string): string | null {
   const row = db.prepare(`SELECT a.external_id, json_extract(s.config_json,'$.boardId') AS board FROM job_aliases a JOIN sources s ON s.id=a.source_id
     WHERE a.job_id=? AND s.adapter_id='greenhouse' LIMIT 1`).get(jobId) as { external_id: string | null; board: string | null } | undefined;
   return row?.external_id && row.board ? `https://job-boards.greenhouse.io/embed/job_app?for=${encodeURIComponent(row.board)}&token=${encodeURIComponent(row.external_id)}` : null;

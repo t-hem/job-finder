@@ -140,3 +140,19 @@ test("a handoff block is resolved with the recorded context and can continue", a
   assert.equal(store.db.prepare("SELECT count(*) AS n FROM events WHERE kind='application.handoff_resolved'").get()!.n, 1);
   assert.throws(() => applications.resolveHandoff(applicationId, { note: "again" }), /no open handoff/);
 });
+
+test("a Greenhouse posting on the company's own careers page is prepared from the board's embed form", async (t) => {
+  const { store, postings } = fixture(t);
+  await import("../src/adapters/greenhouse.js");
+  const { preparationTarget } = await import("../src/applications-api.js");
+  const time = new Date(NOW).toISOString();
+  store.db.prepare(`INSERT INTO sources(id,adapter_id,source_key,config_json,enabled,created_at,updated_at) VALUES('talk-gh','greenhouse','talk',?,0,?,?)`)
+    .run(JSON.stringify({ companyName: "Talk", boardId: "talkco" }), time, time);
+  const { jobId } = postings.ingest({ adapterId: "greenhouse", sourceId: "talk-gh", externalId: "5739521004", company: "Talk", title: "AI Engineer",
+    originalUrl: "https://www.talk.example/careers/job?gh_jid=5739521004", descriptionText: "Body", provenance: "source" });
+  const applicationId = String(store.db.prepare("SELECT id FROM applications WHERE job_id=?").get(jobId)!.id);
+  assert.deepEqual(preparationTarget(store.db, applicationId, {}),
+    { adapterId: "greenhouse", formUrl: "https://job-boards.greenhouse.io/embed/job_app?for=talkco&token=5739521004" });
+  // A form URL given by hand is kept as it is.
+  assert.equal(preparationTarget(store.db, applicationId, { formUrl: "https://www.talk.example/apply", adapterId: "greenhouse" }).formUrl, "https://www.talk.example/apply");
+});
