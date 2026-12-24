@@ -48,7 +48,7 @@ export const SWITCHBOARD_SOURCE = "job-finder";
  * Switchboard's generic task intake. The bearer is Switchboard's shared intake key
  * (`taskIntakeKey` in its host.json), kept in service.json as `spawnerToken`.
  * - POST /tasks takes `source`, `harness` and `model` (all required) plus the launch envelope,
- *   and answers 202 with the task id. A reused idempotency key answers 409 with the original
+ *   and answers 201 with the task id (and its session id). A reused idempotency key answers 409 with the original
  *   task in `detail.taskId`: our key is the session id, so that is this session's own earlier
  *   submission (a replay after a lost acknowledgement) and it is adopted, never launched twice.
  * - Every other call names the source in `X-Switchboard-Source`.
