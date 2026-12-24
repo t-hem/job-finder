@@ -13,7 +13,7 @@ import { reviewPolicy, type Applications } from "./applications.js";
 import type { SettingsStore } from "./store.js";
 import type { ReviewPolicy, Settings } from "./settings.js";
 import { snapshotStagePrompt } from "./stage-prompts.js";
-import type { AgentSpawner, SpawnerCreateRequest } from "./adapters/spawner.js";
+import type { AgentSpawner, SpawnerCreateRequest, TaskReceipt } from "./adapters/spawner.js";
 import { answerInstructions, storeAnswers, type AnswerResult, type AnswerTask } from "./answering.js";
 
 /**
@@ -56,7 +56,6 @@ export const MAX_AUTO_RESUMES = 3;
 /** How long a run is quiet before Switchboard is asked whether its task stalled. */
 export const STALL_CHECK_MS = 2 * 60_000;
 /** Receipt statuses for a task Switchboard accepted but never started (refused at its gate). */
-const REFUSED_RECEIPTS = new Set(["failed"]);
 /** The name the run bridge is given in an agent's MCP configuration. */
 export const BRIDGE_SERVER_NAME = "job-finder";
 export const hashToken = (token: string): string => createHash("sha256").update(token).digest("hex");
@@ -251,9 +250,10 @@ export class StageEngine {
   }
 
   /** A submission Switchboard refused: the session fails and the stage is pending again. */
-  #refused(session:Row,receipt:{id:string;status:string}){
+  #refused(session:Row,receipt:TaskReceipt){
     const {db}=this.deps, id=String(session.id), stageRunId=String(session.stage_run_id);
-    const message=String(session.error ?? `Switchboard did not start the task (${receipt.status})`);
+    const failure=receipt.execution.error;
+    const message=String(session.error ?? `Switchboard did not start the task${failure ? ` (${failure.code}${failure.message ? `: ${failure.message}` : ""})` : ""}`);
     transaction(db,()=>{
       if(!db.prepare("UPDATE agent_sessions SET state='failed',external_id=coalesce(external_id,?),error=?,closed_at=? WHERE id=? AND state='requested'").run(receipt.id,message,this.iso(),id).changes)return;
       db.prepare("DELETE FROM stage_submissions WHERE session_id=?").run(id);
@@ -277,9 +277,9 @@ export class StageEngine {
       if(!db.prepare("UPDATE stage_submissions SET retry_at=? WHERE session_id=? AND retry_at<=?").run(this.now()+60000,id,this.now()).changes)continue;
       try{
         const receipt=await spawner.receipt(id);
-        // Switchboard records a task it refused (capacity, cooldown) as failed: nothing was
-        // started, and its key cannot be reused, so the stage goes back in line for a new session.
-        if(receipt && REFUSED_RECEIPTS.has(receipt.status)){this.#refused(session,receipt);continue;}
+        // A task Switchboard refused (capacity, cooldown, no worker) was never launched: its
+        // execution is an error, its key cannot be reused, and the stage goes back in line.
+        if(receipt?.execution.status==="error"){this.#refused(session,receipt);continue;}
         if(receipt){this.#acknowledge(session,receipt.id);continue;}
         if(this.#session(id)?.state!=="requested")continue;
         if(!session.request_json)throw new Error("Legacy submission has no replay envelope; inspect before resuming");
@@ -375,8 +375,8 @@ export class StageEngine {
     }
     if (!settings.spawner.autoResume || slots <= 0) return outcome;
     // With task receipts, a run quiet for a couple of minutes is asked about (once a minute at
-    // most): Switchboard reports a harness stopped at an error as "stalled", and that is
-    // resent at once. Otherwise, and for anything else, it takes the full idle time.
+    // most): a terminal that closed before the stage finished, or a harness stopped at a model
+    // error (its stall), is resent at once. An open terminal takes the full idle time.
     const quietBefore = handle.spawner.receipt ? this.now() - STALL_CHECK_MS : idleBefore;
     const idle = db.prepare(`SELECT id,last_activity_at FROM stage_runs WHERE state='dispatched' AND coalesce(last_activity_at,0)<? AND auto_resumes<? AND available_at<=? ORDER BY last_activity_at LIMIT ?`)
       .all(quietBefore, MAX_AUTO_RESUMES, this.now(), slots) as Row[];
@@ -391,12 +391,18 @@ export class StageEngine {
         else {
           const receipt=await handle.spawner.receipt(String(session.id)).catch(()=>null);
           if(receipt?.id!==session.external_id)continue;
-          const stalled=receipt.status==="stalled";
-          // Past the idle time, "running" counts too: a harness that stopped without Switchboard
-          // noticing still looks running, and only our silence shows it is stuck.
-          if(!stalled && !(silent && ["awaiting_result","cancelled","running"].includes(receipt.status)))continue;
+          const {execution}=receipt, stalled=execution.status==="open" && !!receipt.stall;
+          // The stage is still ours to finish, so a closed terminal means the agent stopped short.
+          const ended=execution.status==="complete" || execution.status==="error";
+          // Past the idle time, an open terminal counts too: a harness that stopped without
+          // Switchboard noticing still looks open, and only our silence shows it is stuck.
+          // Pending and unknown wait: the task may not have started, or is being reconciled.
+          if(!stalled && !ended && !(silent && execution.status==="open"))continue;
           if(this.get(String(row.id))?.state!=="dispatched" || this.#session(String(session.id))?.state!=="open")continue;
-          const why=stalled ? `Stalled${receipt.stall?.stopReason ? ` (${receipt.stall.stopReason})` : ""}: ${receipt.stall?.message ?? "no message"}` : `No activity for ${settings.spawner.idleMinutes} minutes (Switchboard: ${receipt.status})`;
+          const why=stalled ? `Stalled${receipt.stall?.stopReason ? ` (${receipt.stall.stopReason})` : ""}: ${receipt.stall?.message ?? "no message"}`
+            : execution.status==="complete" ? `The agent's terminal closed before the stage finished (${execution.reason ?? "exited"}${execution.exitCode!==null ? `, exit code ${execution.exitCode}` : ""})`
+            : execution.status==="error" ? `Switchboard could not keep the agent running (${execution.error?.code ?? "error"}${execution.error?.message ? `: ${execution.error.message}` : ""})`
+            : `No activity for ${settings.spawner.idleMinutes} minutes`;
           db.prepare("UPDATE agent_sessions SET error=? WHERE id=?").run(why,String(session.id));
         }
       } else if(!silent) continue;

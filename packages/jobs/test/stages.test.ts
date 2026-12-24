@@ -100,6 +100,8 @@ async function finishStage(f: Fixture, token: string) {
   return f.call(token, "submit_edits", { edits: [{ bulletId: resume.bullets[0]!.bulletId, after: "Built and operated Go services." }] });
 }
 
+const execution=(status:string,extra:Record<string,unknown>={})=>({version:2,id:"t",sessionId:null,status,reason:null,exitCode:null,signal:null,endedAt:null,error:null,...extra});
+
 test("a stage handed off by paste is worked entirely over MCP, and finishing it creates the next stage", async t => {
   const f = fixture(t, { provider: "manual" });
   const assembleId = await f.tailor();
@@ -408,7 +410,7 @@ test("a refusal Switchboard records as a failed task starts a new session, not a
   let refuse=true;
   // Switchboard keeps the refused task under its key, with status failed.
   const refused=new Set<string>();
-  Object.assign(handle.spawner,{receipt:async(key:string)=>refused.has(key)?{id:"ext-refused-"+key,status:"failed"}:null});
+  Object.assign(handle.spawner,{receipt:async(key:string)=>refused.has(key)?{id:"ext-refused-"+key,execution:execution("error",{error:{code:"not_launched",message:"Application cooldown is active"}})}:null});
   f.spawner.onCreate=request=>{const key=request.idempotencyKey!;
     if(refuse){refused.add(key);throw new AppError("spawner_unavailable","Switchboard refused the request (429): Application cooldown is active",503,[],5000);}};
   const id=await f.tailor();
@@ -431,7 +433,7 @@ test("an uncertain task retries the identical envelope and a held task cannot au
   const f=fixture(t,{spawner:{autoResume:true,idleMinutes:1}});
   const handle=f.engine.deps.spawner()!;
   let accepted=false;
-  Object.assign(handle.spawner,{receipt:async()=>accepted?{id:"ext-2",status:"held"}:null});
+  Object.assign(handle.spawner,{receipt:async()=>accepted?{id:"ext-2",execution:execution("pending")}:null});
   f.spawner.onCreate=()=>{if(f.spawner.created.length===1)throw Error("lost connection");accepted=true;};
   const id=await f.tailor();
   await f.engine.dispatch();
@@ -600,14 +602,14 @@ test("a title that says Pega means a Pega résumé", async () => {
   assert.equal(advice.ambiguous, false);
 });
 
-test("a session Switchboard still calls running is replaced once it has been silent for the idle time, and the history says so", async t => {
+test("a session whose terminal Switchboard still reports open is replaced once it has been silent for the idle time, and the history says so", async t => {
   const f = fixture(t, { spawner: { idleMinutes: 30, autoResume: true } });
   const handle = f.engine.deps.spawner()!;
   // A harness stopped at an upstream model error still looks like a running task.
   const id = await f.tailor();
   await f.engine.dispatch();
   const first = f.services.db.prepare("SELECT external_id FROM agent_sessions WHERE stage_run_id=?").get(id)!;
-  Object.assign(handle.spawner, { receipt: async () => ({ id: String(first.external_id), status: "running" }) });
+  Object.assign(handle.spawner, { receipt: async () => ({ id: String(first.external_id), execution: execution("open") }) });
   f.advance(10 * 60_000);
   assert.deepEqual((await f.engine.dispatch()).resumed, [], "not yet silent for the idle time");
   f.advance(25 * 60_000);
@@ -626,7 +628,7 @@ test("a task Switchboard reports as stalled is resent after a couple of quiet mi
   await f.engine.dispatch();
   const first = f.services.db.prepare("SELECT external_id FROM agent_sessions WHERE stage_run_id=?").get(id)!;
   let status = "running";
-  Object.assign(handle.spawner, { receipt: async () => ({ id: String(first.external_id), status,
+  Object.assign(handle.spawner, { receipt: async () => ({ id: String(first.external_id), execution: execution("open"),
     ...(status === "stalled" ? { stall: { stopReason: "error", message: "Upstream error from InferenceNet: Inference request failed", at: 1 } } : {}) }) });
   f.advance(3 * 60_000);
   assert.deepEqual((await f.engine.dispatch()).resumed, [], "running and quiet for less than the idle time");
@@ -783,4 +785,40 @@ test("after the pay reader changes, screening reasons are read again without mov
   assert.equal(db.prepare("SELECT count(*) AS n FROM screening_decisions WHERE job_id=? AND reasons_json LIKE '%132000–132000%'").get(first!)!["n"], 1, "the old reading stays in the history");
   assert.deepEqual(db.prepare("SELECT DISTINCT state FROM applications").all().map(row => row["state"]), ["held"], "no case moved");
   assert.equal(f.services.screening.refreshPayReasons(1), null, "once per reader version");
+});
+
+test("a terminal that closed before the stage finished is resent after a couple of quiet minutes, not the idle time", async t => {
+  const f = fixture(t, { spawner: { idleMinutes: 30, autoResume: true } });
+  const handle = f.engine.deps.spawner()!;
+  const id = await f.tailor();
+  await f.engine.dispatch();
+  const first = f.services.db.prepare("SELECT external_id FROM agent_sessions WHERE stage_run_id=?").get(id)!;
+  let state = "open";
+  Object.assign(handle.spawner, { receipt: async () => ({ id: String(first.external_id),
+    execution: execution(state, state === "complete" ? { reason: "exited", exitCode: 1 } : {}) }) });
+  f.advance(3 * 60_000);
+  assert.deepEqual((await f.engine.dispatch()).resumed, [], "open and quiet for less than the idle time");
+  state = "unknown";
+  f.advance(61_000);
+  assert.deepEqual((await f.engine.dispatch()).resumed, [], "unknown waits for Switchboard to reconcile");
+  state = "complete";
+  f.advance(61_000);
+  assert.deepEqual((await f.engine.dispatch()).resumed, [id]);
+  const row = (await f.api(`/api/work/${f.applications[0]!.applicationId}`)).body.history.find((entry: { stageRunId: string | null }) => entry.stageRunId === id);
+  assert.equal(row.resends[0].why, "The agent's terminal closed before the stage finished (exited, exit code 1)");
+});
+
+test("the tool server serves only the stage's own tools and refuses, and records, a call to any other", async t => {
+  const f = fixture(t);
+  const id = await f.tailor();
+  await f.engine.dispatch();
+  const token = tokenOf(f.spawner.created[0]!);
+  const rpc = async (method: string, params: unknown = {}) => (await f.mcp(token, method, params)).body;
+  const listed = (await rpc("tools/list")).result.tools.map((tool: { name: string }) => tool.name);
+  assert.ok(listed.includes("finalize_resume"));
+  assert.ok(!listed.includes("submit_edits") && !listed.includes("submit_answers"), "the edit and answer stages' tools are not offered");
+  const refused = await rpc("tools/call", { name: "submit_edits", arguments: {} });
+  assert.match(JSON.stringify(refused), /not available in this stage/);
+  const recorded = f.services.db.prepare("SELECT state FROM tool_events WHERE stage_run_id=? AND tool_id='submit_edits'").get(id);
+  assert.equal(recorded?.state, "rejected");
 });

@@ -139,8 +139,15 @@ test("Switchboard intake: a duplicate is the same task, a refusal says why, and 
  assert.equal(refused.retryAfterMs,45000);
  next=Response.json({error:"Cooling down",retryAfterMs:12000},{status:503});
  assert.equal((await adapter.create(request).catch(e=>e)).retryAfterMs,12000);
+ // The v1 status is ignored: the terminal is read from the execution view.
+ next=Response.json({id:"t-1",status:"running",stall:null,execution:{version:2,id:"t-1",sessionId:"s4",status:"open",reason:null,exitCode:null,signal:null,endedAt:null,error:null}},{status:200});
+ assert.deepEqual(await adapter.receipt("session-1"),{id:"t-1",execution:{status:"open",reason:null,exitCode:null,error:null}});
+ next=Response.json({id:"t-1",status:"stalled",stall:{stopReason:"adapter_error",message:"Upstream error",at:5},execution:{version:2,status:"open"}},{status:200});
+ assert.deepEqual((await adapter.receipt("session-1"))!.stall,{stopReason:"adapter_error",message:"Upstream error",at:5});
+ next=Response.json({id:"t-1",status:"failed",execution:{version:2,status:"error",error:{code:"not_launched",message:"No worker"}}},{status:200});
+ assert.deepEqual((await adapter.receipt("session-1"))!.execution.error,{code:"not_launched",message:"No worker"});
  next=Response.json({id:"t-1",status:"running"},{status:200});
- assert.deepEqual(await adapter.receipt("session-1"),{id:"t-1",status:"running"});
+ await assert.rejects(adapter.receipt("session-1"),/no execution view/,"a receipt without the execution view is not guessed at");
  next=new Response(null,{status:204});
  await adapter.stop("t-1");
  assert.deepEqual(sent.map(r=>[r.method,r.route,r.headers["X-Switchboard-Source"],r.headers["Authorization"]]).slice(-2),

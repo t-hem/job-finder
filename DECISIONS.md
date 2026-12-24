@@ -214,3 +214,15 @@ later decisions added.)
   minute later). The value is typed up to three times, with a growing pause, before the field
   is reported as having no match.
 
+## Switchboard's execution view, and tools enforced here (2026-12-23)
+
+- Switchboard moved task launches to Harness Bridge adapters and reports a task's terminal as
+  an execution view (pending, open, complete, error, unknown). Its older statuses (held,
+  awaiting_result, stalled, failed) remain for now but are to be retired, so job-finder reads only
+  the execution view, plus the separate `stall` field for a failed model turn's error.
+- A terminal that closed while its stage is unfinished is resent after a couple of quiet minutes
+  rather than the full idle time: nothing is left to wait for.
+- Each stage's tool list is enforced on job-finder's own MCP server (already so; now tested), and
+  still sent to Switchboard as `tools`. A new harness (e.g. Vibe) is a stage prompt's `harness:`
+  line, with nothing harness-specific here.
+

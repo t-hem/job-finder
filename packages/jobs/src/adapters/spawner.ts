@@ -37,8 +37,18 @@ export type SpawnerExchange = {method:string; url:string; requestBody:unknown; s
 export type SpawnerOptions = {baseUrl:string; token:string;
   /** Called after every request, successful or not; the bearer token is never included. */
   onExchange?:(exchange:SpawnerExchange)=>void};
-/** A task's status at Switchboard; a stalled task says why its harness stopped. */
-export type TaskReceipt = { id:string; status:string; stall?:{ stopReason:string|null; message:string|null; at:number|null } };
+/**
+ * What became of a task's terminal at Switchboard (its execution view, v2), apart from any
+ * result: `pending` not launched yet; `open` the terminal exists (a failed model turn or silence
+ * does not close it); `complete` it closed (`reason` exited or requested_close); `error` it was
+ * never launched; `unknown` unconfirmed until Switchboard reconciles it. Whether the work was
+ * done is never read from here: that is this app's own finish tool.
+ */
+export type TaskExecution = { status:"pending"|"open"|"complete"|"error"|"unknown"; reason:string|null; exitCode:number|null;
+  error:{ code:string; message:string|null }|null };
+export const EXECUTION_STATES = new Set(["pending","open","complete","error","unknown"]);
+/** A task at Switchboard: its terminal, and while a model turn has failed, why (the harness's error). */
+export type TaskReceipt = { id:string; execution:TaskExecution; stall?:{ stopReason:string|null; message:string|null; at:number|null } };
 export type SpawnerConstructor = (options:SpawnerOptions) => AgentSpawner;
 
 /** How job-finder identifies itself to Switchboard: tasks, receipts and stops are scoped to it. */
@@ -94,14 +104,18 @@ export class SwitchboardSpawner implements AgentSpawner {
     const value=await this.#send("/task-receipts/"+encodeURIComponent(key),"GET",undefined,undefined,true);
     if(value===null)return null;
     const {id}=normalizeSession(value);
-    const status=(value as Record<string,unknown>).status;
-    if(typeof status!=="string")throw new AppError("spawner_protocol","Invalid task receipt",502);
+    const text=(field:unknown)=>typeof field==="string"?field.slice(0,2000):null;
+    const view=(value as Record<string,unknown>).execution as Record<string,unknown>|null|undefined;
+    if(!view || typeof view!=="object" || !EXECUTION_STATES.has(String(view.status)))throw new AppError("spawner_protocol","Task receipt has no execution view",502);
+    const failure=view.error && typeof view.error==="object" ? view.error as Record<string,unknown> : null;
+    const execution:TaskExecution={status:view.status as TaskExecution["status"], reason:text(view.reason),
+      exitCode:typeof view.exitCode==="number"?view.exitCode:null, error:failure?{code:text(failure.code)??"error",message:text(failure.message)}:null};
     const stall=(value as Record<string,unknown>).stall;
     if(stall && typeof stall==="object"){
-      const entry=stall as Record<string,unknown>, text=(field:unknown)=>typeof field==="string"?field.slice(0,2000):null;
-      return {id,status,stall:{stopReason:text(entry.stopReason),message:text(entry.message),at:typeof entry.at==="number"?entry.at:null}};
+      const entry=stall as Record<string,unknown>;
+      return {id,execution,stall:{stopReason:text(entry.stopReason),message:text(entry.message),at:typeof entry.at==="number"?entry.at:null}};
     }
-    return {id,status};
+    return {id,execution};
   }
   async stop(id:string, signal?:AbortSignal): Promise<void> {
     await this.#send(`/sessions/${encodeURIComponent(id)}`, "DELETE", undefined, signal);
