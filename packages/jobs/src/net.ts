@@ -143,7 +143,7 @@ export class FetchHttpClient implements HttpClient {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
-        const response = await rawGet(url, { accept: options.accept ?? "application/json, text/html;q=0.9, */*;q=0.5", "user-agent": this.options.userAgent ?? "switchboard-jobs/0.1 (local personal use)" },
+        const response = await rawGet(url, { accept: options.accept ?? "application/json, text/html;q=0.9, */*;q=0.5", "user-agent": this.options.userAgent ?? "job-finder/0.1 (local personal use)" },
           this.options.allowPrivate, controller.signal);
         const location = response.headers["location"];
         if (response.status >= 300 && response.status < 400 && location) {

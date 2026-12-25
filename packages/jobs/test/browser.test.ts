@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { desktopEnvironment, ownsProcess, reapOwned, readOwnership, SupervisedBrowser, type BrowserOwnership, type ProcessOps } from "../src/browser.js";
 
-const PROFILE = "/var/lib/switchboard-jobs/browser-profile";
+const PROFILE = "/var/lib/job-finder/browser-profile";
 const entry: BrowserOwnership = { pid: 4242, startedAt: "2026-09-16T00:00:00.000Z", profileDir: PROFILE, executablePath: "/usr/bin/chrome" };
 
 // A fake process table: ownership is proven by the profile directory, exactly as in production.

@@ -79,7 +79,7 @@ export function buildServer(config:ServiceConfig, store:SettingsStore, dir:strin
     if (status===500) logFailure("http", `Unexpected error answering ${request.method} ${request.url.split("?")[0]}`, error);
     return reply.code(status).send({error:{code:status===500?"internal_error":"invalid_request",message:status===500?"Operation failed; previous committed data is retained":"Invalid request",fields:[]}});
   });
-  app.get("/health", async()=>({service:"switchboard-jobs",version:"0.1.0",apiVersion:1}));
+  app.get("/health", async()=>({service:"job-finder",version:"0.1.0",apiVersion:1}));
   app.get("/api/status",async()=>({scheduler:schedulerStatus(store,store.db,services.now?.()),dataDirectory:dir,
     capabilities:{settings:true,import:true,discovery:true,screening:true,capture:Boolean(config.browserExecutablePath),resumes:true,pdf:Boolean(config.browserExecutablePath),agents:true,applications:true,submissions:Boolean(config.browserExecutablePath),records:true},
     readOnly:isReadOnly(dir), adapterTodo:adapterTodoSummary(store.db),
