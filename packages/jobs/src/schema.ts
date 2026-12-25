@@ -47,7 +47,6 @@ CREATE TABLE job_matches (
  CHECK(job_id<>other_job_id), UNIQUE(job_id,other_job_id)
 );
 CREATE INDEX job_matches_open ON job_matches(state,job_id);`;
-/** PDFs of résumés, made once per résumé text and layout; the file a site receives. */
 /** Each question put to a decision model (Jev) about an application, request and reply as sent and received. */
 export const decisionsTable = `CREATE TABLE model_decisions (
  id TEXT PRIMARY KEY NOT NULL, application_id TEXT NOT NULL REFERENCES applications(id), question TEXT NOT NULL,
@@ -63,6 +62,7 @@ export const postingPayTable = `CREATE TABLE posting_pay (
  period_inferred INTEGER, raw TEXT,
  reader_version INTEGER NOT NULL, read_at TEXT NOT NULL
 );`;
+/** PDFs of résumés, made once per résumé text and layout; the file a site receives. */
 export const resumeFilesTable = `CREATE TABLE resume_files (
  hash BLOB PRIMARY KEY NOT NULL CHECK(typeof(hash)='blob' AND length(hash)=32),
  text_hash BLOB NOT NULL REFERENCES resume_texts(hash), layout TEXT NOT NULL,

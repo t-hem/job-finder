@@ -31,11 +31,6 @@ export class Discovery {
     this.screening = new Screening(db, now);
   }
 
-  /**
-   * The resume point left by the source's most recent finished run, if that run stopped
-   * early. A later completed scan supersedes any older partial one: resuming from an old
-   * checkpoint would skip the start of the board on every run after it.
-   */
   /** A posting as stored from this source, rebuilt from its job record. */
   known(sourceId: string, externalId: string): PostingInput | null {
     const row = this.db.prepare(`SELECT j.company,j.title,j.location,j.canonical_url,j.normalized_json,a.original_url FROM job_aliases a JOIN jobs j ON j.id=a.job_id
@@ -48,6 +43,11 @@ export class Discovery {
       descriptionHtml: html, descriptionText: html ? htmlToText(html) : listed["descriptionText"] ?? "",
       department: listed["department"] ?? null, employmentType: listed["employmentType"] ?? null, postedAt: listed["postedAt"] ?? null };
   }
+  /**
+   * The resume point left by the source's most recent finished run, if that run stopped
+   * early. A later completed scan supersedes any older partial one: resuming from an old
+   * checkpoint would skip the start of the board on every run after it.
+   */
   resumeCheckpoint(sourceId: string): unknown | null {
     const row = this.db.prepare(`SELECT state,checkpoint_json FROM search_runs WHERE source_id=? AND state IN('completed','blocked','failed')
       ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(sourceId) as Record<string, unknown> | undefined;

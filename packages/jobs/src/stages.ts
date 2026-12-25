@@ -56,7 +56,6 @@ export const ACTIVE_STATES = ["pending", "dispatched"];
 export const MAX_AUTO_RESUMES = 3;
 /** How long a run is quiet before Switchboard is asked whether its task stalled. */
 export const STALL_CHECK_MS = 2 * 60_000;
-/** Receipt statuses for a task Switchboard accepted but never started (refused at its gate). */
 /** The name the run bridge is given in an agent's MCP configuration. */
 export const BRIDGE_SERVER_NAME = "job-finder";
 export const hashToken = (token: string): string => createHash("sha256").update(token).digest("hex");

@@ -66,10 +66,10 @@ const CAN = /\bCAN\b/;
 const TOTAL_PAY = /\b(ote|on[- ]target|total (?:targeted )?cash|total compensation|total pay)\b/gi;
 const BIG_UNIT = /^\s?(?:million|billion|trillion|mm|bn|m|b)\b/i;
 
-/** `bare`: only a "$" with no code, so it takes the code of the range's other end. */
 /** Currencies written with "$". */
 const DOLLAR = /^(?:USD|CAD|AUD|NZD|SGD|HKD|MXN)$/;
-type Side = { currencies: string[]; value: number; k: boolean; bare: boolean };
+type Side = { currencies: string[]; value: number; k: boolean;
+  /** Only a "$" with no code, so it takes the code of the range's other end. */ bare: boolean };
 
 function lastMatch(pattern: RegExp, text: string): number {
   let at = -1;

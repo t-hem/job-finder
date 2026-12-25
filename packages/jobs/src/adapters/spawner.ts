@@ -55,15 +55,6 @@ export type SpawnerConstructor = (options:SpawnerOptions) => AgentSpawner;
 export const SWITCHBOARD_SOURCE = "job-finder";
 
 /**
- * Switchboard's generic task intake. The bearer is Switchboard's shared intake key
- * (`taskIntakeKey` in its host.json), kept in service.json as `spawnerToken`.
- * - POST /tasks takes `source`, `harness` and `model` (all required) plus the launch envelope,
- *   and answers 201 with the task id (and its session id). A reused idempotency key answers 409 with the original
- *   task in `detail.taskId`: our key is the session id, so that is this session's own earlier
- *   submission (a replay after a lost acknowledgement) and it is adopted, never launched twice.
- * - Every other call names the source in `X-Switchboard-Source`.
- */
-/**
  * Every request to Switchboard waits its turn here: one starts at most once per `SEND_GAP_MS`,
  * in the order they were made, whoever makes them (the dispatcher, a button, a background job).
  * Kept per Switchboard address, across spawner instances. A refused request (429) is not
@@ -79,6 +70,16 @@ export function paced<T>(lane: string, send: () => Promise<T>, gapMs = SEND_GAP_
   return result;
 }
 
+/**
+ * Switchboard's generic task intake. The bearer is Switchboard's shared intake key
+ * (`taskIntakeKey` in its host.json), kept in service.json as `spawnerToken`.
+ * - POST /tasks takes `source`, `harness` and `model` (all required) plus the launch envelope,
+ *   and answers 201 with the task id (and its session id). A reused idempotency key answers 409 with the original
+ *   task in `detail.taskId`: our key is the session id, so that is this session's own earlier
+ *   submission (a replay after a lost acknowledgement) and it is adopted, never launched twice.
+ * - GET /task-receipts/{key} gives the task's execution view (v2) and any stall; DELETE
+ *   /sessions/{taskId} stops it. Both name the source in `X-Switchboard-Source`.
+ */
 export class SwitchboardSpawner implements AgentSpawner {
   readonly provider = "switchboard";
   private readonly request: typeof fetch;

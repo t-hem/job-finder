@@ -90,14 +90,14 @@ export function classifyFamily(title: string, descriptionText: string): string |
   return null;
 }
 
+/** A description saying the role itself is remote, not merely using the word. */
+const REMOTE_ROLE = /\b(fully|100%) remote\b|\bremote[- ](first|eligible|friendly)\b|\b(this|the) (role|position|job) (is|can be) (fully |100% )?remote\b|\bremote (within|in|across) the (us|u\.s\.|united states)\b|\bopen to remote\b|\bwork (fully )?remotely from\b/i;
+
 /**
  * `keywords` match the title or description; `titleKeywords` must match the title itself (a
  * description's boilerplate cannot let a role in); any `excludeTitleKeywords` in the title
  * excludes it.
  */
-/** A description saying the role itself is remote, not merely using the word. */
-const REMOTE_ROLE = /\b(fully|100%) remote\b|\bremote[- ](first|eligible|friendly)\b|\b(this|the) (role|position|job) (is|can be) (fully |100% )?remote\b|\bremote (within|in|across) the (us|u\.s\.|united states)\b|\bopen to remote\b|\bwork (fully )?remotely from\b/i;
-
 export type Filters = { keywords?: string[]; titleKeywords?: string[]; excludeTitleKeywords?: string[];
   /** Titles with any of `keywords` are excluded unless the posting mentions one of `unlessMentioned`. */
   excludeTitleUnless?: { keywords: string[]; unlessMentioned: string[] };

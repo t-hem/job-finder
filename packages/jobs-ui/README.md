@@ -12,8 +12,11 @@ Pages (hash routes):
 - **Applications** (`#/`): every open application (a work item), most recently updated first.
   - Each row shows its current stage and what it is waiting on you for.
   - Filter to "only what needs me".
-  - Bulk actions: tailor, approve, skip, and a **lazy pass** that approves everything waiting.
-    Each lazy approval is recorded as such.
+  - Bulk actions: tailor, approve, skip, and a **lazy pass**. Approve (the ticked applications)
+    and Lazy pass (every application shown) take each one's next step: an approval waiting on
+    you is given, and an application already approved is sent. One step per click; both ask
+    first with the counts. Each lazy approval is recorded as such.
+  - An application being sent shows "Sending…" until the employer's answer is in.
 - **History** (`#/history`): submitted, rejected and skipped applications.
 - **Application** (`#/app/:id`):
   - its review settings (default, required or auto, per kind);
@@ -31,14 +34,16 @@ Pages (hash routes):
   Filter to the questions waiting on you, including ones the answering agent declined.
 - **Sources**, **Library**, **Activity** and **Settings** (mode, reviews, Switchboard address,
   agents at once, idle minutes, auto-resume, and the stage prompts in use).
-- A banner appears when a send hits a CAPTCHA you need to solve in the visible browser window.
+- A banner appears when a send hits a CAPTCHA you need to solve in the visible browser window,
+  or waits for a code the site emailed (entered there, unless the code inbox finds it first).
 - An application's Agent card says when Switchboard has not started its stage yet, and why.
 - Library: per kind of résumé, how many bullets are usable and held back; each bullet's
   readiness and which kinds may use it (a change is a new revision); the raw editors; import
   shows its summary and warnings.
 - Tailoring asks which kind of résumé to build, with the recommendation preselected. A résumé
   review shows each rewrite beside the approved wording, with the checks' findings and the
-  evidence, and **Use approved wording** reverts one; a flagged résumé has no lazy pass.
+  evidence, and **Use approved wording** reverts one; a lazy pass takes the rewrites, flagged
+  ones included, apart from those you set back to the approved wording.
 - A possible duplicate (the same company and title elsewhere, with near-identical text) is
   listed under "waiting on you" with **Same job** and **Different jobs**; the lazy pass skips it.
 

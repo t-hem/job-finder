@@ -258,12 +258,6 @@ export function destinationOf(template: TemplateRevision, bullet: Pick<BulletRev
 }
 
 /**
- * The automatic choice for a whole template: eligible bullets that match the posting, most
- * relevant first, each routed to its section, within each section's limit and the shared
- * budget. Nothing that matches nothing is used. A template without layout sections fills its
- * sections one by one, as before.
- */
-/**
  * In a template with Professional Experience and Independent Engineering Projects sections,
  * the budget is per item: each employer and each project with bullets eligible for the target
  * gets at least MIN_GROUP_BULLETS (or all it has, if fewer) and at most MAX_GROUP_BULLETS.
@@ -305,6 +299,12 @@ function checkGroupMax(bullets: BulletRevision[]): void {
   }
 }
 
+/**
+ * The automatic choice for a whole template. A template without layout sections fills its
+ * sections one by one, each with its best-matching eligible bullets up to its limit. A template
+ * with layout sections is planned per item: each employer and project gets its best
+ * MIN_GROUP_BULLETS, then further bullets that match the posting, up to MAX_GROUP_BULLETS.
+ */
 export function autoPlan(bullets: BulletRevision[], job: { title: string; descriptionText: string }, template: TemplateRevision, target: string | null, used: Set<string> = new Set()): Map<string, BulletRevision[]> {
   const sections = template.data.sections.filter((section): section is BulletSection => section.type === "bullets");
   const plan = new Map<string, BulletRevision[]>(sections.map(section => [section.id, []]));

@@ -250,7 +250,8 @@ headless Chrome (a visible browser loads it). Its postings use the manual handof
 Not built: a SmartRecruiters form adapter (deferred: its applications are marked "adapter todo",
 and the Sources page counts those listed nowhere else, the cases that would justify building it), Workday (not pursued) and the JobSpy worker
 (optional).
-No real application has been sent yet.
+No real application had been sent by then; the first went out on 2026-12-20 (Greenhouse, then
+Breezy among others).
 
 ## Board finder and other sources (2026-12-20)
 

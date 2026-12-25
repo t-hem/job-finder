@@ -84,10 +84,6 @@ function nameSelector(name: string): string { return `[name='${safeKey(name)}']`
 type Target = { selector: string; type: string; control: "input" | "buttons" | "combobox" | "listbox"; /** Options are offered by their visible labels. */ byLabel?: boolean };
 
 /**
- * Runs in the page with the site profile. Reads every question: its key, text, type, options and
- * whether it is required. Plain JavaScript, so nothing here depends on Node's types.
- */
-/**
  * A cookie or consent manager's banner and settings panel, whichever site draws it: by the words
  * "cookie" or the common consent tools' own names (OneTrust, Cookiebot, TrustArc, Osano, Didomi,
  * Usercentrics, iubenda, Quantcast, Termly). Not a bare "consent", which application forms use
@@ -98,6 +94,10 @@ export const CONSENT_MANAGER = ["[id*='cookie' i]", "[class*='cookie' i]", "[dat
   "[class*='truste' i]", "[class*='osano' i]", "[id*='didomi' i]", "[id*='usercentrics' i]", "[id*='iubenda' i]", "[class*='qc-cmp' i]",
   "[id*='termly' i]"].join(", ");
 
+/**
+ * Runs in the page with the site profile. Reads every question: its key, text, type, options and
+ * whether it is required. Plain JavaScript, so nothing here depends on Node's types.
+ */
 const READ_FORM = String.raw`(profile) => {
   const questions = profile.question ? [].concat(profile.question) : [];
   // "Question *", "Question*Required" (a screen-reader word after the star), "Required. Question".
@@ -321,7 +321,6 @@ const FILL = String.raw`({ selector, control, value, option, byLabel }) => {
   return true;
 }`;
 
-/** Runs in the page: what each known field shows now. A group reports once. */
 /** Presses a cookie banner's decline/reject control, if there is one; returns whether it did. */
 const DECLINE_COOKIES = String.raw`(async () => {
   const banner = ${JSON.stringify(CONSENT_MANAGER + ", [id*='consent' i], [class*='consent' i], [data-ui*='consent' i]")};
@@ -376,6 +375,7 @@ const UNCOVER = String.raw`async (el) => {
   return reached() === true;
 }`;
 
+/** Runs in the page: what each known field shows now. A group reports once. */
 const OBSERVE = String.raw`({ targets, option, combobox }) => {
   const filled = [], uploads = [];
   const optionLabel = el => {

@@ -14,7 +14,7 @@ npm test
 npm start
 ~~~
 
-To keep it running (restarts on failure and at boot; logs in the journal):
+To keep it running (restarts on failure and at boot; problems are logged to the journal at error or warning priority, where Log Monitor watches them):
 
 ~~~sh
 systemctl --user link ~/job-finder/deploy/job-finder.service
@@ -26,6 +26,6 @@ After pulling changes, run `npm run build` and `systemctl --user restart job-fin
 
 Open http://127.0.0.1:7780 (or its `tailscale serve` address). There is no login. The service answers only to requests addressed to this machine (`localhost`, `127.0.0.1`, `[::1]`) or to a host name listed in `allowedHosts`, such as its `tailscale serve` name. Requests through an allowed host must carry the Tailscale login that `tailscale serve` adds, and match `tailscaleLogins` when that is set. A web page can't make your browser send either, so a site you visit can't reach it (DNS rebinding included). The default data directory is `data/` at the repository root (gitignored): the database (which holds everything, screenshots and résumé texts included), service.json, and the browser profile and upload copies. Set JOBS_DIR to choose a different directory.
 
-Chrome (`browserExecutablePath` in service.json) enables posting capture and form work; it runs with its own sandbox. To run agent stages, set Switchboard's tailnet URL in settings and its shared intake key as `spawnerToken` in service.json ([contract](SWITCHBOARD-INTAKE.md)). Switchboard runs as an independent service and starts each stage's agent; the agent gets its tools from this app's MCP run bridge ([details](packages/jobs/AGENT-BRIDGE.md)). The `manual` provider lets you paste a run into any MCP-capable agent instead.
+Chrome (`browserExecutablePath` in service.json) enables posting capture and form work; it runs with its own sandbox. A site that emails a verification code at send time (Greenhouse) asks you for it in the dashboard, or reads it from a code inbox of its own (`data/email-inbox.json`, see [operations](JOBS-OPERATIONS.md)). To run agent stages, set Switchboard's tailnet URL in settings and its shared intake key as `spawnerToken` in service.json ([contract](SWITCHBOARD-INTAKE.md)). Switchboard runs as an independent service and starts each stage's agent; the agent gets its tools from this app's MCP run bridge ([details](packages/jobs/AGENT-BRIDGE.md)). The `manual` provider lets you paste a run into any MCP-capable agent instead.
 
 See [operations](JOBS-OPERATIONS.md), [verification](TESTING.md), [decisions](DECISIONS.md), the [service internals](packages/jobs/README.md), [stage prompts](packages/jobs/STAGE-PROMPTS.md) and the [database](packages/jobs/DATABASE.md).

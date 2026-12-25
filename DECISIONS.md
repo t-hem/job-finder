@@ -52,7 +52,9 @@ later decisions added.)
   MCP server, tools); Switchboard translates it for each harness.
 - **One request per stage session, state here.** The agent does the work in its harness and
   reports through job finder's MCP tools; job finder stores every call and result. Nothing
-  polls or waits on an agent, and a new session resumes from the recorded tool calls.
+  waits on an agent, and a new session resumes from the recorded tool calls. The one question
+  asked about a running agent is Switchboard's receipt for a run gone quiet, to replace a
+  stalled or closed one (2026-12-23).
 - **Two résumé passes, both saved.** Assembly picks stored bullets through tools; editing
   rewrites their prose only. Facts are never invented.
 - **Résumés are truthful by construction (2026-12-09).** One eligibility policy (readiness,
@@ -193,6 +195,9 @@ later decisions added.)
   each one's next step: an approval waiting on you is given, and an application already approved
   is sent. One step per click: an approval does not also send. Both ask first with the counts
   ("Approve 2 and SEND 3…"), and a send the service refuses is reported, never counted as sent.
+- A lazy pass on a résumé takes its rewrites, flagged ones included, unless you set a bullet back
+  to its approved wording (2026-12-20). It is recorded as a lazy pass, so it stays auditable; an
+  automatic résumé review still uses the approved wording only.
 
 ## Field errors after submit mean nothing was sent; Breezy's React form (2026-12-20)
 

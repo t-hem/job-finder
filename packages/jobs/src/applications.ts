@@ -11,8 +11,6 @@ import { hexKeys } from "./screenshots.js";
 import { LAZY_REASON } from "./reviews.js";
 import { withdrawnFromResume } from "./resume.js";
 
-/** Stable hash of any JSON value; used to detect a changed manifest or reviewed field. */
-
 /** The fields whose change invalidates a prior review; anything here must be re-reviewed. */
 const REVIEWED_FIELDS = ["snapshotContentHash", "resumeTextHash", "settingsRevision", "adapterId", "adapterVersion", "formUrl", "answers", "filled", "uploads"] as const;
 export type HandoffContext = { applicationId: string; adapterId?: string; formUrl: string; answers: Record<string, string>; snapshotId?: string; resumeVersionId?: string; code?: string;

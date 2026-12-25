@@ -7,7 +7,6 @@ import { AppError } from "./errors.js";
 import { Receipts, ResumeTexts } from "./texts.js";
 import { hexKeys, Screenshots } from "./screenshots.js";
 
-/** A row with its screenshot keys (raw 32-byte blobs) as hex, so it reads and exports as text. */
 /** An export is record.json (which carries the résumé texts and receipts) plus its screenshots. */
 export type ExportManifest = { formatVersion: 3; createdAt: string; applicationId: string; recordHash: string;
   /** Screenshots from the database, written as screenshots/<hash>.webp. */

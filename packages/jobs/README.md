@@ -26,7 +26,7 @@ route checks the request's `Host` (loopback names, or a name in `allowedHosts` c
 Tailscale login), see `checkAccess` in `src/server.ts`. `JOBS_DIR` overrides the data
 location at startup. Service bootstrap (`service.json`: `port`, the private `token`,
 `allowedHosts`, `tailscaleLogins`, `allowedOrigins`, `spawnerToken`, `browserExecutablePath`,
-`browserVisible`, `allowPrivateImport`) is machine-local and takes effect on restart; the keys
+`browserVisible`, `allowPrivateImport`, `openRouterKey`) is machine-local and takes effect on restart; the keys
 are described in the operations runbook.
 
 `browserExecutablePath` points at an installed Chrome; without it URL capture reports
@@ -49,7 +49,7 @@ conveniences.
 - Storage: built-in `node:sqlite`, verified on Node 22.23.2 / SQLite 3.51.3. This Node
   release labels it experimental; the jobs runtime is constrained to the tested minor
   line rather than assuming all Node 22 releases expose the same API. SQL uses prepared
-  statements, transactions, foreign keys and a busy timeout. The schema is version 14;
+  statements, transactions, foreign keys and a busy timeout. The schema is version 21;
   older versions from 9 on are upgraded in place at startup, earlier ones are refused.
 - HTTP: Fastify **5.12.4**. Outbound HTTP uses `node:http`/`node:https` directly
   (`src/net.ts`) so each connection uses the DNS answer it checked. Browser: `puppeteer-core`
@@ -324,17 +324,27 @@ radios, checkboxes and its Yes/No buttons are clicked. Unnamed controls are keye
 question's `data-field-path`, the résumé goes to the file field labelled Resume, the place box
 takes Ashby's own suggestion, and the confirmation is read in place from the page's text.
 
-**Greenhouse** (`src/adapters/greenhouse.ts`): discovery as before; applying through the hosted
-job-boards form. Its dropdowns are React-Select widgets whose options exist only once opened, so
-when preparing, the public questions API (`boards-api.greenhouse.io/.../jobs/<id>?questions=true`)
-supplies each dropdown's type and options for the answer bank (questions, location and the
-voluntary demographic questions); filling types into the widget and picks the matching option.
-The confirmation is its `/confirmation` page.
+**Greenhouse** (`src/adapters/greenhouse.ts`): discovery from the public board API
+(`boards-api.greenhouse.io/v1/boards/<board>/jobs?content=true`); applying through the hosted
+job-boards form. A posting whose page is the company's own careers site (`?gh_jid=`, with the
+form in a frame behind the site's cookie banner) is prepared from the board's embed form
+(`job-boards.greenhouse.io/embed/job_app?for=<board>&token=<id>`) instead. Its dropdowns are
+React-Select widgets whose options exist only once opened, so when preparing, the public
+questions API (`boards-api.greenhouse.io/.../jobs/<id>?questions=true`) supplies each dropdown's
+type and options for the answer bank (questions, location and the voluntary demographic
+questions); filling types into the widget and picks the matching option. When its bot check is
+unsure, Greenhouse emails an 8-character code after the submit press and posts the form only
+with it: the send waits (`GET /api/challenges` lists those waiting under `codes`; the dashboard
+asks you for it and `POST /api/applications/:id/email-code` enters it),
+reading the code inbox (`data/email-inbox.json`) meanwhile if there is one. A required answer
+it finds missing (`.helper-text--error`) means its form was never posted: nothing was sent. The
+confirmation is its `/confirmation` page.
 
 **Breezy** (`src/adapters/breezy.ts`): discovery from each company's positions list
 (`<company>.breezy.hr/json?verbose=true`); applying through the hosted form at `/p/<position>/apply`
-(an AngularJS page), with questions in `li.question` titled by their `h3`, and Breezy's
-button-type submit.
+(an AngularJS page, or the newer one-page React form with the same markup), with questions in
+`li.question` titled by their `h3`; the submit is the multi-step form's `apply()` button or the
+React form's own submit button, never a consent button.
 
 **Teamtailor** (`src/adapters/teamtailor.ts`): discovery from each career site's JSON Feed
 (`<site>.teamtailor.com/jobs.json?page=N`, schema.org posting data, read until a page is empty); the
@@ -402,7 +412,9 @@ opened with the keyboard to read its options and closed again, and answered by c
 a field without a name is keyed by its stable `data-ui` before an id a React form generates afresh;
 a cookie dialog covering the form is declined (never accepted) when the form is opened, through
 its preferences screen with only the required cookies kept when its first screen has no decline;
-a cookie dialog's switches are never questions; a site notice covering the form is closed with its
+the switches in a cookie or consent manager (OneTrust, Cookiebot, TrustArc and the like) are
+never questions; a type-ahead field (a place, a school) is typed up to three times before it
+is reported as having no matching suggestion (`autocomplete_no_match`); a site notice covering the form is closed with its
 own close control, and if something still covers the submit control nothing is pressed
 (`submit_covered`, nothing sent); and a field
 with no label is titled by the heading just before it, its placeholder, or its name as words.
@@ -433,7 +445,8 @@ claims the intent atomically, and
 records the site's own outcome (submitted, rejected or `unknown`). An unconfirmable send
 becomes `unknown` with an inbox item, and so does any failure after the submit control was
 pressed (a navigation, crash or timeout says nothing about what the site received); only a
-failure proven to precede the press returns the attempt to `approved`; `POST /api/attempts/:id/reconcile` records the
+failure proven to precede the press, or the site's own field errors on a page still unposted
+(`form_invalid`, naming the fields), returns the attempt to `approved`; `POST /api/attempts/:id/reconcile` records the
 operator's explicit outcome and never resends. `GET|PUT /api/policies` manages audited
 per-site revisions (permit/forbid submission, automatic opt-in, daily cap).
 
@@ -595,9 +608,10 @@ Switchboard passes the bridge's address and the session's token to the harness.
 
 `src/worker.ts` is the service's single background worker. It holds the scheduler lease,
 runs discovery on its interval, and on every tick asks the stage engine (`src/stages.ts`) to
-start sessions for pending stages, up to `spawner.maxConcurrent`. Nothing is waited on or
-polled. A stage finishes when its agent's submit tool succeeds, so a service restart loses
-nothing and recovers nothing. Each stage is one row in `stage_runs` with a snapshot of its
+start sessions for pending stages, up to `spawner.maxConcurrent`. Nothing waits on an agent:
+the only question asked about one is Switchboard's receipt for a run that has gone quiet (to
+replace a stalled or closed agent). A stage finishes when its agent's submit tool succeeds, so
+a service restart loses nothing and recovers nothing. Each stage is one row in `stage_runs` with a snapshot of its
 prompt and inputs. Each attempt at it is a disposable session with its own token. The
 lifecycle, resume after a crash or an exhausted agent, review policies and the stage
 history are described in [AGENT-BRIDGE.md](AGENT-BRIDGE.md).
@@ -613,8 +627,9 @@ Results are validated against the stage's exact snapshot, profile and template r
   changed source label are refused; new named terms, more ownership ("led", "architected"),
   a raised status ("production", "launched") or a new title are flagged for your review;
 - under an automatic résumé review, rewrites are set aside and the assembled résumé (approved
-  prose only) is used: unreviewed rewrites never go out unattended. A lazy pass will not
-  approve a résumé with flagged rewrites;
+  prose only) is used: unreviewed rewrites never go out unattended. A lazy pass takes the
+  rewrites, flagged ones included, unless you chose to keep a bullet's approved wording; it is
+  recorded as a lazy pass;
 - the saved version is rebuilt from stored data, never from the model's copy.
 
 ## Adapter contracts and swapping providers
@@ -638,7 +653,9 @@ settings, exports or responses.
 ### Add a different agent-spawning service (e.g. not Switchboard)
 
 1. Implement `AgentSpawner` in one file: `provider`, `create` (start a session from the
-   generic request and return its id) and `stop`. No status or listing is needed.
+   generic request and return its id) and `stop`. Optionally `receipt` (a keyed lookup of a
+   task's execution view), which recovers an uncertain create and lets quiet runs be replaced
+   early; without it, only silence for `spawner.idleMinutes` triggers a replacement.
 2. Call `registerSpawnerProvider("<id>", options => new YourSpawner(options))`.
 3. Set `spawner.provider` to `<id>` in settings.
 
@@ -685,6 +702,17 @@ as active schedulers against the same agents.
 [DATABASE.md](DATABASE.md) documents every column, SQL constraint, JSON boundary,
 relationship, publication order, task fence and recovery rule. Storage tests include
 actual killed subprocesses and competing independent SQLite connections.
+
+## Problems in the journal
+
+`src/journal.ts` writes the problems someone should hear about to the service's journal, one line
+each with a `<3>` (error) or `<4>` (warning) prefix so journald files it at that priority, then a
+sentence naming the job and the details as JSON. Problem events recorded through `event()`
+(`PROBLEM_EVENTS`) are written there by `event()` itself; Switchboard exchanges that failed
+(`journalExchange`), agent replacements, background jobs, HTTP 500s and crashes are written where
+they happen. A case entering its error state is logged by `cases.ts`. The same problem is written
+at most once per `REPEAT_MS` (10 minutes), and the next line counts the repeats. Tokens and
+anything named token, password, key or secret are redacted. Log Monitor reads this unit.
 
 ## Starting applications
 

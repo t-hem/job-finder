@@ -36,6 +36,9 @@ These touch real services and are run deliberately, not in the loop:
 
 - **Agent stages through the live Switchboard**: a throwaway `JOBS_DIR` on port 7780 with one
   fixture posting in `draft` mode; the assemble stage ran on the real model over the tailnet
-  (2026-12-09).
+  (2026-12-09). The first runs through Switchboard's Harness Bridge completed on the live
+  service (2026-12-24).
+- **Real sends**: since 2026-12-20, applications have been sent for real from the dashboard
+  (Greenhouse, including an emailed code read from the code inbox, and Breezy among others).
 - **ATS read-only checks**: adapters were checked against live boards by reading postings and
   forms only; nothing was filled or submitted.

@@ -820,10 +820,6 @@ function answerSource(source) {
   return source.answeredBy && source.answeredBy !== 'you' && source.scope !== 'everywhere' ? `${scope} (by ${source.answeredBy})` : scope;
 }
 
-/**
- * The filled application as you approve it: the page as the browser left it (top to bottom),
- * every question with the answer put in and where it came from, and the file uploaded.
- */
 /** Anything about money expected or offered: salary, pay, rate, compensation, however the form words it. */
 const MONEY = /salar|compensat|remunerat|\bwages?\b|\bpay\b|\bpaid\b|pay ?rate|(hourly|daily|day|bill|billing|desired|expected|target) rate|\bOTE\b|on.target earn|earnings?|\bincome\b|\bstipend|\bbonus|\bequity\b|\$|\busd\b|per (hour|year|annum)|\bannual (base|pay|amount)|expectations? .*(money|financial)/i;
 /** An answer you gave yourself (in the answer bank); anything else was filled in for you. */
@@ -836,6 +832,10 @@ function moneyFilled(manifest) {
     && (values.get(field.name) ?? '') !== '' && !yours(manifest.answerSources?.[field.name]));
 }
 
+/**
+ * The filled application as you approve it: the page as the browser left it (top to bottom),
+ * every question with the answer put in and where it came from, and the file uploaded.
+ */
 function filledApplication(manifest, resumeId) {
   const values = new Map((manifest.filled ?? []).map(entry => [entry.field, entry.value]));
   const uploads = manifest.uploads ?? [];

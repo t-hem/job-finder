@@ -57,11 +57,6 @@ const scopeLabel = (scope: Scope, target: Target): string =>
   scope === "company" ? target.company.trim() || "(unknown company)" : `${target.company.trim()}${target.title ? ` — ${target.title.trim()}` : ""}`;
 
 /**
- * The scope a new question starts with, from its wording. Questions about a phrase or keyword
- * the posting asked for hold for one application; "why us" questions hold for one company,
- * or for one application when they are about the role. Everything else holds everywhere.
- */
-/**
  * The pay you would want: a typed amount that depends on the job (its level, location, stated
  * range). Your current pay, a currency picked from a list or a yes/no about a stated range is the
  * same answer everywhere.
@@ -74,6 +69,11 @@ export function wantedPay(question: string): boolean {
   return PAY.test(text) && WANT.test(text) && !/\bcurrent(ly)?\b|\bpresent\b|\bprevious\b|\blast\b/.test(text);
 }
 
+/**
+ * The scope a new question starts with, from its wording. Questions about a phrase or keyword
+ * the posting asked for hold for one application; "why us" questions hold for one company,
+ * or for one application when they are about the role. Everything else holds everywhere.
+ */
 export function defaultScope(question: string, answerType = "text"): Scope {
   const text = question.toLowerCase();
   if (/\b(phrase|keyword|key word|code ?word|secret word|passphrase)s?\b|\bcover letter\b/.test(text)) return "application";

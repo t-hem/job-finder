@@ -61,12 +61,22 @@ rebinding included. `/mcp` additionally needs a current agent session token.
 | `browserExecutablePath` | Absolute path to Chrome. Without it, URL capture and form work report unavailable. |
 | `browserVisible` | `true` shows the browser window instead of running headless (needs the desktop session's `DISPLAY`/`WAYLAND_DISPLAY`). Some sites refuse headless Chrome. With it on, a CAPTCHA that appears during a send is handed to you: the window comes to the front, the dashboard shows a banner, and the send finishes once you solve it. Unsolved after 8 minutes, nothing is sent. Headless, the send stops at the puzzle. |
 | `allowPrivateImport` | Permits loopback/private capture targets. Only for the local fixtures. |
+| `openRouterKey` | OpenRouter key for Jev, the decision model asked about close calls on the résumé kind. Without it, every close call waits for you. Never returned by the API. |
+
+### `$JOBS_DIR/email-inbox.json` (optional, `0600`, read at each send)
+
+A mailbox of its own (never your personal one) that your mail forwards a site's verification
+emails to, so a send can read the code itself: `{"host", "user", "password"}` and optionally
+`"port"` (default 993), for IMAP over TLS with an app password. It is only read, never
+changed. Without it, the dashboard asks you for the code while the send waits.
+`npm --prefix packages/jobs run inbox-check` tests the login without printing a code.
 
 ## Secrets
 
-There is no `.env` file. Job finder's secrets are in `service.json` (`token`, `spawnerToken`)
-and nowhere else; backups leave them out on purpose. Model API keys (e.g. `OPENROUTER_API_KEY`)
-belong to Switchboard, which gives them to the agents it starts: they live in its
+There is no `.env` file. Job finder's secrets are in `service.json` (`token`, `spawnerToken`,
+`openRouterKey`) and the code inbox's `email-inbox.json`, and nowhere else; backups leave them
+out on purpose, and the journal never quotes them. The agents' model API keys (e.g.
+`OPENROUTER_API_KEY`) belong to Switchboard, which gives them to the agents it starts: they live in its
 `~/.switchboard/host.json` → `env`, read at Switchboard startup.
 
 ## First-run configuration
@@ -80,7 +90,8 @@ Everything is editable in the dashboard; the API equivalents are listed for scri
    revision you read (`expectedRevision`), or you get a 409 rather than a lost update.
 2. **Sources** (`/api/sources/:id`): a company board on Greenhouse, Lever, Ashby, Workable,
    Breezy, Teamtailor, Personio, Recruitee, Rippling or SmartRecruiters (discovery only; its
-   postings are applied to through the manual handoff), with an optional
+   postings are applied to through the manual handoff), or a staffing firm's career site
+   (`staffing`: TEKsystems or Apex, also discovery only), with an optional
    `schedule.intervalMinutes` and `requests.maxPostingsPerRun`. Disabled sources are never
    scheduled.
    The **Board finder** on the Sources page proposes more: "Find in HN Who's Hiring" or "Find
@@ -129,7 +140,11 @@ Everything is editable in the dashboard; the API equivalents are listed for scri
   answers and what changed since the last review. Approval binds to that exact manifest.
 - **Send** (review or automatic mode): every gate is rechecked at that moment, including that
   the posting text and screenshot are the approved ones and the stored evidence verifies. A
-  double click cannot send twice.
+  double click cannot send twice. The application shows "Sending…" while it runs. If the site's
+  own validation stops the form ("This field is required"), nothing was sent and it says which
+  field. A site that emails a code (Greenhouse) gets it from the code inbox, or from you.
+  On the list, **Approve** and **Lazy pass** take each application one step on: an approval
+  waiting on you is given, and an application already approved is sent.
 - **Reconcile**: a send whose outcome cannot be confirmed is recorded `unknown` with an inbox
   item. Record what you actually found; nothing is retried automatically.
 - **Pause/disable** stops new discovery, agent stages and sends; reading and downloads keep
@@ -139,13 +154,19 @@ Everything is editable in the dashboard; the API equivalents are listed for scri
 
 - The worker starts sessions for pending stages, up to `spawner.maxConcurrent`. A stage
   finishes when its agent calls the stage's finish tool over MCP; job finder then closes the
-  session (Switchboard shows that task as cancelled/closed).
+  session (Switchboard shows that task as complete).
 - If Switchboard refuses to start a task (capacity, cooldown), the stage stays queued in job
   finder and the identical request is resent after Switchboard's `Retry-After`; the
   application's Agent card says why it has not started.
-- Every request and response is in the stage page's exchange log.
+- Every request and response is in the stage page's exchange log, apart from the
+  minute-by-minute receipt checks on quiet runs (only their failures are kept, in the journal).
 - A stage whose agent went quiet shows as idle. "Resume in a new session" (or
   `spawner.autoResume`) starts a fresh session that continues from the recorded tool calls.
+  With auto-resume, a run quiet for two minutes is checked with Switchboard: a stalled model
+  turn or a terminal that closed early is replaced then; an open, silent one after
+  `spawner.idleMinutes`.
+- Each stage's tools are enforced by job finder's own MCP server; a call to another stage's
+  tool is refused and recorded.
 - Restarting job finder loses nothing: unsent requests are replayed with the same
   idempotency key, and Switchboard returns the original task instead of a second one.
 
@@ -153,6 +174,7 @@ Everything is editable in the dashboard; the API equivalents are listed for scri
 
 ```sh
 journalctl --user -u job-finder -f
+journalctl --user -u job-finder -p warning   # only the problems
 
 # Health (exit 1 on a failed store): database, disk, queue, retention, backup gaps
 JOBS_DIR=$DIR node packages/jobs/dist/data-cli.js health
@@ -168,6 +190,12 @@ JOBS_DIR=$DIR node packages/jobs/dist/data-cli.js export-application <applicatio
 node packages/jobs/dist/data-cli.js reconstruct /path/to/export
 ```
 
+- **The journal holds problems, not activity.** Each is one line at error or warning priority:
+  a failed or refused send, a case entering its error state, preparation failing, an agent that
+  could not start or was replaced, Switchboard unreachable or refusing, a job source failing,
+  the code inbox failing, a background job or request throwing, a crash. The same problem is
+  written at most once per 10 minutes, with a count of the repeats. Everything else is in the
+  database (the dashboard's event log). Log Monitor watches this unit and raises error lines.
 - A **read-only** restore writes a marker; the service then refuses every write with
   `read_only_archive` and dispatches nothing. Remove the marker deliberately to use it.
 - A restored directory needs its own `service.json` (backups exclude it). Keep the original

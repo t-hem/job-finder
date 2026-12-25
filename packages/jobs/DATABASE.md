@@ -8,7 +8,7 @@ Update it in the same stage as every schema/column/constraint change.
 Only the jobs app opens `JOBS_DIR/jobs.sqlite` (default:
 `data/jobs.sqlite` at the repository root, gitignored). Switchboard and the future review loop
 must not open it. SQLite WAL and shared-memory sidecars are normal. The private jobs
-service secret, bind port, allowed hosts and origins, and the Switchboard key live in `service.json`, not this DB.
+service secret, bind port, allowed hosts and origins, the Switchboard key and the OpenRouter key live in `service.json`, and the code inbox's login in `email-inbox.json`, not this DB.
 Tokens, cookies and passwords do not belong in settings JSON or historical snapshots.
 
 The driver is Node 22.23.2's built-in `node:sqlite` (`DatabaseSync`), verified with
@@ -38,8 +38,8 @@ connection's successful save.
 
 ### `value_json` schemaVersion 1
 
-The TypeScript type and strict JSON Schema are in `src/settings.ts`. All keys are
-required; unknown keys, coercion and silent field removal are prohibited at the API.
+The TypeScript type and strict JSON Schema are in `src/settings.ts`. Keys are required unless
+marked optional below; unknown keys, coercion and silent field removal are prohibited at the API.
 
 | JSON field | Type / default | Purpose and current behavior |
 |---|---|---|
@@ -49,13 +49,17 @@ required; unknown keys, coercion and silent field removal are prohibited at the 
 | `mode` | `draft`, `review`, or `automatic`; default `draft` | Automation policy. `draft` never sends; `review` requires a matching approval; `automatic` additionally needs an explicit per-site opt-in. |
 | `reviews.resume` | `required` or `auto`; default `auto` | Whether a tailored résumé waits for your approval. An application can override it (`applications.review_overrides_json`). |
 | `reviews.application` | `required` or `auto`; default `required` | Whether a filled application waits for your approval. Automatic sends still need the site's `autoSubmit`. |
-| `spawner.provider` | string, exactly `switchboard` | Configured built-in adapter ID. The factory supports injected alternatives; no arbitrary plugin loading. |
+| `spawner.provider` | string, default `switchboard` | A registered spawner provider (`switchboard`, or `manual` to hand every stage off by hand); unknown ids are refused at save. No arbitrary plugin loading. |
 | `spawner.baseUrl` | HTTP(S) URI, default `http://127.0.0.1:7777` | Connection base URL. Credentials, query and fragment are rejected. No startup request is sent. |
 | `spawner.bridgeUrl` | optional URI | MCP address agents use; default this service's `/mcp`. |
-| `spawner.maxConcurrent` | integer 1–64, default `4` | Agent sessions running at once (idle ones do not count). |
+| `spawner.maxConcurrent` | integer 1–100, default `4` | Agent sessions running at once (idle ones do not count). |
+| `spawner.idleMinutes` | integer 1–10080, default `30` | Minutes without a tool call before a stage counts as idle. |
+| `spawner.autoResume` | boolean, default `false` | Replace an idle, stalled or closed agent with a new session, at most 3 times per stage. |
 | `perCompany` | optional integer 1–100, default `3` | Applications per company queued or under way; the rest of a company's eligible jobs are `held`, best first, and move up as places free. |
-| `spawner.idleMinutes` | integer, default `30` | Minutes without a tool call before a stage counts as idle. |
-| `spawner.autoResume` | boolean, default `false` | Start a new session for an idle stage, at most 3 times. |
+| `perStaffingFirm` | optional integer 1–500, default `25` | The same limit for a staffing firm (TEKsystems, Apex), which posts for many clients. |
+| `autoStart` | optional `{perRun 0–100, everyMinutes 5–1440}`; off when absent or `perRun` is 0 | Start the next `perRun` jobs at the top of the queue every `everyMinutes`. |
+| `jevThresholdPercent` | optional integer 50–100, default `80` | Jev's answer on a close call about the résumé kind is taken at this probability or above. |
+| `quickCopy` | optional list (up to 20) of `{label, value}` | Things pasted into forms often (profile links), shown on the Answers page with a copy button. |
 
 All these fields can be edited/imported/exported through the standalone structured
 settings editor. Runtime status truthfully returns `disabled`, `paused`, `idle`
@@ -72,7 +76,9 @@ unrecognized tables or invents an upgrade path. Tests compare the entire DB file
 and after a refused future-version open.
 
 Version 1 is the shipped settings-only schema. Version 2 adds the tables and triggers
-listed below in one `BEGIN IMMEDIATE` transaction. The migration rechecks the version
+listed below in one `BEGIN IMMEDIATE` transaction. Versions before 9 were pre-release layouts
+and are refused; from 9 on, each version upgrades in place at startup, in order (the steps are
+in `src/database.ts`). The migration rechecks the version
 under the write lock; failure rolls back both DDL and `user_version`. Future migrations
 must preserve historical values and add a tested upgrade from each shipped version.
 Never modify a shipped migration to reinterpret existing rows.
@@ -110,14 +116,17 @@ Never modify a shipped migration to reinterpret existing rows.
 
 Nothing is written as a loose file. Screenshots (WebP), résumé texts and send receipts each
 have a table of their own (`screenshots`, `resume_texts`, `receipts`), keyed by the 32-byte
-SHA-256 of their content, with no other columns besides the content and `created_at`. The
+SHA-256 of their content, with no other columns besides the content and `created_at`. Résumé
+PDFs (`resume_files`) are keyed the same way, with the résumé text and layout they were made from. The
 large columns therefore never sit in a table that is scanned for other reasons. Rows are
 immutable; storing the same content twice is a no-op; a read checks the content against
 its key. Because the row and every reference to it are written in one SQLite transaction,
 there is no window where a reference exists without its content.
 
-The only files under the data directory besides the database are `service.json`, the
-supervised browser's profile, and `uploads/`, where a verified copy of a résumé text is
+The only files under the data directory besides the database are `service.json`, the optional
+`email-inbox.json` (the code inbox's login), `career-library.json` (the editable career library,
+read into revisions here; see the service README), the supervised browser's profile, and
+`uploads/`, where a verified copy of a résumé text is
 written under the application's own name because a browser can only upload a file; each copy
 is deleted as soon as the browser session that used it closes.
 
@@ -156,10 +165,10 @@ The subprocess fixture uses disposable data and starts no model or external serv
 
 <!-- generated-schema -->
 
-## Schema 15: generated column and constraint reference
+## Schema 21: generated column and constraint reference
 
 Generated by `node packages/jobs/scripts/document-schema.mjs` after building jobs.
-The source is `src/schema.ts`; versions 9 to 12 migrate on open.
+The source is `src/schema.ts`; versions 9 and later migrate on open.
 Mutable JSON payloads are not a substitute for adapter/workflow validation in later stages.
 
 ### agent_sessions
@@ -257,6 +266,8 @@ Current per-job application projection; one application per canonical job, with 
 | `priority_json` | TEXT | yes | — | — |
 | `created_at` | TEXT | no | — | — |
 | `updated_at` | TEXT | no | — | — |
+| `state_code` | TEXT | yes | — | — |
+| `state_reason` | TEXT | yes | — | — |
 
 <details><summary>Exact SQL, including checks and unique constraints</summary>
 
@@ -269,7 +280,8 @@ CREATE TABLE applications (
  block_reason TEXT,
  review_overrides_json TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(review_overrides_json)),
  priority INTEGER, priority_json TEXT CHECK(priority_json IS NULL OR json_valid(priority_json)),
- created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+ created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+ state_code TEXT, state_reason TEXT
 );
 ```
 
@@ -308,6 +320,73 @@ CREATE TABLE attention_items (
  state TEXT NOT NULL DEFAULT 'open' CHECK(state IN('open','resolved','superseded')),
  version INTEGER NOT NULL DEFAULT 1 CHECK(version>0),
  decision_id TEXT REFERENCES review_decisions(id), created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+```
+
+</details>
+
+### board_candidates
+
+Company boards the board finder found (HN Who's Hiring, Common Crawl) on sites a source adapter reads. board_key is adapter:region:board, case-folded. state: found, checked (check_json: postings, how many your filters keep, sample titles), invalid (its adapter could not read it), added (source_id), dismissed (never proposed again). found_via_json keeps up to 10 sightings.
+
+| Column | Type | Nullable | Default | Key/reference |
+|---|---|---|---|---|
+| `id` | TEXT | no | — | primary key |
+| `board_key` | TEXT | no | — | — |
+| `adapter_id` | TEXT | no | — | — |
+| `board_id` | TEXT | no | — | — |
+| `region` | TEXT | yes | — | — |
+| `company_name` | TEXT | yes | — | — |
+| `example_url` | TEXT | no | — | — |
+| `found_via_json` | TEXT | no | — | — |
+| `state` | TEXT | no | — | — |
+| `check_json` | TEXT | yes | — | — |
+| `checked_at` | TEXT | yes | — | — |
+| `source_id` | TEXT | yes | — | sources.id |
+| `created_at` | TEXT | no | — | — |
+| `updated_at` | TEXT | no | — | — |
+
+<details><summary>Exact SQL, including checks and unique constraints</summary>
+
+```sql
+CREATE TABLE board_candidates (
+ id TEXT PRIMARY KEY NOT NULL, board_key TEXT NOT NULL UNIQUE, adapter_id TEXT NOT NULL, board_id TEXT NOT NULL, region TEXT,
+ company_name TEXT, example_url TEXT NOT NULL,
+ found_via_json TEXT NOT NULL CHECK(json_valid(found_via_json)),
+ state TEXT NOT NULL CHECK(state IN('found','checked','invalid','added','dismissed')),
+ check_json TEXT CHECK(check_json IS NULL OR json_valid(check_json)), checked_at TEXT,
+ source_id TEXT REFERENCES sources(id), created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+```
+
+</details>
+
+### board_finder_runs
+
+One board finder harvest: which harvester, its options, counts, and a checkpoint a partial run resumes from (Common Crawl pages per host).
+
+| Column | Type | Nullable | Default | Key/reference |
+|---|---|---|---|---|
+| `id` | TEXT | no | — | primary key |
+| `via` | TEXT | no | — | — |
+| `options_json` | TEXT | no | — | — |
+| `state` | TEXT | no | — | — |
+| `counts_json` | TEXT | yes | — | — |
+| `checkpoint_json` | TEXT | yes | — | — |
+| `error_json` | TEXT | yes | — | — |
+| `created_at` | TEXT | no | — | — |
+| `finished_at` | TEXT | yes | — | — |
+
+<details><summary>Exact SQL, including checks and unique constraints</summary>
+
+```sql
+CREATE TABLE board_finder_runs (
+ id TEXT PRIMARY KEY NOT NULL, via TEXT NOT NULL, options_json TEXT NOT NULL CHECK(json_valid(options_json)),
+ state TEXT NOT NULL CHECK(state IN('running','completed','partial','failed')),
+ counts_json TEXT CHECK(counts_json IS NULL OR json_valid(counts_json)),
+ checkpoint_json TEXT CHECK(checkpoint_json IS NULL OR json_valid(checkpoint_json)),
+ error_json TEXT CHECK(error_json IS NULL OR json_valid(error_json)),
+ created_at TEXT NOT NULL, finished_at TEXT
 );
 ```
 
@@ -362,6 +441,32 @@ CREATE TABLE events (
  id INTEGER PRIMARY KEY AUTOINCREMENT, occurred_at TEXT NOT NULL,
  kind TEXT NOT NULL, subject_type TEXT NOT NULL, subject_id TEXT NOT NULL,
  payload_json TEXT NOT NULL CHECK(json_valid(payload_json))
+);
+```
+
+</details>
+
+### interviews
+
+
+
+| Column | Type | Nullable | Default | Key/reference |
+|---|---|---|---|---|
+| `id` | TEXT | no | — | primary key |
+| `application_id` | TEXT | no | — | applications.id |
+| `scheduled_at` | TEXT | no | — | — |
+| `type` | TEXT | no | — | — |
+| `notes` | TEXT | yes | — | — |
+| `created_at` | TEXT | no | — | — |
+| `updated_at` | TEXT | no | — | — |
+
+<details><summary>Exact SQL, including checks and unique constraints</summary>
+
+```sql
+CREATE TABLE interviews (
+ id TEXT PRIMARY KEY NOT NULL, application_id TEXT NOT NULL REFERENCES applications(id),
+ scheduled_at TEXT NOT NULL CHECK(length(scheduled_at)>0), type TEXT NOT NULL CHECK(type IN('HR Screening','Hiring Manager Interview','Technical Interview','Team Interview')),
+ notes TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
 ```
 
@@ -510,6 +615,66 @@ CREATE TABLE jobs (
 
 </details>
 
+### model_decisions
+
+
+
+| Column | Type | Nullable | Default | Key/reference |
+|---|---|---|---|---|
+| `id` | TEXT | no | — | primary key |
+| `application_id` | TEXT | no | — | applications.id |
+| `question` | TEXT | no | — | — |
+| `model` | TEXT | no | — | — |
+| `request_json` | TEXT | no | — | — |
+| `response_json` | TEXT | yes | — | — |
+| `http_status` | INTEGER | yes | — | — |
+| `choice` | TEXT | yes | — | — |
+| `probability` | REAL | yes | — | — |
+| `outcome` | TEXT | no | — | — |
+| `detail` | TEXT | no | — | — |
+| `created_at` | TEXT | no | — | — |
+
+<details><summary>Exact SQL, including checks and unique constraints</summary>
+
+```sql
+CREATE TABLE model_decisions (
+ id TEXT PRIMARY KEY NOT NULL, application_id TEXT NOT NULL REFERENCES applications(id), question TEXT NOT NULL,
+ model TEXT NOT NULL, request_json TEXT NOT NULL CHECK(json_valid(request_json)),
+ response_json TEXT CHECK(response_json IS NULL OR json_valid(response_json)), http_status INTEGER,
+ choice TEXT, probability REAL, outcome TEXT NOT NULL, detail TEXT NOT NULL, created_at TEXT NOT NULL
+);
+```
+
+</details>
+
+### posting_pay
+
+
+
+| Column | Type | Nullable | Default | Key/reference |
+|---|---|---|---|---|
+| `job_id` | TEXT | no | — | primary key |
+| `low` | REAL | yes | — | — |
+| `high` | REAL | yes | — | — |
+| `period` | TEXT | yes | — | — |
+| `period_inferred` | INTEGER | yes | — | — |
+| `raw` | TEXT | yes | — | — |
+| `reader_version` | INTEGER | no | — | — |
+| `read_at` | TEXT | no | — | — |
+
+<details><summary>Exact SQL, including checks and unique constraints</summary>
+
+```sql
+CREATE TABLE posting_pay (
+ job_id TEXT PRIMARY KEY NOT NULL REFERENCES jobs(id), low REAL, high REAL, period TEXT,
+ -- 1 when the posting states no period and it was read from the size of the figures.
+ period_inferred INTEGER, raw TEXT,
+ reader_version INTEGER NOT NULL, read_at TEXT NOT NULL
+);
+```
+
+</details>
+
 ### profile_revisions
 
 Immutable applicant facts and supporting provenance. profile_id identifies the logical profile; revision identifies an exact historical version.
@@ -589,6 +754,34 @@ CREATE TABLE receipts (
  text TEXT NOT NULL CHECK(typeof(text)='text' AND length(text)>0),
  created_at TEXT NOT NULL
 ) WITHOUT ROWID;
+```
+
+</details>
+
+### resume_files
+
+
+
+| Column | Type | Nullable | Default | Key/reference |
+|---|---|---|---|---|
+| `hash` | BLOB | no | — | primary key |
+| `text_hash` | BLOB | no | — | resume_texts.hash |
+| `layout` | TEXT | no | — | — |
+| `filename` | TEXT | no | — | — |
+| `mime_type` | TEXT | no | — | — |
+| `file` | BLOB | no | — | — |
+| `created_at` | TEXT | no | — | — |
+
+<details><summary>Exact SQL, including checks and unique constraints</summary>
+
+```sql
+CREATE TABLE resume_files (
+ hash BLOB PRIMARY KEY NOT NULL CHECK(typeof(hash)='blob' AND length(hash)=32),
+ text_hash BLOB NOT NULL REFERENCES resume_texts(hash), layout TEXT NOT NULL,
+ filename TEXT NOT NULL, mime_type TEXT NOT NULL,
+ file BLOB NOT NULL CHECK(typeof(file)='blob' AND substr(file,1,5)=X'255044462D'),
+ created_at TEXT NOT NULL
+);
 ```
 
 </details>
@@ -1117,6 +1310,8 @@ CREATE TRIGGER profile_revisions_immutable_delete BEFORE DELETE ON profile_revis
 CREATE TRIGGER profile_revisions_immutable_update BEFORE UPDATE ON profile_revisions BEGIN SELECT RAISE(ABORT,'immutable record'); END;
 CREATE TRIGGER receipts_immutable_delete BEFORE DELETE ON receipts BEGIN SELECT RAISE(ABORT,'immutable record'); END;
 CREATE TRIGGER receipts_immutable_update BEFORE UPDATE ON receipts BEGIN SELECT RAISE(ABORT,'immutable record'); END;
+CREATE TRIGGER resume_files_immutable_delete BEFORE DELETE ON resume_files BEGIN SELECT RAISE(ABORT,'immutable record'); END;
+CREATE TRIGGER resume_files_immutable_update BEFORE UPDATE ON resume_files BEGIN SELECT RAISE(ABORT,'immutable record'); END;
 CREATE TRIGGER resume_texts_immutable_delete BEFORE DELETE ON resume_texts BEGIN SELECT RAISE(ABORT,'immutable record'); END;
 CREATE TRIGGER resume_texts_immutable_update BEFORE UPDATE ON resume_texts BEGIN SELECT RAISE(ABORT,'immutable record'); END;
 CREATE TRIGGER resume_versions_immutable_delete BEFORE DELETE ON resume_versions BEGIN SELECT RAISE(ABORT,'immutable record'); END;

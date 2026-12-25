@@ -300,7 +300,6 @@ function stageView(db: DatabaseSync, engine: StageEngine, settings: Settings, ru
     notStarted: queued ? { reason: String(queued["error"]), retryAt: new Date(Number(queued["retry_at"])).toISOString() } : null };
 }
 
-/** One stage history row, as the client shows it. */
 /**
  * Each time a stage's agent was sent again (by you, or automatically after it went quiet): when,
  * by whom, and when the agent it replaced was last heard from.
@@ -317,6 +316,7 @@ function resends(db: DatabaseSync, row: Row): { at: string; by: "you" | "automat
   });
 }
 
+/** One stage history row, as the client shows it. */
 function historyRow(row: Row) {
   const entered = Date.parse(String(row["entered_at"])), finished = row["finished_at"] ? Date.parse(String(row["finished_at"])) : null;
   return { id: row["id"], stage: row["stage"], enteredAt: row["entered_at"], enteredBy: row["entered_by"], detail: row["detail"] ?? null,
@@ -327,10 +327,6 @@ function historyRow(row: Row) {
     durationMs: finished === null ? null : finished - entered };
 }
 
-/**
- * Where an application stands: its open history row, the agent work in flight, and whatever
- * waits on you. Nothing here knows the list of stages; it reads what was written.
- */
 /**
  * What a résumé review shows: the kind of résumé and why, and each rewrite beside its approved
  * prose with what the checks flagged and the operator's evidence (for you, never the employer).
@@ -347,6 +343,10 @@ function resumeReview(db: DatabaseSync, review: Row) {
     edits: (context.edits ?? []).map(edit => ({ bulletId: edit.bulletId, before: edit.before, after: edit.after, reason: edit.reason ?? null, flagged: edit.flagged ?? [], evidence: evidenceOf(edit.revisionId) })) };
 }
 
+/**
+ * Where an application stands: its open history row, the agent work in flight, and whatever
+ * waits on you. Nothing here knows the list of stages; it reads what was written.
+ */
 function build(db: DatabaseSync, engine: StageEngine, settings: Settings, id: string) {
   const application = db.prepare(`SELECT a.*,j.company,j.title,j.location,j.canonical_url FROM applications a JOIN jobs j ON j.id=a.job_id WHERE a.id=?`).get(id) as Row | undefined;
   if (!application) throw new AppError("application_missing", "Application not found", 404);
