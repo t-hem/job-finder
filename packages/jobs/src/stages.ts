@@ -405,10 +405,10 @@ export class StageEngine {
             : execution.status==="error" ? `Switchboard could not keep the agent running (${execution.error?.code ?? "error"}${execution.error?.message ? `: ${execution.error.message}` : ""})`
             : `No activity for ${settings.spawner.idleMinutes} minutes`;
           db.prepare("UPDATE agent_sessions SET error=? WHERE id=?").run(why,String(session.id));
-          logProblem("warning","stage.resend",`Replacing the agent for a ${String(row["stage"] ?? "")} stage: ${why}`,{stageRunId:String(row.id),sessionId:String(session.id),externalId:session.external_id,applicationId:row["application_id"],execution,stall:receipt.stall??null},`stage.resend:${String(row.id)}:${why}`);
+          logProblem("warning","stage.resend",`Replacing the agent for the ${String(row["stage"] ?? "")} stage: ${why}`,{stageRunId:String(row.id),sessionId:String(session.id),externalId:session.external_id,applicationId:row["application_id"],execution,stall:receipt.stall??null},`stage.resend:${String(row.id)}:${why}`);
         }
       } else if(!silent) continue;
-      else logProblem("warning","stage.resend",`Replacing the agent for a ${String(row["stage"] ?? "")} stage: no activity for ${settings.spawner.idleMinutes} minutes`,{stageRunId:String(row.id),applicationId:row["application_id"]},`stage.resend:${String(row.id)}:silent`);
+      else logProblem("warning","stage.resend",`Replacing the agent for the ${String(row["stage"] ?? "")} stage: no activity for ${settings.spawner.idleMinutes} minutes`,{stageRunId:String(row.id),applicationId:row["application_id"]},`stage.resend:${String(row.id)}:silent`);
       db.prepare("UPDATE stage_runs SET auto_resumes=auto_resumes+1 WHERE id=?").run(String(row["id"]));
       try { await this.spawn(String(row["id"]), "auto-resume"); outcome.resumed.push(String(row["id"])); }
       catch (error) { outcome.failed.push(String(row["id"])); logFailure("stage.resend","Could not start a replacement agent",error,{stageRunId:String(row["id"])}); }
