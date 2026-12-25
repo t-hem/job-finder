@@ -1,3 +1,4 @@
+import { logFailure } from "./journal.js";
 import { isReadOnly } from "./health.js";
 import type { SchedulerLease } from "./lease.js";
 import type { Services } from "./services.js";
@@ -43,9 +44,9 @@ export class JobsWorker {
 
   start(intervalMs = 2000): void {
     if (this.timer) return;
-    this.timer = setInterval(() => { void this.tick().catch(error => console.error("[worker]", error)); }, intervalMs);
+    this.timer = setInterval(() => { void this.tick().catch(error => logFailure("worker", "The worker tick failed", error)); }, intervalMs);
     this.timer.unref?.();
-    void this.tick().catch(error => console.error("[worker]", error));
+    void this.tick().catch(error => logFailure("worker", "The worker tick failed", error));
   }
 
   /** One pass. Serialized: an overlapping timer never starts a second pass. */
@@ -65,23 +66,23 @@ export class JobsWorker {
       if (!this.continuing) this.continuing = continueAfterAnswering(this.services)
         // Forms waiting on the bank, rechecked every cycle too (not only when an answer is saved).
         .then(() => continueAnswered(this.services)).then(() => prepareSelected(this.services, this.now)).then(() => autoStart(this.services, this.now))
-        .catch(error => console.error("[answering]", error)).finally(() => { this.continuing = null; });
+        .catch(error => logFailure("answering", "Continuing answered applications failed", error)).finally(() => { this.continuing = null; });
       if (!this.discovery && this.now() - this.lastDiscovery >= this.discoveryMs) {
         this.lastDiscovery = this.now();
         // Once a day (4am): cases whose posting was taken down are cancelled.
-        try { dailyClosedCheck(this.services); } catch (error) { console.error("[closed postings]", error); }
+        try { dailyClosedCheck(this.services); } catch (error) { logFailure("closed-postings", "The closed-postings check failed", error); }
         // Jobs whose boards are all switched off are parked; switched back on, they are screened again.
-        try { syncSwitchedOffBoards(this.services); } catch (error) { console.error("[boards]", error); }
+        try { syncSwitchedOffBoards(this.services); } catch (error) { logFailure("boards", "Syncing switched-off boards failed", error); }
         // Once per pay reader: stated pay read again, for screening reasons and salary estimates.
         try {
           const refreshed = this.services.screening.refreshPayReasons(this.services.store.current().revision);
           if (refreshed) { refreshPostingPay(this.services.db, this.now); console.log("[pay] screening reasons refreshed", JSON.stringify(refreshed)); }
-        } catch (error) { console.error("[pay]", error); }
+        } catch (error) { logFailure("pay", "Refreshing pay reasons failed", error); }
         // Each cycle: what ended frees a place for a held job, then discovery adds new ones.
-        try { rebalanceNow(this.services); } catch (error) { console.error("[priority]", error); }
+        try { rebalanceNow(this.services); } catch (error) { logFailure("priority", "Rebalancing priorities failed", error); }
         this.discovery = this.services.scheduler.runOnce({ signal: this.stopping.signal })
           .then(result => { rebalanceNow(this.services); return result; })
-          .catch(error => console.error("[discovery]", error))
+          .catch(error => logFailure("discovery", "Discovery failed", error))
           .finally(() => { this.discovery = null; });
       }
     } finally { this.ticking = false; settle(); }

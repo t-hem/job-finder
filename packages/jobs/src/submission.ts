@@ -1,3 +1,4 @@
+import { logProblem } from "./journal.js";
 import { withdrawnFromResume } from "./resume.js";
 import { enterError } from "./cases.js";
 import type { DatabaseSync } from "node:sqlite";
@@ -301,7 +302,7 @@ export class SubmissionService {
                 take(found.code);
                 return;
               }
-            } catch (problem) { entry.inbox.error = problem instanceof Error ? problem.message : String(problem); }
+            } catch (problem) { entry.inbox.error = problem instanceof Error ? problem.message : String(problem); logProblem("error", "code-inbox", `Reading the code inbox failed: ${entry.inbox.error}`, { applicationId, attemptId }); }
             if (entry.resolve) poll = setTimeout(() => void look(), this.deps.inboxPollMs ?? INBOX_POLL_MS);
           };
           void look();

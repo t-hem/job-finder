@@ -1,3 +1,4 @@
+import { logFailure } from "./journal.js";
 import fs from "node:fs";
 import { dashboardRoutes } from "./dashboard.js";
 import { postingsRoutes } from "./postings-api.js";
@@ -68,14 +69,14 @@ export function buildServer(config:ServiceConfig, store:SettingsStore, dir:strin
     if (isReadOnly(dir) && (req.method === "POST" || req.method === "PUT"))
       throw new AppError("read_only_archive", "This data directory is a read-only restore; no work is dispatched from it", 409);
   });
-  app.setErrorHandler<FastifyError>((error, _req, reply)=>{
+  app.setErrorHandler<FastifyError>((error, request, reply)=>{
     if (error instanceof AppError) return reply.code(error.status).send({error:{code:error.code,message:error.message,fields:error.fields}});
     // Adapter-boundary failures keep their code; retryability decides the status, never a 500.
     if (error instanceof SourceError) return reply.code(error.retryable ? 503 : 400).send({error:{code:error.code,message:error.message,fields:[]}});
     if (error.validation) return reply.code(400).send({error:{code:"invalid_request",message:"Request validation failed",fields:error.validation.map(v=>({path:v.instancePath,message:v.message??"Invalid value"}))}});
     const status=error.statusCode && error.statusCode<500 ? error.statusCode : 500;
     // The client is told nothing internal; the service's own log keeps what happened.
-    if (status===500) console.error(`Unexpected error: ${error.stack ?? error.message}`);
+    if (status===500) logFailure("http", `Unexpected error answering ${request.method} ${request.url.split("?")[0]}`, error);
     return reply.code(status).send({error:{code:status===500?"internal_error":"invalid_request",message:status===500?"Operation failed; previous committed data is retained":"Invalid request",fields:[]}});
   });
   app.get("/health", async()=>({service:"switchboard-jobs",version:"0.1.0",apiVersion:1}));

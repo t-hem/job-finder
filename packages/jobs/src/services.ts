@@ -1,3 +1,4 @@
+import { logProblem } from "./journal.js";
 import type { ServiceConfig } from "./config.js";
 import type { SettingsStore } from "./store.js";
 import { FetchHttpClient, type HttpClient } from "./net.js";
@@ -86,7 +87,12 @@ export function createServices(config: ServiceConfig, store: SettingsStore, dir:
     if (deps.spawner) handle = deps.spawner({ provider, baseUrl });
     else if (config.spawnerToken || TOKENLESS_PROVIDERS.has(provider)) {
       handle = { provider, instance: baseUrl, spawner: createSpawner(provider, { baseUrl, token: config.spawnerToken ?? "",
-        onExchange: exchange => {if(new URL(exchange.url).pathname.includes("/task-receipts/"))return;logExchange(db, provider, baseUrl, exchange);} }) };
+        onExchange: exchange => {
+          // Receipt checks run every minute per quiet run, so only their failures are kept: in the journal, not the request log.
+          const route = new URL(exchange.url).pathname;
+          if (route.includes("/task-receipts/")) { journalExchange(provider, baseUrl, exchange, route, null); return; }
+          logExchange(db, provider, baseUrl, exchange);
+        } }) };
     }
     spawnerCache = { revision, handle };
     return handle;
@@ -110,7 +116,7 @@ export function createServices(config: ServiceConfig, store: SettingsStore, dir:
       // Only a window someone can see can be handed to them.
       challengeWaitMs: deps.challengeWaitMs ?? (config.browserVisible === true ? CHALLENGE_WAIT_MS : 0),
       // The code inbox (data/email-inbox.json), read at each send so setting it up needs no restart.
-      codeInbox: () => { try { return readInboxConfig(dir); } catch { return null; } } }),
+      codeInbox: () => { try { return readInboxConfig(dir); } catch (error) { logProblem("error", "code-inbox", "The code inbox settings (data/email-inbox.json) could not be read; codes will not be fetched from email", { kind: error instanceof Error ? error.name : "unknown" }); return null; } } }),
     records: new Records({ db, now }),
     screening: new Screening(db, now),
     scheduler: new DiscoveryScheduler({ store, sources, discovery, lock, owner: `jobs-${process.pid}`, now }),
@@ -136,5 +142,21 @@ export function logExchange(db: DatabaseSync, provider: string, instance: string
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(session ? String(session["stage_run_id"]) : null, session ? String(session["id"]) : null, provider, instance,
     exchange.method, exchange.url, redacted === null ? null : (isJson(redacted) ? redacted : JSON.stringify(redacted)), exchange.status, exchange.responseText,
     exchange.error, new Date(exchange.startedAt).toISOString(), Math.max(0, Math.round(exchange.durationMs)));
+  journalExchange(provider, instance, exchange, route, session ? String(session["stage_run_id"]) : null);
+}
+
+/**
+ * Switchboard unreachable or answering 5xx is an error; a 4xx is a warning (a request it refused),
+ * except a 404 for a session that is already gone, which is the normal end of a cleanup.
+ */
+export function journalExchange(provider: string, instance: string, exchange: SpawnerExchange, route: string, stageRunId: string | null): void {
+  const status = exchange.status;
+  if (!exchange.error && (status === null || status < 400)) return;
+  if (status === 404 && (exchange.method === "DELETE" || /\/task-receipts\//.test(route))) return;
+  const level = exchange.error || status === null || status >= 500 ? "error" : "warning";
+  const what = exchange.error ? `could not be reached (${exchange.error})` : `answered ${status}`;
+  logProblem(level, "switchboard", `${provider} ${exchange.method} ${route} ${what}`,
+    { provider, instance, method: exchange.method, route, status, error: exchange.error, response: (exchange.responseText ?? "").slice(0, 1000), stageRunId, durationMs: Math.round(exchange.durationMs) },
+    `switchboard:${exchange.method}:${route.replace(/[0-9a-f-]{20,}/g, ":id")}:${status ?? exchange.error}`);
 }
 const isJson = (text: string): boolean => { try { JSON.parse(text); return true; } catch { return false; } };

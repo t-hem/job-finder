@@ -1,3 +1,4 @@
+import { logFailure } from "./journal.js";
 import type { DatabaseSync } from "node:sqlite";
 import { cancelCase, ENDED_STATES, POSTING_CLOSED, hasSend, sqlList } from "./cases.js";
 import { event } from "./events.js";
@@ -32,7 +33,7 @@ export function cancelClosedPostings(services: Parameters<typeof cancelCase>[0])
   const cases: typeof found = [];
   for (const row of found) {
     try { cancelCase(services, row.applicationId, { code: "posting_closed", reason: POSTING_CLOSED, rebalance: false }); cases.push(row); }
-    catch (error) { console.error("[closed postings]", row.applicationId, error); }
+    catch (error) { logFailure("closed-postings", "The closed-postings check failed", error, { applicationId: row.applicationId }); }
   }
   // One re-ranking at the end lets the best held jobs into the freed places.
   if (cases.length) rebalanceNow(services);

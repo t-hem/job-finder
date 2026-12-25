@@ -1,3 +1,4 @@
+import { logProblem } from "./journal.js";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -141,7 +142,7 @@ export class LibraryFile {
     if (hash) this.#lastHash = hash;
     const message = error instanceof SyntaxError ? `Not valid JSON: ${error.message}` : error instanceof Error ? error.message : String(error);
     this.#status = { ...this.#status, state: "error", error: message };
-    console.error(`Career library file not applied (${this.path}): ${message}`);
+    logProblem("error", "library", `Career library file not applied (${this.path}): ${message}`);
     return this.status();
   }
 

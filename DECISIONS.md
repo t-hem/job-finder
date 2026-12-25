@@ -237,3 +237,18 @@ later decisions added.)
   OneTrust, Cookiebot, TrustArc, Osano, Didomi, Usercentrics, iubenda, Quantcast, Termly) are
   never questions. A bare "consent" is not matched, since application forms ask for consent too.
 
+
+## Problems go to the journal (2026-12-25)
+
+- Log Monitor reads job-finder's journal, but nearly everything was recorded only in the
+  database, so the journal had about one line a day. Problems are now also written to the
+  journal (`src/journal.ts`): one line each, prefixed `<3>` (error) or `<4>` (warning) so
+  journald files it at that priority, a sentence naming the job, then the details as JSON.
+- What counts: the problem events recorded through `event()` (send failed or refused, prepare,
+  start or continue failed, blocked, agent session failed, a source failing to read); Switchboard
+  unreachable or answering 5xx (errors) or 4xx (warnings, apart from a 404 when cleaning up a session
+  that is already gone), including failed receipt checks; an agent being replaced; background jobs,
+  HTTP 500s, startup and shutdown throwing; a crash; the code inbox failing. Routine work stays out.
+- The same problem is written once per 10 minutes, and the next line counts the repeats.
+- Bridge tokens and anything named token, password, key or secret are redacted. The code inbox's
+  settings file is never quoted, because a parse error's text can include the password.

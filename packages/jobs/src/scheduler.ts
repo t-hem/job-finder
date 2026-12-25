@@ -1,3 +1,4 @@
+import { logFailure } from "./journal.js";
 import type { DatabaseSync } from "node:sqlite";
 import type { SettingsStore } from "./store.js";
 import type { SourceRow, Sources } from "./sources.js";
@@ -146,7 +147,7 @@ export class DiscoveryScheduler {
 
   start(intervalMs = 60_000): void {
     if (this.timer) return;
-    this.timer = setInterval(() => { void this.tick().catch(error => console.error("[scheduler]", error)); }, intervalMs);
+    this.timer = setInterval(() => { void this.tick().catch(error => logFailure("scheduler", "The scheduler tick failed", error)); }, intervalMs);
     this.timer.unref?.();
   }
   stop(): void { if (this.timer) { clearInterval(this.timer); this.timer = undefined; } }

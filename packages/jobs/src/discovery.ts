@@ -130,7 +130,7 @@ export class Discovery {
         this.db.prepare("UPDATE search_runs SET state='failed',checkpoint_json=?,finished_at=?,error_json=? WHERE id=?")
           .run(checkpoint === null ? null : JSON.stringify(checkpoint), new Date(this.now()).toISOString(),
             JSON.stringify({ code: translated instanceof SourceError ? translated.code : "discovery_failed", message: translated.message }), searchRunId);
-        event(this.db, "discovery.failed", "source", source.id, { searchRunId, code: translated.name, retryable: translated instanceof SourceError ? translated.retryable : false }, this.now());
+        event(this.db, "discovery.failed", "source", source.id, { searchRunId, code: translated.name, message: translated.message, retryable: translated instanceof SourceError ? translated.retryable : false }, this.now());
       });
       throw error;
     }

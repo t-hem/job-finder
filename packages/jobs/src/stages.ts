@@ -1,3 +1,4 @@
+import { logProblem, logFailure } from "./journal.js";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { AppError } from "./errors.js";
@@ -370,7 +371,7 @@ export class StageEngine {
     const due = db.prepare("SELECT id FROM stage_runs WHERE state='pending' AND NOT EXISTS (SELECT 1 FROM agent_sessions s JOIN stage_submissions p ON s.id=p.session_id WHERE s.stage_run_id=stage_runs.id AND s.state='requested') AND available_at<=? ORDER BY available_at,created_at LIMIT ?").all(this.now(), slots) as Row[];
     for (const row of due) {
       try { await this.spawn(String(row["id"]), "dispatch"); outcome.started.push(String(row["id"])); }
-      catch { outcome.failed.push(String(row["id"])); }
+      catch (error) { outcome.failed.push(String(row["id"])); logFailure("stage.dispatch","Could not start an agent",error,{stageRunId:String(row["id"])}); }
       slots--;
     }
     if (!settings.spawner.autoResume || slots <= 0) return outcome;
@@ -378,7 +379,7 @@ export class StageEngine {
     // most): a terminal that closed before the stage finished, or a harness stopped at a model
     // error (its stall), is resent at once. An open terminal takes the full idle time.
     const quietBefore = handle.spawner.receipt ? this.now() - STALL_CHECK_MS : idleBefore;
-    const idle = db.prepare(`SELECT id,last_activity_at FROM stage_runs WHERE state='dispatched' AND coalesce(last_activity_at,0)<? AND auto_resumes<? AND available_at<=? ORDER BY last_activity_at LIMIT ?`)
+    const idle = db.prepare(`SELECT id,stage,application_id,last_activity_at FROM stage_runs WHERE state='dispatched' AND coalesce(last_activity_at,0)<? AND auto_resumes<? AND available_at<=? ORDER BY last_activity_at LIMIT ?`)
       .all(quietBefore, MAX_AUTO_RESUMES, this.now(), slots) as Row[];
     for (const row of idle) {
       const silent = Number(row.last_activity_at ?? 0) < idleBefore;
@@ -389,7 +390,7 @@ export class StageEngine {
         db.prepare("UPDATE stage_runs SET available_at=? WHERE id=? AND state='dispatched'").run(this.now()+60000,String(row.id));
         if(session.provider!==handle.provider || session.instance!==handle.instance || !handle.spawner.receipt || !session.external_id){ if(!silent)continue; }
         else {
-          const receipt=await handle.spawner.receipt(String(session.id)).catch(()=>null);
+          const receipt=await handle.spawner.receipt(String(session.id)).catch(error=>{ logFailure("switchboard","Could not read a task receipt",error,{stageRunId:String(row.id),sessionId:String(session.id)}); return null; });
           if(receipt?.id!==session.external_id)continue;
           const {execution}=receipt, stalled=execution.status==="open" && !!receipt.stall;
           // The stage is still ours to finish, so a closed terminal means the agent stopped short.
@@ -404,11 +405,13 @@ export class StageEngine {
             : execution.status==="error" ? `Switchboard could not keep the agent running (${execution.error?.code ?? "error"}${execution.error?.message ? `: ${execution.error.message}` : ""})`
             : `No activity for ${settings.spawner.idleMinutes} minutes`;
           db.prepare("UPDATE agent_sessions SET error=? WHERE id=?").run(why,String(session.id));
+          logProblem("warning","stage.resend",`Replacing the agent for a ${String(row["stage"] ?? "")} stage: ${why}`,{stageRunId:String(row.id),sessionId:String(session.id),externalId:session.external_id,applicationId:row["application_id"],execution,stall:receipt.stall??null},`stage.resend:${String(row.id)}:${why}`);
         }
       } else if(!silent) continue;
+      else logProblem("warning","stage.resend",`Replacing the agent for a ${String(row["stage"] ?? "")} stage: no activity for ${settings.spawner.idleMinutes} minutes`,{stageRunId:String(row.id),applicationId:row["application_id"]},`stage.resend:${String(row.id)}:silent`);
       db.prepare("UPDATE stage_runs SET auto_resumes=auto_resumes+1 WHERE id=?").run(String(row["id"]));
       try { await this.spawn(String(row["id"]), "auto-resume"); outcome.resumed.push(String(row["id"])); }
-      catch { outcome.failed.push(String(row["id"])); }
+      catch (error) { outcome.failed.push(String(row["id"])); logFailure("stage.resend","Could not start a replacement agent",error,{stageRunId:String(row["id"])}); }
     }
     return outcome;
   }
