@@ -233,6 +233,11 @@ test("an application whose résumé was selected is prepared by itself; a failur
   assert.equal(events(), 1);
   await prepareSelected(f.services);
   assert.equal(events(), 1, "not tried again by itself");
+  // Nor is one that stopped waiting on you (a stale capture, say).
+  f.store.db.prepare("UPDATE applications SET block_reason='stale_capture: old', state='needs_input' WHERE id=?").run(applicationId);
+  await prepareSelected(f.services);
+  assert.equal(events(), 1);
+  assert.equal(Number(f.store.db.prepare("SELECT count(*) AS n FROM events WHERE kind='application.blocked'").get()!["n"]), 0);
 });
 
 test("a question first seen as free text takes its choices when a form lists them, instead of becoming a second question", () => {
