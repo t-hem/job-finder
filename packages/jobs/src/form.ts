@@ -418,6 +418,20 @@ const OBSERVE = String.raw`({ targets, option, combobox }) => {
 }`;
 
 /** Real browser session over the supervised browser. It fills and previews; only `submitForm` presses submit. */
+const US_STATES: Record<string, string> = { AL: "Alabama", AK: "Alaska", AZ: "Arizona", AR: "Arkansas", CA: "California", CO: "Colorado", CT: "Connecticut",
+  DE: "Delaware", DC: "District of Columbia", FL: "Florida", GA: "Georgia", HI: "Hawaii", ID: "Idaho", IL: "Illinois", IN: "Indiana", IA: "Iowa", KS: "Kansas",
+  KY: "Kentucky", LA: "Louisiana", ME: "Maine", MD: "Maryland", MA: "Massachusetts", MI: "Michigan", MN: "Minnesota", MS: "Mississippi", MO: "Missouri",
+  MT: "Montana", NE: "Nebraska", NV: "Nevada", NH: "New Hampshire", NJ: "New Jersey", NM: "New Mexico", NY: "New York", NC: "North Carolina",
+  ND: "North Dakota", OH: "Ohio", OK: "Oklahoma", OR: "Oregon", PA: "Pennsylvania", RI: "Rhode Island", SC: "South Carolina", SD: "South Dakota",
+  TN: "Tennessee", TX: "Texas", UT: "Utah", VT: "Vermont", VA: "Virginia", WA: "Washington", WV: "West Virginia", WI: "Wisconsin", WY: "Wyoming" };
+/** The ways an answer can be written in a site's suggestions, lowercased: as given, then with a US state written out. */
+export function suggestionWordings(value: string): string[] {
+  const plain = value.replace(/\s+/g, " ").trim();
+  const state = /^(.+?),\s*([A-Za-z]{2})$/.exec(plain);
+  const full = state ? US_STATES[state[2]!.toUpperCase()] : undefined;
+  return [plain, ...(full ? [`${state![1]}, ${full}`] : [])].map(text => text.toLowerCase());
+}
+
 export class PuppeteerFormSession implements FormSession {
   private page: import("puppeteer-core").Page | null = null;
   private site: SiteProfile = {};
@@ -549,7 +563,8 @@ export class PuppeteerFormSession implements FormSession {
 
   /**
    * Types the answer like a person and picks the site's own suggestion that matches it: the one
-   * whose text is the answer, else the only one that starts with it. Anything else is left for
+   * whose text is the answer, else the only one that starts with it (a US state written as its
+   * two letters also counts written out: "Iowa City, IA" picks "Iowa City, Iowa, United States"). Anything else is left for
    * the answer to be made exact; a suggestion is never guessed.
    */
   async #pickSuggestion(page: import("puppeteer-core").Page, field: string, selector: string, value: string, option: string): Promise<void> {
@@ -570,15 +585,20 @@ export class PuppeteerFormSession implements FormSession {
       if (!shown) throw new SourceError("autocomplete_no_match", `The site suggested nothing for ${field} = ${JSON.stringify(value)} (typed 3 times)`, false);
       // Suggestion lists redraw as they filter: the match is found and clicked in one step in
       // the page, by its text at that moment, and tried again if the list was still changing.
-      const wanted = value.replace(/\s+/g, " ").trim().toLowerCase();
+      const wanted = suggestionWordings(value);
       let texts: string[] = [];
       for (let attempt = 0; attempt < 5; attempt++) {
         await new Promise(resolve => setTimeout(resolve, 250));
         const result = await page.evaluate(String.raw`((option, wanted) => {
           const items = [...document.querySelectorAll(option)].filter(el => el.getClientRects().length);
           const texts = items.map(el => el.textContent.replace(/\s+/g, " ").trim());
-          let index = texts.findIndex(text => text.toLowerCase() === wanted);
-          if (index < 0) { const starts = texts.flatMap((text, i) => text.toLowerCase().startsWith(wanted) ? [i] : []); if (starts.length === 1) index = starts[0]; }
+          let index = -1;
+          // Each way of writing the answer in turn ("Iowa City, IA", then "Iowa City, Iowa").
+          for (const want of wanted) {
+            index = texts.findIndex(text => text.toLowerCase() === want);
+            if (index < 0) { const starts = texts.flatMap((text, i) => text.toLowerCase().startsWith(want) ? [i] : []); if (starts.length === 1) index = starts[0]; }
+            if (index >= 0) break;
+          }
           if (index >= 0) items[index].click();
           return { texts, clicked: index >= 0 };
         })(${JSON.stringify(option)}, ${JSON.stringify(wanted)})`) as { texts: string[]; clicked: boolean };

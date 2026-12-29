@@ -88,3 +88,9 @@ test("the model's suggestions wait on their questions, are checked against the o
   // Asking again offers the rest once more.
   assert.equal(askAgain(store.db), 2);
 });
+
+test("a type-ahead answer with a US state's two letters is also looked for with the state written out", async () => {
+  const { suggestionWordings } = await import("../src/form.js");
+  assert.deepEqual(suggestionWordings("Iowa City, IA"), ["iowa city, ia", "iowa city, iowa"]);
+  assert.deepEqual(suggestionWordings("DePaul University"), ["depaul university"]);
+});
