@@ -260,3 +260,15 @@ later decisions added.)
   decision, not a fault.
 - Bridge tokens and anything named token, password, key or secret are redacted. The code inbox's
   settings file is never quoted, because a parse error's text can include the password.
+
+## A stale capture is taken again, not handed to you (2026-12-29)
+
+- Preparing (by hand, automatically, or continuing after answers) takes the posting again when
+  its capture is missing or older than the 7-day window, with the same rules as starting: a page
+  that says the posting is gone cancels the case ("Job posting no longer available"). Only a
+  capture that still cannot be replaced blocks.
+- A send refused for a stale capture takes the posting again too: gone cancels the case, else the
+  application goes back to `ready_to_prepare` and its draft is rebuilt (and reviewed again).
+- Automatic preparation skips applications waiting on you (`needs_input`), except ones an older
+  version blocked for a stale capture, which it picks up again. Before this, a blocked one was
+  picked again every few minutes (Tom's lazy pass over 335 applications on 2026-12-29).

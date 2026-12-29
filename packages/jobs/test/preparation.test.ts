@@ -21,7 +21,7 @@ const uniFields: FormField[] = [
   { name: "workAuth", label: "Work authorization", type: "select", required: true, options: ["yes", "no"] },
 ];
 
-function fixture(t: TestContext, options: { maxCaptureAgeMs?: number; withSnapshot?: boolean; withResume?: boolean; createSession?: () => import("../src/adapters/application.js").FormSession } = {}) {
+function fixture(t: TestContext, options: { refreshCapture?: (applicationId: string) => Promise<{ cancelled: string } | null>; maxCaptureAgeMs?: number; withSnapshot?: boolean; withResume?: boolean; createSession?: () => import("../src/adapters/application.js").FormSession } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jobs-prep-"));
   const store = new SettingsStore(path.join(dir, "jobs.sqlite"));
   t.after(() => { store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
@@ -41,7 +41,7 @@ function fixture(t: TestContext, options: { maxCaptureAgeMs?: number; withSnapsh
       VALUES(?,?,?,?,NULL,NULL,'render','{}','[]','{}',?,?)`).run(resumeId, snapshotId, profile.id, template.id, hashKey(hash), new Date(NOW).toISOString());
     store.db.prepare("UPDATE applications SET selected_resume_id=? WHERE id=?").run(resumeId, application.id);
   }
-  const preparation = new PreparationService({ store, db: store.db, dir, http: offline, now: () => NOW, maxCaptureAgeMs: options.maxCaptureAgeMs, createSession: options.createSession });
+  const preparation = new PreparationService({ store, db: store.db, dir, http: offline, now: () => NOW, maxCaptureAgeMs: options.maxCaptureAgeMs, createSession: options.createSession, refreshCapture: options.refreshCapture });
   return { store, dir, preparation, jobId, applicationId: application.id, snapshotId };
 }
 const run = (id: string, options: Record<string, unknown> = {}, answers: Record<string, string> = {}) =>
@@ -132,6 +132,18 @@ test("missing evidence, a stale capture and a missing resume block before any fi
   const old = await stale.preparation.prepare(run(stale.applicationId, {}, { name: "Ada", workAuth: "yes" }));
   assert.equal(old.code, "stale_capture");
   assert.equal(stale.store.db.prepare("SELECT count(*) AS n FROM application_attempts").get()!.n, 0);
+
+  // With a way to take the posting again, a stale capture is refreshed first; a posting that is
+  // gone comes back as cancelled, without an attempt.
+  const asked: string[] = [];
+  const gone = fixture(t, { maxCaptureAgeMs: -1, refreshCapture: async id => { asked.push(id); return { cancelled: "Job posting no longer available" }; } });
+  const cancelled = await gone.preparation.prepare(run(gone.applicationId, {}, { name: "Ada", workAuth: "yes" }));
+  assert.equal(cancelled.state, "cancelled");
+  assert.deepEqual(asked, [gone.applicationId]);
+  assert.equal(gone.store.db.prepare("SELECT count(*) AS n FROM application_attempts").get()!.n, 0);
+  // Refreshed but still stale (the capture could not be replaced): it blocks as before.
+  const still = fixture(t, { maxCaptureAgeMs: -1, refreshCapture: async () => null });
+  assert.equal((await still.preparation.prepare(run(still.applicationId, {}, { name: "Ada", workAuth: "yes" }))).code, "stale_capture");
 
   // No selected resume: blocked, and still no attempt row.
   const { store, preparation, applicationId } = fixture(t);

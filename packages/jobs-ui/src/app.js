@@ -204,6 +204,8 @@ async function advance(item, reason, settingsRevision) {
   const send = item.waiting.find(entry => entry.kind === 'send');
   if (!send) return false;
   const result = await api(`/api/attempts/${send.attemptId}/submit`, {});
+  // A stale capture was taken again: the posting is gone (cancelled) or the draft is being rebuilt.
+  if (result.cancelled || result.requeued) return true;
   if (result.blocked) throw new Error(`not sent: ${result.blocked.detail}`);
   if (result.outcome && result.outcome !== 'submitted') throw new Error(`send finished as ${result.outcome}${result.detail ? `: ${result.detail}` : ''}`);
   return true;
@@ -728,6 +730,8 @@ async function applicationPage(id) {
           // A refused send (draft mode, site policy…) comes back as a result, not an error: say why, never "Sent".
           if (confirm('Send this application to the employer now?')) void act(null, async () => {
             const result = await api(`/api/attempts/${entry.attemptId}/submit`, {});
+            if (result.cancelled) { toast(`Not sent: ${result.cancelled}. The case was cancelled.`); return result; }
+            if (result.requeued) { toast('Not sent: the posting capture was old. It was taken again and the form is being filled again for you to approve.'); return result; }
             if (result.blocked) throw new Error(`Not sent: ${result.blocked.detail}`);
             toast(result.outcome === 'submitted' ? 'Sent' : `Send finished: ${result.outcome ?? result.state}`, result.outcome !== 'submitted');
             return result;
@@ -758,8 +762,12 @@ async function applicationPage(id) {
       h('p', { class: 'muted' }, 'Fills the employer form with the selected résumé and these answers, then stops. Nothing is sent.'),
       h('label', {}, 'Form adapter ', adapter), h('label', {}, 'Application form URL ', formUrl),
       h('label', {}, 'Answers for this application only (JSON: field name → value). Everything else comes from the Answers page.', answers),
-      h('button', { class: 'primary', onclick: () => void act('Prepared', () => api(`/api/applications/${id}/prepare`, {
-        adapterId: adapter.value, ...(formUrl.value ? { formUrl: formUrl.value } : {}), answers: parseAnswers(answers.value) })) }, 'Prepare')) : null,
+      h('button', { class: 'primary', onclick: () => void act(null, async () => {
+        const result = await api(`/api/applications/${id}/prepare`, { adapterId: adapter.value, ...(formUrl.value ? { formUrl: formUrl.value } : {}), answers: parseAnswers(answers.value) });
+        // A stale capture is taken again first; a posting that is gone cancels the case.
+        toast(result.state === 'cancelled' ? `Cancelled: ${result.detail}` : 'Prepared');
+        return result;
+      }) }, 'Prepare')) : null,
     open ? h('details', {}, h('summary', {}, 'I applied by hand'), manualCompletion(id)) : null,
 
     h('h2', {}, 'Posting'),

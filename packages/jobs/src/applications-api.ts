@@ -64,15 +64,18 @@ const CLOSED = [...ENDED_STATES, "error"];
  * Prepares every application whose résumé was just selected (approved by you or by policy): the
  * form is filled with it and stops for application review, as preparing by hand would. Runs
  * only while jobs are enabled and not paused, a few at a time. A failure is not retried by
- * itself, nor is a preparation that stopped waiting on you (needs_input: a stale capture, a
- * question): the application shows why, and preparing by hand (or selecting a résumé) tries again.
+ * itself, nor is a preparation that stopped waiting on you (needs_input: a question, say): the
+ * application shows why, and preparing by hand (or selecting a résumé) tries again. A stale
+ * capture is not waiting on you: preparing takes the posting again (and a posting that is gone
+ * cancels the case), so one blocked by an older version is picked up again.
  */
 export async function prepareSelected(services: Pick<Services, "store" | "preparation" | "config">, now: () => number = Date.now): Promise<string[]> {
   const { store, preparation, config } = services, db = store.db;
   const settings = store.current().value;
   if (!settings.enabled || settings.paused) return [];
   const ready = db.prepare(`SELECT a.id FROM applications a WHERE a.current_stage='ready_to_prepare' AND a.selected_resume_id IS NOT NULL
-      AND a.state NOT IN(${CLOSED.map(() => "?").join(",")}, 'needs_input') AND coalesce(a.block_reason,'') NOT LIKE 'prepare_failed:%'
+      AND a.state NOT IN(${CLOSED.map(() => "?").join(",")}) AND coalesce(a.block_reason,'') NOT LIKE 'prepare_failed:%'
+      AND (a.state<>'needs_input' OR a.block_reason LIKE 'stale_capture:%')
       AND NOT EXISTS (SELECT 1 FROM stage_runs o WHERE o.application_id=a.id AND o.state IN('pending','dispatched'))
     ORDER BY a.updated_at LIMIT 3`).all(...CLOSED) as { id: string }[];
   const prepared: string[] = [];

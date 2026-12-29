@@ -703,6 +703,14 @@ as active schedulers against the same agents.
 relationship, publication order, task fence and recovery rule. Storage tests include
 actual killed subprocesses and competing independent SQLite connections.
 
+## Stale captures
+
+Preparing needs a complete posting capture from the last 7 days (`MAX_CAPTURE_AGE_MS`). An older
+or missing one is taken again first (`ensureCapture`, through `PreparationService`'s
+`refreshCapture`); a page that says the posting is gone cancels the case. A send refused with
+`stale_capture` does the same, then moves the application back to `ready_to_prepare` (the
+response says `requeued` or `cancelled`).
+
 ## Problems in the journal
 
 `src/journal.ts` writes the problems someone should hear about to the service's journal, one line

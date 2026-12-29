@@ -26,6 +26,7 @@ import { createSpawner, TOKENLESS_PROVIDERS, type SpawnerExchange } from "./adap
 import { RunBridge, bridgeTools } from "./bridge.js";
 import { STAGE_PROMPTS_DIRECTORY } from "./stage-prompts.js";
 import { AppError } from "./errors.js";
+import { ensureCapture, type StartDeps } from "./start.js";
 import type { DatabaseSync } from "node:sqlite";
 import "./adapters/greenhouse.js";
 import "./adapters/lever.js";
@@ -102,13 +103,21 @@ export function createServices(config: ServiceConfig, store: SettingsStore, dir:
     bridgeUrl: () => store.current().value.spawner.bridgeUrl ?? `http://127.0.0.1:${config.port}/mcp`,
     toolNames: (stage, promptTools) => bridgeTools(stage, promptTools).map(tool => tool.name), stagePromptsDir });
   const bridge = new RunBridge({ db, library, renderer, engine: () => engine, now });
-  return {
+  // Preparing takes a stale capture again with the same rules as starting (set once built).
+  let startDeps: StartDeps | undefined;
+  const services = {
     engine, bridge, spawner, lock, stagePromptsDir,
     config, store, db, dir, now, browser, http, createSession, capture, postings, sources, discovery, boardFinder, library, libraryFile,
     reviews, renderer, applications, resumeFiles,
     // Only a spawner that starts sessions can answer by itself; otherwise the questions come
     // straight to you rather than waiting on a stage nobody starts.
-    preparation: new PreparationService({ store, db, dir, http, now, createSession, resumeFiles, answerer: input => {
+    preparation: new PreparationService({ store, db, dir, http, now, createSession, resumeFiles,
+      refreshCapture: async applicationId => {
+        if (!startDeps) return null;
+        const outcome = await ensureCapture(startDeps, applicationId, now);
+        return "cancelled" in outcome ? outcome : null;
+      },
+      answerer: input => {
       if (!spawner()?.spawner.create) throw new AppError("spawner_unavailable", "no agent spawner is set up to start it");
       return engine.answer(input);
     } }),
@@ -121,6 +130,8 @@ export function createServices(config: ServiceConfig, store: SettingsStore, dir:
     screening: new Screening(db, now),
     scheduler: new DiscoveryScheduler({ store, sources, discovery, lock, owner: `jobs-${process.pid}`, now }),
   };
+  startDeps = services;
+  return services;
 }
 export type Services = ReturnType<typeof createServices>;
 

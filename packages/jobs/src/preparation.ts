@@ -24,7 +24,8 @@ export { MAX_CAPTURE_AGE_MS } from "./evidence.js";
 export type PreparationOutcome = {
   attemptId: string | null;
   created: boolean;
-  state: "draft" | "approved" | "needs_input" | "blocked";
+  /** cancelled: a stale capture was taken again and the page says the posting is gone, so the case was cancelled. */
+  state: "draft" | "approved" | "needs_input" | "blocked" | "cancelled";
   /** While an agent answers the form's questions: its stage run. */
   stageRunId?: string;
   code?: string;
@@ -47,7 +48,9 @@ export class PreparationService {
   constructor(private readonly deps: { store: SettingsStore; db: DatabaseSync; dir: string; http: HttpClient; now?: () => number;
     /** Makes the résumé PDF a site receives; without a browser the plain text is uploaded instead. */ resumeFiles?: ResumeFiles; maxCaptureAgeMs?: number; /** Opened only when an adapter needs the supervised browser; always closed. */ createSession?: () => FormSession;
     /** Starts (or finds) the answering stage for questions scoped to a company or application. Without it they wait for you. */
-    answerer?: (input: { applicationId: string; jobSnapshotId: string; task: AnswerTask }) => { stageRunId: string; created: boolean } }) {
+    answerer?: (input: { applicationId: string; jobSnapshotId: string; task: AnswerTask }) => { stageRunId: string; created: boolean };
+    /** Takes the posting again when its capture is missing or older than the freshness window; a posting that is gone cancels the case. Without it a stale capture blocks. */
+    refreshCapture?: (applicationId: string) => Promise<{ cancelled: string } | null> }) {
     this.now = deps.now ?? Date.now;
     this.captureAge = deps.maxCaptureAgeMs ?? MAX_CAPTURE_AGE_MS;
   }
@@ -67,11 +70,22 @@ export class PreparationService {
     const blocked = (code: string, detail: string): PreparationOutcome => this.#block(input, code, detail);
 
     // 1. Evidence must exist, be complete, be fresh, and verify.
-    const snapshot = db.prepare(`SELECT id,purpose,completeness,content_hash,lower(hex(screenshot_hash)) AS screenshot_hash,captured_at FROM job_snapshots
+    const latestSnapshot = () => db.prepare(`SELECT id,purpose,completeness,content_hash,lower(hex(screenshot_hash)) AS screenshot_hash,captured_at FROM job_snapshots
       WHERE job_id=? AND completeness='complete' ORDER BY captured_at DESC, rowid DESC LIMIT 1`).get(String(application["job_id"])) as Record<string, unknown> | undefined;
+    const fresh = (row: Record<string, unknown> | undefined) => {
+      const at = row ? Date.parse(String(row["captured_at"])) : NaN;
+      return Number.isFinite(at) && this.now() - at <= this.captureAge;
+    };
+    let snapshot = latestSnapshot();
+    // A missing or stale capture is taken again first (an error there is the caller's to show);
+    // a posting that turns out to be gone has cancelled the case.
+    if (!fresh(snapshot) && this.deps.refreshCapture) {
+      const refreshed = await this.deps.refreshCapture(input.applicationId);
+      if (refreshed) return { attemptId: null, created: false, state: "cancelled", code: "posting_closed", detail: refreshed.cancelled };
+      snapshot = latestSnapshot();
+    }
     if (!snapshot) return blocked("missing_evidence", "No complete posting capture exists for this job");
-    const capturedAt = Date.parse(String(snapshot["captured_at"]));
-    if (!Number.isFinite(capturedAt) || this.now() - capturedAt > this.captureAge) return blocked("stale_capture", "The posting capture is older than the freshness window; recapture before preparing");
+    if (!fresh(snapshot)) return blocked("stale_capture", "The posting capture is older than the freshness window; recapture before preparing");
     const resumeId = application["selected_resume_id"] === null ? null : String(application["selected_resume_id"]);
     if (!resumeId) return blocked("missing_resume", "Select a resume version before preparing");
     const resume = db.prepare("SELECT id,lower(hex(text_hash)) AS text_hash FROM resume_versions WHERE id=?").get(resumeId) as Record<string, unknown> | undefined;
