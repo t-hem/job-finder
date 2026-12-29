@@ -22,7 +22,13 @@ systemctl --user enable --now job-finder
 journalctl --user -u job-finder -f
 ~~~
 
-After pulling changes, run `npm run build` and `systemctl --user restart job-finder`. For other devices, put it behind `tailscale serve` (e.g. `sudo tailscale serve --bg --https=8445 http://127.0.0.1:7780`) and list that name in `allowedHosts`.
+After pulling changes, run `npm run build` and `systemctl --user restart job-finder` (the full steps, with the check that nothing is mid-send, are under Upgrades in [operations](JOBS-OPERATIONS.md)). For other devices, put it behind `tailscale serve` (e.g. `sudo tailscale serve --bg --https=8445 http://127.0.0.1:7780`) and list that name in `allowedHosts`.
+
+## Changes go through review
+
+Nothing is pushed to `master` directly: work happens on a branch (in a separate worktree, since the service runs from the `master` checkout), is opened as a pull request through the Code Review app, and is merged by that service once a reviewer model has passed it. Merging deploys nothing; the service changes only after a pull, build and restart of the `master` checkout. Commits must not contain personal data: this repository is public, and everything personal lives in `data/` (gitignored).
+
+## Using it
 
 Open http://127.0.0.1:7780 (or its `tailscale serve` address). There is no login. The service answers only to requests addressed to this machine (`localhost`, `127.0.0.1`, `[::1]`) or to a host name listed in `allowedHosts`, such as its `tailscale serve` name. Requests through an allowed host must carry the Tailscale login that `tailscale serve` adds, and match `tailscaleLogins` when that is set. A web page can't make your browser send either, so a site you visit can't reach it (DNS rebinding included). The default data directory is `data/` at the repository root (gitignored): the database (which holds everything, screenshots and résumé texts included), service.json, and the browser profile and upload copies. Set JOBS_DIR to choose a different directory.
 
