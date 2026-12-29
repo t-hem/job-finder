@@ -3,6 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { FormField } from "./adapters/application.js";
 import { AppError } from "./errors.js";
 import { event } from "./events.js";
+import { inferAnswer } from "./answer-match.js";
 
 /**
  * The answer bank: every question an application form has asked, with how it is answered and
@@ -37,7 +38,13 @@ export type ScopedAnswer = { scope: Exclude<Scope, "everywhere">; scopeKey: stri
 export type Question = { id: number; question: string; answerType: AnswerType; options: string[]; scope: Scope;
   /** The answer that holds everywhere; used only while the scope is `everywhere`. */
   answer: Answer | null;
-  seenIn: { adapterId: string; host: string; applicationId: string | null; field: string } | null; createdAt: string; updatedAt: string; answeredAt: string | null };
+  seenIn: { adapterId: string; host: string; applicationId: string | null; field: string } | null; createdAt: string; updatedAt: string; answeredAt: string | null;
+  /** How the answer was given: by you, or filled from the bank's answers to the same question asked in other words. */
+  answerSource: AnswerOrigin | null;
+  /** The model's suggestion, waiting for you to save it (or clear it); null when there is none. */
+  suggestion: Suggestion | null };
+export type AnswerOrigin = { by: "you" } | { by: "match"; from: number[] } | { by: "llm"; model: string; from: number[]; savedBy: "you" };
+export type Suggestion = { answer: Answer; model: string; from: number[]; note: string | null; runId: string; at: string };
 /** What a form is being filled for: the company and application a scoped answer belongs to. */
 export type Target = { applicationId: string; company: string; title?: string };
 export type Need = { questionId: number; field: string; question: string; required: boolean; scope: Scope; scopeKey: string | null;
@@ -106,7 +113,9 @@ function row(raw: Record<string, unknown>): Question {
     options: JSON.parse(String(raw["options_json"])) as string[], scope: (raw["scope"] ?? "everywhere") as Scope,
     answer: raw["answer_json"] === null ? null : JSON.parse(String(raw["answer_json"])) as Answer,
     seenIn: raw["seen_in_json"] === null ? null : JSON.parse(String(raw["seen_in_json"])) as Question["seenIn"],
-    createdAt: String(raw["created_at"]), updatedAt: String(raw["updated_at"]), answeredAt: raw["answered_at"] === null ? null : String(raw["answered_at"]) };
+    createdAt: String(raw["created_at"]), updatedAt: String(raw["updated_at"]), answeredAt: raw["answered_at"] === null ? null : String(raw["answered_at"]),
+    answerSource: raw["answer_source_json"] == null ? null : JSON.parse(String(raw["answer_source_json"])) as AnswerOrigin,
+    suggestion: raw["suggestion_json"] == null ? null : JSON.parse(String(raw["suggestion_json"])) as Suggestion };
 }
 
 function scopedRow(raw: Record<string, unknown>): ScopedAnswer {
@@ -248,15 +257,52 @@ export class QuestionBank {
     return { question: this.get(id)!, created: true };
   }
 
-  /** Sets (or, with null, clears) an answer, checked against the question's type and options. */
-  answer(id: number, answer: Answer | null): Question {
+  /**
+   * Sets (or, with null, clears) an answer, checked against the question's type and options. A
+   * saved answer clears any suggestion waiting on the question; saving the suggestion as it was
+   * records that it came from the model.
+   */
+  answer(id: number, answer: Answer | null, origin: AnswerOrigin = { by: "you" }): Question {
     const current = this.get(id);
     if (!current) throw new AppError("question_missing", "No such question", 404);
     const value = answer === null ? null : validAnswer(current, answer);
+    const suggested = current.suggestion && value !== null && origin.by === "you" && JSON.stringify(current.suggestion.answer) === JSON.stringify(value);
+    const source: AnswerOrigin | null = value === null ? null : suggested ? { by: "llm", model: current.suggestion!.model, from: current.suggestion!.from, savedBy: "you" } : origin;
     const time = new Date(this.now()).toISOString();
-    this.db.prepare("UPDATE questions SET answer_json=?,updated_at=?,answered_at=? WHERE id=?")
-      .run(value === null ? null : JSON.stringify(value), time, value === null ? null : time, id);
-    event(this.db, value === null ? "question.cleared" : "question.answered", "question", String(id), { question: current.question }, this.now());
+    this.db.prepare("UPDATE questions SET answer_json=?,answer_source_json=?,suggestion_json=CASE WHEN ? IS NULL THEN suggestion_json ELSE NULL END,updated_at=?,answered_at=? WHERE id=?")
+      .run(value === null ? null : JSON.stringify(value), source === null ? null : JSON.stringify(source), value === null ? null : 1, time, value === null ? null : time, id);
+    event(this.db, value === null ? "question.cleared" : "question.answered", "question", String(id), { question: current.question, ...(source ? { source } : {}) }, this.now());
+    return this.get(id)!;
+  }
+
+  /**
+   * Answers an unanswered question that holds everywhere from the bank's answers to the same
+   * question asked in other words (see answer-match.ts). Returns the question if it was filled.
+   */
+  autoFill(id: number): Question | null {
+    const question = this.get(id);
+    if (!question || question.answer !== null || question.scope !== "everywhere") return null;
+    const answered = (this.db.prepare("SELECT * FROM questions WHERE answer_json IS NOT NULL AND scope='everywhere'").all() as Record<string, unknown>[]).map(row);
+    const found = inferAnswer(question, answered);
+    if (!found) return null;
+    try { return this.answer(id, found.answer, { by: "match", from: found.from }); }
+    catch { return null; } // not a valid answer for this question after all: left for you
+  }
+  /** autoFill for every unanswered question; returns the ids filled. */
+  autoFillAll(): number[] {
+    const ids = (this.db.prepare("SELECT id FROM questions WHERE answer_json IS NULL AND scope='everywhere' ORDER BY id").all() as { id: number }[]).map(r => Number(r.id));
+    return ids.filter(id => this.autoFill(id) !== null);
+  }
+  /** Leaves the model's suggestion on a question for you to save; a question already answered keeps its answer. */
+  suggest(id: number, suggestion: Suggestion): boolean {
+    const question = this.get(id);
+    if (!question || question.answer !== null) return false;
+    try { validAnswer(question, suggestion.answer); } catch { return false; }
+    this.db.prepare("UPDATE questions SET suggestion_json=?,updated_at=? WHERE id=?").run(JSON.stringify(suggestion), new Date(this.now()).toISOString(), id);
+    return true;
+  }
+  clearSuggestion(id: number): Question {
+    if (!Number(this.db.prepare("UPDATE questions SET suggestion_json=NULL WHERE id=?").run(id).changes)) throw new AppError("question_missing", "No such question", 404);
     return this.get(id)!;
   }
 
@@ -282,7 +328,9 @@ export class QuestionBank {
       if (explicit[field.name] !== undefined && explicit[field.name] !== "") { answers[field.name] = explicit[field.name]!; sources[field.name] = { kind: "given" }; continue; }
       const { question, created } = this.add({ question: field.label || field.name, answerType: field.type, options: field.options ?? [], seenIn: { ...seenIn, field: field.name } });
       if (created) added.push(question.id);
-      const found = this.answerFor(question, target);
+      // The same question asked in other words, already answered, answers this one.
+      const filled = question.answer === null && question.scope === "everywhere" ? this.autoFill(question.id) : null;
+      const found = this.answerFor(filled ?? question, target);
       if (found.scopeKey !== null && !this.scopedAnswer(question.id, question.scope, found.scopeKey) && field.required) {
         // Listed under its company or application, so the Answers page can show who asked.
         this.#putScoped(question, found.scopeKey, scopeLabel(question.scope, target), null, null, "form", null);

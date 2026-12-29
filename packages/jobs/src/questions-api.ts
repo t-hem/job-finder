@@ -1,3 +1,4 @@
+import { askAgain } from "./answer-suggest.js";
 import { estimateSalary } from "./salary.js";
 import type { FastifyInstance } from "fastify";
 import type { Services } from "./services.js";
@@ -91,8 +92,10 @@ export function questionsRoutes(app: FastifyInstance, services: Services): void 
     const questions = bank(), id = Number(req.params.id);
     if (req.body.scopeKey === undefined) {
       const question = questions.answer(id, req.body.answer);
+      // A new answer can answer the same question asked in other words.
+      const filled = question.answer !== null ? questions.autoFillAll() : [];
       if (question.answer !== null) kick();
-      return { question };
+      return { question, filled };
     }
     const question = questions.get(id);
     if (!question) throw new AppError("question_missing", "No such question", 404);
@@ -102,6 +105,10 @@ export function questionsRoutes(app: FastifyInstance, services: Services): void 
     if (answer) kick();
     return { question: questions.get(id), answer };
   });
+  // The model's suggestion, cleared without saving it.
+  app.delete<{ Params: { id: string } }>("/api/questions/:id/suggestion", async req => ({ question: bank().clearSuggestion(Number(req.params.id)) }));
+  // Every unanswered question is offered to the model again (after you have answered more, say).
+  app.post("/api/questions/suggest-again", async () => ({ queued: askAgain(services.db) }));
   app.delete<{ Params: { id: string } }>("/api/questions/:id", async (req, reply) => {
     bank().remove(Number(req.params.id));
     return reply.code(204).send();

@@ -19,7 +19,20 @@ export const questionsTable = `CREATE TABLE questions (
  answer_json TEXT CHECK(answer_json IS NULL OR json_valid(answer_json)),
  seen_in_json TEXT CHECK(seen_in_json IS NULL OR json_valid(seen_in_json)),
  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, answered_at TEXT,
- scope TEXT NOT NULL DEFAULT 'everywhere' CHECK(scope IN('everywhere','company','application'))
+ scope TEXT NOT NULL DEFAULT 'everywhere' CHECK(scope IN('everywhere','company','application')),
+ answer_source_json TEXT CHECK(answer_source_json IS NULL OR json_valid(answer_source_json)),
+ suggestion_json TEXT CHECK(suggestion_json IS NULL OR json_valid(suggestion_json)),
+ suggest_checked_at TEXT
+);`;
+/**
+ * The model's answer-bank suggestions, one row per request: what was asked and what came back
+ * (the key travels only in the header). The suggestions themselves wait on each question
+ * (`questions.suggestion_json`) until you save or clear them.
+ */
+export const suggestionRunsTable = `CREATE TABLE answer_suggestion_runs (
+ id TEXT PRIMARY KEY NOT NULL, model TEXT NOT NULL, question_ids_json TEXT NOT NULL CHECK(json_valid(question_ids_json)),
+ request_json TEXT NOT NULL CHECK(json_valid(request_json)), response_json TEXT CHECK(response_json IS NULL OR json_valid(response_json)),
+ http_status INTEGER, outcome TEXT NOT NULL, detail TEXT NOT NULL, suggested INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
 );`;
 /**
  * Answers that hold for one company or one application only (a question whose scope is not
@@ -253,6 +266,7 @@ ${decisionsTable}
 ${postingPayTable}
 ${interviewsTable}
 ${boardFinderTables}
+${suggestionRunsTable}
 CREATE TABLE review_decisions (
  id TEXT PRIMARY KEY NOT NULL, subject_type TEXT NOT NULL, subject_id TEXT NOT NULL, subject_version TEXT NOT NULL,
  decision TEXT NOT NULL CHECK(decision IN('approve','deny','request_changes')), reason TEXT,

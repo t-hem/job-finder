@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { SCHEMA_VERSION as SCHEMA_VERSION_NOW } from "../src/database.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -279,6 +280,6 @@ test("a version 20 database gains the board finder's tables on open", (t) => {
   old.close();
   const upgraded = new SettingsStore(file);
   t.after(() => upgraded.close());
-  assert.equal(upgraded.db.prepare("PRAGMA user_version").get()!["user_version"], 21);
+  assert.equal(upgraded.db.prepare("PRAGMA user_version").get()!["user_version"], SCHEMA_VERSION_NOW);
   for (const table of ["board_candidates", "board_finder_runs"]) assert.ok(upgraded.db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(table), table);
 });

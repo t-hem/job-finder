@@ -146,7 +146,9 @@ const READ_FORM = String.raw`(profile) => {
   };
   // Last resort, a field's name as words: "eeoc.veteran_status" is asked as "Veteran status".
   function humanize(name) {
-    const words = name.split(/[.[\]]/).filter(Boolean).pop() || name;
+    // A site's ids are not words: "<uuid>__systemfield_eeoc_gender" is asked as "Gender".
+    const plain = name.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, "").replace(/\b_*systemfield_(eeoc_)?/i, "").replace(/^[_-]+|[_-]+$/g, "") || name;
+    const words = plain.split(/[.[\]]/).filter(Boolean).pop() || plain;
     const spaced = words.replace(/[_-]+/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").trim().toLowerCase();
     return spaced ? spaced[0].toUpperCase() + spaced.slice(1) : name;
   }

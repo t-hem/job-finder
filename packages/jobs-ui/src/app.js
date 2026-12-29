@@ -1395,7 +1395,10 @@ function quickCopy(items) {
 
 async function answersPage() {
   const [{ questions, unanswered }, settings] = await Promise.all([api('/api/questions'), api('/api/settings')]);
-  const shown = answersView === 'needed' ? questions.filter(needsYou) : questions;
+  // The model's suggestions first: filled in, waiting for you to save them.
+  const listed = answersView === 'needed' ? questions.filter(needsYou) : questions;
+  const shown = [...listed.filter(q => q.suggestion && q.answer === null), ...listed.filter(q => !(q.suggestion && q.answer === null))];
+  const suggestions = shown.filter(q => q.suggestion && q.answer === null).length;
   const setView = view => { answersView = view; sessionStorage.setItem('jobs.answersView', view); void render(); };
   // Saving or removing changes only that row: answers typed in other boxes stay where they are.
   // New questions or answers from elsewhere show on the next visit or refresh.
@@ -1424,8 +1427,18 @@ async function answersPage() {
       void inPlace('Removed', () => api(`/api/questions/${question.id}`, undefined, 'DELETE'), () => { if (tr.classList.contains('unanswered')) needed--; total--; tr.remove(); counts(); }); } }, 'Remove');
     let answerCell, actions;
     if (question.scope === 'everywhere') {
-      const editor = answerEditor(question);
-      answerCell = editor.el;
+      const suggested = question.answer === null && question.suggestion;
+      const editor = answerEditor(suggested ? { ...question, answer: question.suggestion.answer } : question);
+      const from = ids => ids.map(id => `#${id}`).join(', ');
+      const origin = question.answerSource?.by === 'match' ? `Filled from the same question asked elsewhere (${from(question.answerSource.from)})`
+        : question.answerSource?.by === 'llm' ? `The model's suggestion (from ${from(question.answerSource.from)}), saved by you` : null;
+      let badge = null;
+      if (suggested) {
+        const clear = h('button', { onclick: () => void inPlace('Suggestion cleared', () => api(`/api/questions/${question.id}/suggestion`, undefined, 'DELETE'), () => { badge.remove(); }) }, 'Clear');
+        badge = h('div', { class: 'suggested' }, h('strong', {}, 'Auto-filled by the model'), ` from ${from(question.suggestion.from)}`,
+          question.suggestion.note ? h('span', { class: 'muted' }, ` · ${question.suggestion.note}`) : null, ' — check it and Save. ', clear);
+      }
+      answerCell = [badge, editor.el, origin ? h('div', { class: 'muted' }, origin) : null];
       actions = [h('button', { class: 'primary', onclick: () => void inPlace('Answer saved', () => api(`/api/questions/${question.id}/answer`, { answer: editor.read() }, 'PUT'),
         () => answered(tr, tr.classList.contains('unanswered'))) }, 'Save'), remove];
     } else {
@@ -1463,7 +1476,12 @@ async function answersPage() {
     h('p', { class: 'muted' }, 'Every question an application form has asked. Forms are filled from here. A question a form asks that is not here yet is added unanswered, and an application that needs it waits, then carries on by itself once it is answered (while jobs are enabled and not paused). The same question shown differently on another site (a dropdown instead of buttons, say) is a separate entry.'),
     h('p', { class: 'muted' }, 'Each question has a scope. One that holds everywhere (your notice period) is answered once. One per company ("Why do you want to work here?") or per application (a question about the posting itself) is answered by the answering agent first, for that company or application; what it declines waits for you, here for a company and on the application\'s own page for an application. A new question gets its scope from its wording; change it if it is wrong.'),
     quickCopy(settings.value.quickCopy ?? []),
-    h('div', { class: 'tabs' }, neededTab, allTab),
+    h('div', { class: 'row' }, h('div', { class: 'tabs' }, neededTab, allTab),
+      h('button', { title: 'Offer every unanswered question to the model again, with the answers saved since', onclick: () => void act(null, async () => {
+        const { queued } = await api('/api/questions/suggest-again', {});
+        toast(`${queued} question(s) will be offered to the model again in the background`);
+      }) }, 'Ask the model again')),
+    suggestions ? h('p', {}, `${suggestions} answer(s) at the top were auto-filled by the model from your other answers. They are not used until you Save them.`) : null,
     h('table', { class: 'answers' }, h('thead', {}, h('tr', {}, h('th', {}, 'Question'), h('th', {}, 'Answer'), h('th', {}, ''))), h('tbody', {}, rows)),
     rows.length ? null : h('p', { class: 'empty' }, answersView === 'needed' ? 'Every question has an answer.' : 'No questions yet. They appear as application forms ask them.'),
     h('h2', {}, 'Add a question'),

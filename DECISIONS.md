@@ -272,3 +272,17 @@ later decisions added.)
 - Automatic preparation skips applications waiting on you (`needs_input`), except ones an older
   version blocked for a stale capture, which it picks up again. Before this, a blocked one was
   picked again every few minutes (Tom's lazy pass over 335 applications on 2026-12-29).
+
+## The bank fills itself; the model suggests, you save (2026-12-29)
+
+- The same question in other words (Phone / Phone Number; Gender on Ashby, Greenhouse, Lever) is
+  answered from the bank without asking: a concept table on the plain wording (site ids and
+  "systemfield" removed), and for a choice question only an option that is exactly the answer.
+  Yes/no facts (sponsorship, authorization) go only to choice questions, URLs and names only to
+  text boxes, so a follow-up "if so, explain" box is not filled with "No".
+- Everything else goes to a model with all the answers that hold everywhere, as JSON with a fixed
+  schema and an "unsure" option (Tom, 2026-12-29). Its answers are suggestions: shown first,
+  filled in, used only once saved. One request per 25 questions, each question asked once, so a
+  backlog never loops.
+- Ashby's radio questions (the EEOC survey, custom choice questions) title a fieldset with a
+  label, not a legend; they were read as their field ids ("<uuid> systemfield eeoc gender").

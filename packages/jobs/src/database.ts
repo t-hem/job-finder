@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { defaultSettings } from "./settings.js";
-import { schema, immutableTables, pendingSubmissions, questionsTable, scopedAnswersTable, jobMatchingTables, resumeFilesTable, decisionsTable, postingPayTable, interviewsTable, boardFinderTables } from "./schema.js";
+import { schema, immutableTables, pendingSubmissions, questionsTable, scopedAnswersTable, jobMatchingTables, resumeFilesTable, decisionsTable, postingPayTable, interviewsTable, boardFinderTables, suggestionRunsTable } from "./schema.js";
 import { matchKey, postingKeys } from "./matching.js";
 
 /**
@@ -8,7 +8,7 @@ import { matchKey, postingKeys } from "./matching.js";
  * from the old task/agent-run model) are refused rather than migrated: start a fresh data
  * directory and re-import the library.
  */
-export const SCHEMA_VERSION = 21;
+export const SCHEMA_VERSION = 22;
 /**
  * Runs `action` atomically. Nested calls join the enclosing transaction, so composite
  * workflow steps (accept a result, open its review, queue the next stage) commit together.
@@ -89,6 +89,13 @@ export function openDatabase(file:string): DatabaseSync {
         if(!db.prepare("SELECT 1 FROM pragma_table_info('posting_pay') WHERE name='period_inferred'").get())db.exec("ALTER TABLE posting_pay ADD COLUMN period_inferred INTEGER");
         // Version 21: the board finder's candidates and runs.
         if(!tableExists.get("board_candidates"))db.exec(boardFinderTables);
+        // Version 22: where an answer came from, the model's pending suggestion, and its requests.
+        for(const column of ["answer_source_json TEXT CHECK(answer_source_json IS NULL OR json_valid(answer_source_json))",
+          "suggestion_json TEXT CHECK(suggestion_json IS NULL OR json_valid(suggestion_json))", "suggest_checked_at TEXT"]){
+          const name=column.split(" ")[0]!;
+          if(!db.prepare("SELECT 1 FROM pragma_table_info('questions') WHERE name=?").get(name))db.exec(`ALTER TABLE questions ADD COLUMN ${column}`);
+        }
+        if(!tableExists.get("answer_suggestion_runs"))db.exec(suggestionRunsTable);
         db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`);
         return;
       }

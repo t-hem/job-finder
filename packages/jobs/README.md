@@ -49,7 +49,7 @@ conveniences.
 - Storage: built-in `node:sqlite`, verified on Node 22.23.2 / SQLite 3.51.3. This Node
   release labels it experimental; the jobs runtime is constrained to the tested minor
   line rather than assuming all Node 22 releases expose the same API. SQL uses prepared
-  statements, transactions, foreign keys and a busy timeout. The schema is version 21;
+  statements, transactions, foreign keys and a busy timeout. The schema is version 22;
   older versions from 9 on are upgraded in place at startup, earlier ones are refused.
 - HTTP: Fastify **5.12.4**. Outbound HTTP uses `node:http`/`node:https` directly
   (`src/net.ts`) so each connection uses the DNS answer it checked. Browser: `puppeteer-core`
@@ -271,6 +271,20 @@ in the Answers badge. If a required one is unanswered, preparation stops with an
 needs is answered, the application is prepared again by itself, one at a time, while jobs are
 enabled and not paused (otherwise continue it from its page). Any change to an answer changes
 the preparation key, so a draft filled from an older answer is never reused.
+
+**Filling the bank from itself** (`answer-match.ts`, `answer-suggest.ts`). A new question that
+holds everywhere is first answered from the bank's answers to the same question asked in other
+words ("Phone Number" from "Phone", Ashby's EEOC "Gender" from Greenhouse's): both wordings name
+the same concept, and a choice question takes the answer only when exactly one of its options is
+it. That answer is used at once and marked "Filled from #ids". What is left goes to the model
+(`deepseek/deepseek-v4.1-flash` through OpenRouter, with `openRouterKey`) in batches of 25, with
+every answer that holds everywhere, asking for a fixed JSON shape: per question an answer and
+the questions it came from, or "unsure". An answer outside the question's options, or one the
+model says came from nothing, is dropped. The rest wait at the top of the Answers page,
+filled in and marked "Auto-filled by the model", until you Save (recorded as the model's,
+saved by you) or Clear them; they are never sent before that. Each question is offered once;
+"Ask the model again" offers the unanswered ones again. Requests and replies are kept in
+`answer_suggestion_runs`.
 
 **Scopes and the answering agent** (`answering.ts`, the `scoped_answers` table). Each question has
 a scope, and a new one gets it from its wording (`defaultScope`); you can change it on the

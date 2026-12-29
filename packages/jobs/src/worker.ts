@@ -9,6 +9,8 @@ import { autoStart } from "./start.js";
 import { rebalanceNow } from "./priority.js";
 import { dailyClosedCheck, syncSwitchedOffBoards } from "./closed-postings.js";
 import { refreshPostingPay } from "./salary.js";
+import { suggestAnswers } from "./answer-suggest.js";
+import { QuestionBank } from "./questions.js";
 
 /**
  * The service's background loop. It holds the scheduler lease, and each tick it runs one
@@ -24,6 +26,8 @@ export class JobsWorker {
   private tickSettled: Promise<void> = Promise.resolve();
   private discovery: Promise<unknown> | null = null;
   private continuing: Promise<unknown> | null = null;
+  private suggesting: Promise<unknown> | null = null;
+  private filledOnce = false;
   private lastDiscovery = 0;
   private readonly stopping = new AbortController();
   private readonly now: () => number;
@@ -67,6 +71,15 @@ export class JobsWorker {
         // Forms waiting on the bank, rechecked every cycle too (not only when an answer is saved).
         .then(() => continueAnswered(this.services)).then(() => prepareSelected(this.services, this.now)).then(() => autoStart(this.services, this.now))
         .catch(error => logFailure("answering", "Continuing answered applications failed", error)).finally(() => { this.continuing = null; });
+      // Unanswered questions: first what the bank already answers in other words (once at start;
+      // after that as forms add questions and as you save answers), then the model's suggestions
+      // for the rest, a batch at a time, each question asked about once.
+      if (!this.filledOnce) {
+        this.filledOnce = true;
+        try { new QuestionBank(this.services.db, this.now).autoFillAll(); } catch (error) { logFailure("answers", "Filling answers from the bank failed", error); }
+      }
+      if (!this.suggesting && this.services.config.openRouterKey) this.suggesting = suggestAnswers({ db: this.services.db, key: this.services.config.openRouterKey, now: this.now })
+        .catch(error => logFailure("answer-suggest", "Suggesting answers failed", error)).finally(() => { this.suggesting = null; });
       if (!this.discovery && this.now() - this.lastDiscovery >= this.discoveryMs) {
         this.lastDiscovery = this.now();
         // Once a day (4am): cases whose posting was taken down are cancelled.
@@ -89,7 +102,7 @@ export class JobsWorker {
   }
 
   /** Test seam: resolves once the discovery cycle in flight has settled. */
-  async idle(): Promise<void> { await this.discovery; await this.continuing; }
+  async idle(): Promise<void> { await this.discovery; await this.continuing; await this.suggesting; }
 
   async stop(): Promise<void> {
     this.stopping.abort();

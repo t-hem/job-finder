@@ -95,6 +95,9 @@ export const ASHBY_FORM: SiteProfile = {
     // The phone consent radios each have their own small heading ("SMS") inside the Phone question.
     { container: "li[class*='consentRadioGroupItem']", label: "p" },
     { container: ".ashby-application-form-field-entry", label: "label", requiredMarker: "label[class*='_required_']" },
+    // Radio questions (the EEOC survey, custom choice questions) are a fieldset whose title is a
+    // label, not a legend, outside any field-entry container.
+    { container: "fieldset", label: ".ashby-application-form-question-title", requiredMarker: ".ashby-application-form-question-title[class*='_required_']" },
   ],
   // Yes/No questions are two buttons over a hidden checkbox.
   choiceButtons: { group: ".ashby-application-form-input-yesno", option: "button[data-option]" },
