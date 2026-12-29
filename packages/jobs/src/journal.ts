@@ -102,5 +102,8 @@ export function journalEvent(db: DatabaseSync, kind: string, subjectType: string
   const why = p["detail"] ?? p["error"] ?? p["message"] ?? p["code"];
   const level: Level = problem.level === "error" && NEEDS_YOU_CODES.has(String(p["code"] ?? "")) ? "warning" : problem.level;
   logProblem(level, kind, `${problem.say}${job}${why ? `: ${String(why).slice(0, 400)}` : ""}`,
-    { event: kind, subjectType, subjectId, ...p }, `${kind}:${subjectId}:${String(why ?? "")}`);
+    { event: kind, subjectType, subjectId, ...p },
+    // A warning repeats per reason, across applications: a backlog of 100 stale captures is one
+    // line every 10 minutes with a count, not 100 lines. Errors stay one line per application.
+    level === "warning" ? `${kind}:${String(why ?? "")}` : `${kind}:${subjectId}:${String(why ?? "")}`);
 }

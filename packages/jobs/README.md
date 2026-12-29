@@ -711,7 +711,9 @@ sentence naming the job and the details as JSON. Problem events recorded through
 (`PROBLEM_EVENTS`) are written there by `event()` itself; Switchboard exchanges that failed
 (`journalExchange`), agent replacements, background jobs, HTTP 500s and crashes are written where
 they happen. A case entering its error state is logged by `cases.ts`. The same problem is written
-at most once per `REPEAT_MS` (10 minutes), and the next line counts the repeats. Tokens and
+at most once per `REPEAT_MS` (10 minutes), and the next line counts the repeats; warnings are
+keyed by reason alone, so a backlog of the same block across many applications is one line.
+Errors are per application. A `prepare_failed` with code `adapter_unknown` is a warning. Tokens and
 anything named token, password, key or secret are redacted. Log Monitor reads this unit.
 
 ## Starting applications

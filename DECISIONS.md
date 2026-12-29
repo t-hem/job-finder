@@ -254,6 +254,9 @@ later decisions added.)
   unreachable or answering 5xx (errors) or 4xx (warnings, apart from a 404 when cleaning up a session
   that is already gone), including failed receipt checks; an agent being replaced; background jobs,
   HTTP 500s, startup and shutdown throwing; a crash; the code inbox failing. Routine work stays out.
-- The same problem is written once per 10 minutes, and the next line counts the repeats.
+- The same problem is written once per 10 minutes, and the next line counts the repeats. A warning
+  is the same problem across applications (2026-12-29: a backlog of 180 stale captures paged Log
+  Monitor as a loop); errors stay per application. No adapter for a site is a warning: it is your
+  decision, not a fault.
 - Bridge tokens and anything named token, password, key or secret are redacted. The code inbox's
   settings file is never quoted, because a parse error's text can include the password.

@@ -194,7 +194,9 @@ node packages/jobs/dist/data-cli.js reconstruct /path/to/export
   a failed or refused send, a case entering its error state, preparation failing, an agent that
   could not start or was replaced, Switchboard unreachable or refusing, a job source failing,
   the code inbox failing, a background job or request throwing, a crash. The same problem is
-  written at most once per 10 minutes, with a count of the repeats. Everything else is in the
+  written at most once per 10 minutes, with a count of the repeats; a warning counts as the same
+  problem across applications (100 stale captures is one line). A prepare that only needs you to
+  pick an adapter is a warning. Everything else is in the
   database (the dashboard's event log). Log Monitor watches this unit and raises error lines.
 - A **read-only** restore writes a marker; the service then refuses every write with
   `read_only_archive` and dispatches nothing. Remove the marker deliberately to use it.

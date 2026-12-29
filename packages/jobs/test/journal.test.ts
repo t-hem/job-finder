@@ -49,6 +49,12 @@ test("problem events are journaled with the job's company and title (a no-adapte
   assert.match(lines[0]!, /^<3>ERROR .*A send failed .* — Acme, Engineer: Email is required/);
   assert.match(lines[1]!, /^<4>WARNING .*Preparing an application failed — Acme, Engineer: No application adapter handles careers\.example\.com/);
   assert.equal(Number((db.prepare("SELECT count(*) AS n FROM events").get() as { n: number }).n), 3);
+  // The same warning for another application is held (counted on the next line), an error is not.
+  db.exec("INSERT INTO jobs VALUES('j2','Beta','Dev'); INSERT INTO applications VALUES('a2','j2');");
+  event(db, "application.prepare_failed", "application", "a2", { code: "adapter_unknown", error: "No application adapter handles careers.example.com; name one (manual hands it to you)" });
+  event(db, "application.send_failed", "application", "a2", { code: "form_invalid", detail: "Email is required" });
+  assert.equal(lines.length, 3);
+  assert.match(lines[2]!, /^<3>ERROR .*— Beta, Dev: Email is required/);
 });
 
 test("Switchboard exchanges: unreachable and 5xx are errors, 4xx warnings, a cleanup 404 nothing", t => {
