@@ -32,6 +32,8 @@ Pages (hash routes):
 - **Answers** (`#/answers`): the answer bank. Each question has a scope (everywhere, per
   company or per application); company- and posting-specific answers are listed under it.
   Filter to the questions waiting on you, including ones the answering agent declined.
+  Questions the bank answered from the same question asked elsewhere say so; answers the
+  model suggested are listed first, filled in and marked, and count only once you Save them.
 - **Sources**, **Library**, **Activity** and **Settings** (mode, reviews, Switchboard address,
   agents at once, idle minutes, auto-resume, and the stage prompts in use).
 - A banner appears when a send hits a CAPTCHA you need to solve in the visible browser window,

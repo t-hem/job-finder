@@ -61,7 +61,7 @@ rebinding included. `/mcp` additionally needs a current agent session token.
 | `browserExecutablePath` | Absolute path to Chrome. Without it, URL capture and form work report unavailable. |
 | `browserVisible` | `true` shows the browser window instead of running headless (needs the desktop session's `DISPLAY`/`WAYLAND_DISPLAY`). Some sites refuse headless Chrome. With it on, a CAPTCHA that appears during a send is handed to you: the window comes to the front, the dashboard shows a banner, and the send finishes once you solve it. Unsolved after 8 minutes, nothing is sent. Headless, the send stops at the puzzle. |
 | `allowPrivateImport` | Permits loopback/private capture targets. Only for the local fixtures. |
-| `openRouterKey` | OpenRouter key for Jev, the decision model asked about close calls on the résumé kind. Without it, every close call waits for you. Never returned by the API. |
+| `openRouterKey` | OpenRouter key for Jev, the decision model asked about close calls on the résumé kind, and for the model that suggests answer-bank answers from the answers you already gave. Without it, every close call waits for you and no answers are suggested (answers matched from the bank itself still fill in). Never returned by the API. |
 
 ### `$JOBS_DIR/email-inbox.json` (optional, `0600`, read at each send)
 
@@ -208,8 +208,17 @@ node packages/jobs/dist/data-cli.js reconstruct /path/to/export
 
 ## Upgrades
 
+Changes reach `master` only through a reviewed pull request; deploy from the `master` checkout the service runs from, never from a branch. First make sure nothing is mid-send or waiting on an agent (both counts 0):
+
 ```sh
-git pull
+sqlite3 -readonly data/jobs.sqlite \
+  "select count(*) from application_attempts where state='submitting'; select count(*) from stage_runs where state='dispatched';"
+```
+
+Then:
+
+```sh
+git pull --ff-only
 npm run jobs:setup && npm run build && npm test
 systemctl --user restart job-finder
 ```

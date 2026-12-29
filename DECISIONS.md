@@ -19,6 +19,14 @@ later decisions added.)
   deliberately, per kind and per application; bulk approval and a recorded lazy pass are fine
   as long as every decision is auditable. No confidence score grants autonomy by itself.
 
+## Changes are reviewed before master (2026-12-29)
+
+- **Every change goes through a reviewed pull request,** urgent fixes included: a branch, a PR
+  opened through the Code Review app, a reviewer model's pass, and a merge by that service.
+  Nobody pushes to `master` directly; a pre-push hook in the service's checkout refuses it.
+  The service runs from the `master` checkout, so edits happen in a separate worktree, and a
+  merge changes nothing until that checkout is pulled, built and restarted.
+
 ## How a case ends (2026-12-20)
 
 - **Ended:** *submitted* (went through the whole lifecycle and was sent), *cancelled* (always with
