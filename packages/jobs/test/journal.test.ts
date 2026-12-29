@@ -35,7 +35,7 @@ test("logFailure names the thrown error", t => {
   assert.match(lines[0]!, /\[discovery\] Discovery failed: boom/);
 });
 
-test("problem events are journaled with the job's company and title; ordinary events are not", t => {
+test("problem events are journaled with the job's company and title (a no-adapter prepare as a warning); ordinary events are not", t => {
   t.after(() => captureJournal(null));
   const lines = capture();
   const db = new DatabaseSync(":memory:");
@@ -44,9 +44,11 @@ test("problem events are journaled with the job's company and title; ordinary ev
     INSERT INTO jobs VALUES('j1','Acme','Engineer'); INSERT INTO applications VALUES('a1','j1');`);
   event(db, "application.submitted", "application", "a1", {});
   event(db, "application.send_failed", "application", "a1", { code: "form_invalid", detail: "Email is required" });
-  assert.equal(lines.length, 1);
+  event(db, "application.prepare_failed", "application", "a1", { code: "adapter_unknown", error: "No application adapter handles careers.example.com; name one (manual hands it to you)" });
+  assert.equal(lines.length, 2);
   assert.match(lines[0]!, /^<3>ERROR .*A send failed .* — Acme, Engineer: Email is required/);
-  assert.equal(Number((db.prepare("SELECT count(*) AS n FROM events").get() as { n: number }).n), 2);
+  assert.match(lines[1]!, /^<4>WARNING .*Preparing an application failed — Acme, Engineer: No application adapter handles careers\.example\.com/);
+  assert.equal(Number((db.prepare("SELECT count(*) AS n FROM events").get() as { n: number }).n), 3);
 });
 
 test("Switchboard exchanges: unreachable and 5xx are errors, 4xx warnings, a cleanup 404 nothing", t => {

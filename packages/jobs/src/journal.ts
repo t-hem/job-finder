@@ -79,6 +79,9 @@ export const PROBLEM_EVENTS: Record<string, { level: Level; say: string }> = {
   "discovery.failed": { level: "warning", say: "Reading a job source failed" },
 };
 
+/** Failure codes that only mean "you decide this one" (e.g. no adapter handles the site): a warning, not an error. */
+const NEEDS_YOU_CODES = new Set(["adapter_unknown"]);
+
 /** Called by `event()`: writes the journal line for a problem event, naming the job when there is one. */
 export function journalEvent(db: DatabaseSync, kind: string, subjectType: string, subjectId: string, payload: unknown): void {
   const problem = PROBLEM_EVENTS[kind];
@@ -97,6 +100,7 @@ export function journalEvent(db: DatabaseSync, kind: string, subjectType: string
   }
   const p = (payload && typeof payload === "object" ? payload : { payload }) as Record<string, unknown>;
   const why = p["detail"] ?? p["error"] ?? p["message"] ?? p["code"];
-  logProblem(problem.level, kind, `${problem.say}${job}${why ? `: ${String(why).slice(0, 400)}` : ""}`,
+  const level: Level = problem.level === "error" && NEEDS_YOU_CODES.has(String(p["code"] ?? "")) ? "warning" : problem.level;
+  logProblem(level, kind, `${problem.say}${job}${why ? `: ${String(why).slice(0, 400)}` : ""}`,
     { event: kind, subjectType, subjectId, ...p }, `${kind}:${subjectId}:${String(why ?? "")}`);
 }

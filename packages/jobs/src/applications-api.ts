@@ -82,7 +82,7 @@ export async function prepareSelected(services: Pick<Services, "store" | "prepar
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       db.prepare("UPDATE applications SET block_reason=?,updated_at=? WHERE id=?").run(`prepare_failed: ${message}`.slice(0, 500), new Date(now()).toISOString(), id);
-      event(db, "application.prepare_failed", "application", id, { error: message }, now());
+      event(db, "application.prepare_failed", "application", id, { error: message, ...(error instanceof AppError ? { code: error.code } : {}) }, now());
     }
   }
   return prepared;
