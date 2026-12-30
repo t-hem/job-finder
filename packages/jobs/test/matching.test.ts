@@ -98,16 +98,23 @@ test("a possible duplicate waits on you, holds the send, and your decision skips
   const app = buildServer({ port: 7780, token: "test", allowedOrigins: [] }, store, dir, { services });
   const work = async (id: string) => (await app.inject({ url: `/api/work/${id}` })).json();
 
-  const waiting = (await work(second.applicationId)).waiting;
-  assert.equal(waiting[0].kind, "possible-duplicate");
-  assert.equal(waiting[0].otherApplicationId, first.applicationId);
+  // The second listing is asked about the first, and (as the older of that pair) about the third.
+  const all = (await work(second.applicationId)).waiting as { kind: string; otherApplicationId: string; matchId: string; detail: string }[];
+  assert.deepEqual(all.map(entry => entry.otherApplicationId).sort(), [first.applicationId, third.applicationId].sort());
+  const waiting = all.filter(entry => entry.otherApplicationId === first.applicationId);
+  assert.equal(waiting[0]!.kind, "possible-duplicate");
   assert.match(waiting[0].detail, /Possibly the same job as Acme: Site Reliability Engineer/);
-  assert.equal((await work(first.applicationId)).waiting.length, 0, "asked once, on the newer listing");
+  // Asked on the older listing too, which could otherwise be sent without anyone being asked.
+  const older = (await work(first.applicationId)).waiting.find((entry: { matchId?: string }) => entry.matchId === waiting[0].matchId);
+  assert.deepEqual([older?.kind, older?.otherApplicationId], ["possible-duplicate", second.applicationId]);
+  assert.match(older.detail, /Possibly the same job as Acme/);
 
   const decide = (id: string, matchId: string, same: boolean) => app.inject({ method: "POST", url: `/api/work/${id}/duplicates/${matchId}`, payload: { same } });
   assert.equal((await decide(second.applicationId, waiting[0].matchId, true)).statusCode, 200);
   assert.equal((await work(second.applicationId)).state, "cancelled");
   assert.equal((await decide(second.applicationId, waiting[0].matchId, false)).statusCode, 409, "decided once");
+  assert.equal((await decide(first.applicationId, waiting[0].matchId, false)).statusCode, 409, "from either page");
+  assert.ok(!(await work(first.applicationId)).waiting.some((entry: { matchId?: string }) => entry.matchId === waiting[0].matchId), "the decided question leaves the older listing's page too");
 
   // The third listing matches both earlier ones; "different" closes each question and skips nothing.
   for (const entry of (await work(third.applicationId)).waiting) assert.equal((await decide(third.applicationId, entry.matchId, false)).statusCode, 200);
