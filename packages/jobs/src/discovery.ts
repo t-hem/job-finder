@@ -1,3 +1,4 @@
+import { hasFilters } from "./filtering.js";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { transaction } from "./database.js";
@@ -107,7 +108,7 @@ export class Discovery {
             created++;
             // Explainable screening runs only when the source configures filters.
             const filters = source.config.filters;
-            if (filters && ((filters.keywords?.length ?? 0) || (filters.locations?.length ?? 0) || filters.remote === true)) {
+            if (hasFilters(filters)) {
               const result = this.screening.evaluate({ title: posting.title, descriptionText: posting.descriptionText, location: posting.location ?? null, filters });
               this.screening.record({ jobId: ingested.jobId, sourceId: source.id, settingsRevision: options.settingsRevision, actor: "filter", ...result });
             }

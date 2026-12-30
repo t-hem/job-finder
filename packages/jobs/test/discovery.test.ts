@@ -152,3 +152,14 @@ test("jobs the board still lists count as seen, even outside this run's window",
   assert.equal(seen["Role a"], clock);
   assert.equal(seen["Role b"], clock - 6 * 3_600_000, "a job the board no longer lists is not");
 });
+
+test("a source filtered only by country or title screens its new jobs", async (t) => {
+  const { store, discovery } = fixture(t, {
+    countries: { companyName: "Acme", boardId: "c", filters: { countries: ["US"] }, fixture: { postings: [job("c1")] } },
+    titles: { companyName: "Acme", boardId: "t", filters: { titleKeywords: ["role"] }, fixture: { postings: [job("t1")] } },
+    none: { companyName: "Acme", boardId: "n", filters: {}, fixture: { postings: [job("n1")] } },
+  });
+  for (const id of ["countries", "titles", "none"]) await discovery.run(id, { settingsRevision: 1 });
+  const screened = (store.db.prepare("SELECT source_id FROM screening_decisions ORDER BY source_id").all() as { source_id: string }[]).map(row => row.source_id);
+  assert.deepEqual(screened, ["countries", "titles"], "empty filters decide nothing");
+});

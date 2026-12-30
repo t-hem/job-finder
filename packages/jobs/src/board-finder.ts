@@ -9,7 +9,7 @@ import { boardFromUrl, boardKey, urlsIn, type BoardRef } from "./boards.js";
 import { createSourceAdapter, type SourceConfig } from "./adapters/source.js";
 import type { Sources, SourceRow } from "./sources.js";
 import { Screening } from "./screening.js";
-import type { Filters } from "./filtering.js";
+import { hasFilters, type Filters } from "./filtering.js";
 import { ADAPTER_TODO } from "./adapter-todo.js";
 
 /**
@@ -206,8 +206,7 @@ export class BoardFinder {
    */
   private checkFilters(filters?: Filters): { filters: Filters | null; from: string | null } {
     if (filters) return { filters, from: "request" };
-    const hasAny = (f: Filters | undefined) => Boolean(f && ((f.keywords?.length ?? 0) || (f.titleKeywords?.length ?? 0) || (f.locations?.length ?? 0) || (f.countries?.length ?? 0) || f.remote === true));
-    const source = this.sources.list().filter(s => s.enabled && hasAny(s.config.filters)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+    const source = this.sources.list().filter(s => s.enabled && hasFilters(s.config.filters)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
     return source ? { filters: source.config.filters!, from: source.id } : { filters: null, from: null };
   }
 
