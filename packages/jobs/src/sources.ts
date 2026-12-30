@@ -28,7 +28,7 @@ export class Sources {
   }
   upsert(input: { id: string; adapterId: string; sourceKey: string; config: unknown; enabled?: boolean }): SourceRow {
     // Rejects an unknown provider before any network or scheduling work exists.
-    createSourceAdapter(input.adapterId);
+    const adapter = createSourceAdapter(input.adapterId);
     if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(input.id)) throw new AppError("invalid_source", "Source id must be a short lowercase identifier");
     if (!input.sourceKey.trim()) throw new AppError("invalid_source", "A source key is required");
     const config = input.config as SourceConfig;
@@ -36,6 +36,10 @@ export class Sources {
         typeof config.boardId !== "string" || !config.boardId.trim()) {
       throw new AppError("invalid_source", "Source config requires companyName and boardId");
     }
+    // A region the adapter cannot read would quietly read the global board instead (or another
+    // company's board of the same name): it is refused rather than ignored.
+    if (config.region !== undefined && config.region !== "global" && !(adapter.regions ?? ["global"]).includes(config.region))
+      throw new AppError("invalid_source", `The ${input.adapterId} adapter reads only global boards; region "${String(config.region)}" is not supported for it`);
     const time = new Date(this.now()).toISOString();
     return transaction(this.db, () => {
       const existing = this.db.prepare("SELECT enabled FROM sources WHERE id=?").get(input.id) as Record<string, unknown> | undefined;

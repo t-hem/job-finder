@@ -82,6 +82,8 @@ export interface SourceAdapter {
   readonly id: string;
   readonly version: string;
   readonly capabilities: SourceCapabilities;
+  /** The data regions this adapter can read (a config's `region`); absent means the global one only. */
+  readonly regions?: readonly ("global" | "eu")[];
   discover(config: SourceConfig, context: SourceContext): Promise<DiscoverResult>;
   normalize(entry: unknown, config: SourceConfig): PostingInput;
 }
