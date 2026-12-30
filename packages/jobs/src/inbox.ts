@@ -195,13 +195,17 @@ export function codeIn(text: string, length = 8): string | null {
   for (const match of text.matchAll(new RegExp(`code\\b[^A-Za-z0-9]{1,40}([A-Za-z0-9]{${length}})\\b`, "gi"))) if (plausible(match[1]!)) return match[1]!;
   return null;
 }
-const words = (name: string): string[] => name.toLowerCase().split(/[^a-z0-9]+/).filter(word => word.length >= 4 && !["inc", "corp", "industries", "technologies", "group", "company"].includes(word));
-/** Whether a message is a Greenhouse code email for this company. */
+const STOP_WORDS = ["inc", "llc", "ltd", "corp", "co", "the", "and", "of", "industries", "technologies", "group", "company"];
+const words = (name: string): string[] => name.toLowerCase().split(/[^a-z0-9]+/).filter(word => word.length >= 2 && !STOP_WORDS.includes(word));
+/**
+ * Whether a message is a Greenhouse code email for this company: a word of the company's name
+ * appears in it as a whole word. A name with no usable word matches nothing, so the code is
+ * asked of you rather than taken from another company's email.
+ */
 export function isCodeEmailFor(message: Pick<InboxMessage, "from" | "subject" | "text">, company: string): boolean {
   const all = `${message.from}\n${message.subject}\n${message.text}`.toLowerCase();
   if (!/greenhouse/.test(all) || !/code/.test(all)) return false;
-  const names = words(company);
-  return !names.length || names.some(name => all.includes(name));
+  return words(company).some(name => new RegExp(`(^|[^a-z0-9])${name}([^a-z0-9]|$)`).test(all));
 }
 
 /** The newest code emailed for this company since `since`, skipping codes already tried. */

@@ -41,6 +41,16 @@ test("a code email is read: headers decoded, parts joined, the code found and no
   assert.equal(isCodeEmailFor({ ...mail, from: "news@example.com", subject: "Your code review" }, "Acme Robotics"), false);
 });
 
+test("a short company name matches only its own code email, and a name with no usable word matches none", () => {
+  const mail = (company: string) => ({ from: "Greenhouse <no-reply@us.greenhouse-mail.io>", subject: `Security code for your application to ${company}`, text: "" });
+  assert.equal(isCodeEmailFor(mail("ABB"), "ABB"), true);
+  assert.equal(isCodeEmailFor(mail("3M"), "3M"), true);
+  assert.equal(isCodeEmailFor(mail("Acme Robotics"), "ABB"), false, "a short name no longer matches every code email");
+  assert.equal(isCodeEmailFor(mail("Abbott"), "ABB"), false, "a fragment of another word is not a match");
+  assert.equal(isCodeEmailFor(mail("Acme Robotics"), "Inc."), false, "nothing left to match: the code is asked of you");
+  assert.equal(isCodeEmailFor(mail("Acme Robotics"), ""), false);
+});
+
 test("findCode takes the newest code email for the company since the send, skipping codes already tried", async () => {
   const at = (minutes: number) => new Date(Date.UTC(2026, 11, 20, 12, minutes));
   const mail = (uid: number, minutes: number, company: string, code: string): InboxMessage =>
