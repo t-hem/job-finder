@@ -283,3 +283,51 @@ test("a version 20 database gains the board finder's tables on open", (t) => {
   assert.equal(upgraded.db.prepare("PRAGMA user_version").get()!["user_version"], SCHEMA_VERSION_NOW);
   for (const table of ["board_candidates", "board_finder_runs"]) assert.ok(upgraded.db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(table), table);
 });
+
+test("a Common Crawl run stores each page as it goes, so a failure later keeps what it read", async (t) => {
+  const crawl = "CC-MAIN-2026-49";
+  const api = `${COMMON_CRAWL_INDEX}/${crawl}-index`;
+  let pageOneAnswers = false;
+  const http = fakeHttp({
+    [`${COMMON_CRAWL_INDEX}/collinfo.json`]: [{ id: crawl, "cdx-api": api }],
+    [api]: (url: string) => {
+      const query = new URL(url).searchParams;
+      if (query.get("showNumPages")) return respond(url, { pages: 2 });
+      if (query.get("page") === "0") return respond(url, ["https://jobs.lever.co/alpha/1", "https://jobs.lever.co/alpha/2", "https://jobs.lever.co/beta"].map(u => JSON.stringify({ url: u })).join("\n"));
+      return pageOneAnswers ? respond(url, JSON.stringify({ url: "https://jobs.lever.co/gamma" })) : respond(url, "busy", 503);
+    },
+  });
+  const { finder } = fixture(t, http);
+  await assert.rejects(finder.harvest("commoncrawl", { hosts: ["lever"], pagesPerHost: 2 }));
+  assert.deepEqual(finder.list().map(c => c.boardId).sort(), ["alpha", "beta"], "the first page's boards are stored although the run failed");
+  const failed = finder.runs()[0]!;
+  assert.equal(failed["state"], "failed");
+
+  pageOneAnswers = true;
+  http.calls.length = 0;
+  const next = await finder.harvest("commoncrawl", { hosts: ["lever"], pagesPerHost: 2 });
+  assert.equal(next.complete, true);
+  assert.deepEqual(http.calls.filter(url => url.includes("&page=")).map(url => new URL(url).searchParams.get("page")), ["1"], "the next run carries on after the stored page");
+  assert.deepEqual(finder.list().map(c => c.boardId).sort(), ["alpha", "beta", "gamma"]);
+  assert.equal(next.boards, 1);
+  assert.equal(next.urls, 1);
+});
+
+test("a re-check that fails for a while keeps the board's earlier counts", async (t) => {
+  const routes: Record<string, unknown> = {
+    [`${HN_SEARCH}/search_by_date`]: hnSearch, [`${HN_SEARCH}/items/990`]: hnItem,
+    "https://boards-api.greenhouse.io/v1/boards/globex/jobs": greenhouseBoard,
+  };
+  const { finder } = fixture(t, fakeHttp(routes));
+  await finder.harvest("hn");
+  await finder.check();
+  const globex = finder.list({ state: "checked" })[0]!;
+  assert.equal(globex.check!.postings, 3);
+  routes["https://boards-api.greenhouse.io/v1/boards/globex/jobs"] = (url: string) => respond(url, "slow down", 429);
+  const again = await finder.check({ ids: [globex.id] });
+  assert.equal(again.failed, 1);
+  const after = finder.get(globex.id)!;
+  assert.equal(after.state, "checked");
+  assert.equal(after.check!.postings, 3, "the earlier counts stay");
+  assert.ok(after.check!.error, "the failure is noted beside them");
+});

@@ -20,11 +20,17 @@ import { ADAPTER_TODO } from "./adapter-todo.js";
  */
 
 export type FoundUrl = { url: string; via: string; detail?: string; company?: string };
-export type HarvestResult = { urls: FoundUrl[]; complete: boolean; checkpoint: unknown | null; note?: string };
+export type HarvestResult = { urls: FoundUrl[]; complete: boolean; checkpoint: unknown | null; note?: string; read?: number };
+/**
+ * A harvester that reads a lot hands over each batch as it goes, with the checkpoint after it:
+ * the batch is stored and the checkpoint saved at once, so a restart loses at most one page and
+ * nothing large is held in memory.
+ */
+export type HarvestProgress = (batch: { urls: FoundUrl[]; read: number; checkpoint: unknown | null }) => void;
 export type HarvestOptions = Record<string, unknown>;
 export interface BoardHarvester {
   readonly id: string;
-  harvest(http: HttpClient, options: HarvestOptions, checkpoint: unknown | null): Promise<HarvestResult>;
+  harvest(http: HttpClient, options: HarvestOptions, checkpoint: unknown | null, progress?: HarvestProgress): Promise<HarvestResult>;
 }
 
 export type CandidateState = "found" | "checked" | "invalid" | "added" | "dismissed";
@@ -143,18 +149,38 @@ export class BoardFinder {
     const checkpoint = this.resumePoint(via);
     this.db.prepare(`INSERT INTO board_finder_runs(id,via,options_json,state,checkpoint_json,created_at) VALUES(?,?,?,'running',?,?)`)
       .run(runId, via, JSON.stringify(options), checkpoint === null ? null : JSON.stringify(checkpoint), startedAt);
+    // Totals over the whole run, however many batches it came in.
+    const boardKeys = new Set<string>();
+    let read = 0, created = 0;
+    const take = (urls: FoundUrl[]) => {
+      for (const found of urls) { const ref = boardFromUrl(found.url); if (ref) boardKeys.add(boardKey(ref)); }
+      created += this.record(urls).created;
+    };
+    const totals = () => {
+      const configured = this.configuredBoards();
+      return { boards: boardKeys.size, created, alreadySources: [...boardKeys].filter(key => configured.has(key)).length };
+    };
+    const progress: HarvestProgress = batch => {
+      read += batch.read;
+      take(batch.urls);
+      this.db.prepare(`UPDATE board_finder_runs SET checkpoint_json=?, counts_json=? WHERE id=?`)
+        .run(batch.checkpoint === null ? null : JSON.stringify(batch.checkpoint), JSON.stringify({ urls: read, boards: boardKeys.size, created }), runId);
+    };
     try {
-      const result = await harvester.harvest(this.http, options, checkpoint);
-      const counts = this.record(result.urls);
+      const result = await harvester.harvest(this.http, options, checkpoint, progress);
+      read += result.read ?? result.urls.length;
+      take(result.urls);
+      const counts = totals();
       transaction(this.db, () => {
         this.db.prepare(`UPDATE board_finder_runs SET state=?, counts_json=?, checkpoint_json=?, finished_at=? WHERE id=?`)
-          .run(result.complete ? "completed" : "partial", JSON.stringify({ urls: result.urls.length, ...counts, note: result.note ?? null }),
+          .run(result.complete ? "completed" : "partial", JSON.stringify({ urls: read, ...counts, note: result.note ?? null }),
             result.checkpoint === null ? null : JSON.stringify(result.checkpoint), this.time(), runId);
-        event(this.db, "board_finder.harvested", "board_finder_run", runId, { via, urls: result.urls.length, ...counts, complete: result.complete }, this.now());
+        event(this.db, "board_finder.harvested", "board_finder_run", runId, { via, urls: read, ...counts, complete: result.complete }, this.now());
       });
-      return { runId, urls: result.urls.length, ...counts, complete: result.complete, ...(result.note ? { note: result.note } : {}) };
+      return { runId, urls: read, ...counts, complete: result.complete, ...(result.note ? { note: result.note } : {}) };
     } catch (error) {
       const code = error instanceof SourceError || error instanceof AppError ? error.code : "harvest_failed";
+      // The checkpoint and counts the last stored batch saved stay, so the next run carries on from there.
       this.db.prepare(`UPDATE board_finder_runs SET state='failed', finished_at=?, error_json=? WHERE id=?`)
         .run(this.time(), JSON.stringify({ code, message: error instanceof Error ? error.message : String(error) }), runId);
       throw error;
@@ -244,7 +270,11 @@ export class BoardFinder {
         const code = error instanceof SourceError ? error.code : "check_failed";
         const message = error instanceof Error ? error.message : String(error);
         const gone = error instanceof SourceError && !error.retryable;
-        check = { postings: 0, wanted: 0, complete: false, titles: [], filtersFrom: from, error: { code, message } };
+        // A temporary failure of a board already checked keeps its counts, with the error beside
+        // them; only a board that is gone, or never checked, loses them.
+        check = !gone && candidate.state === "checked" && candidate.check
+          ? { ...candidate.check, error: { code, message } }
+          : { postings: 0, wanted: 0, complete: false, titles: [], filtersFrom: from, error: { code, message } };
         state = gone ? "invalid" : candidate.state === "checked" ? "checked" : "found";
         if (gone) invalid++; else failed++;
       }
@@ -385,7 +415,7 @@ export const COMMON_CRAWL_PATTERNS: Record<string, string> = {
 type CrawlCheckpoint = { crawl: string; next: Record<string, number>; pages: Record<string, number> };
 export const commonCrawl: BoardHarvester = {
   id: "commoncrawl",
-  async harvest(http, options, checkpoint) {
+  async harvest(http, options, checkpoint, progress) {
     const pagesPerHost = Math.min(Math.max(Number(options["pagesPerHost"] ?? 1) || 1, 1), 5);
     const wanted = Array.isArray(options["hosts"]) ? (options["hosts"] as unknown[]).map(String).filter(h => h in COMMON_CRAWL_PATTERNS) : Object.keys(COMMON_CRAWL_PATTERNS);
     const crawls = json((await withRetries(2, () => getOk(http, `${COMMON_CRAWL_INDEX}/collinfo.json`, "Common Crawl"))).body, "Common Crawl");
@@ -396,9 +426,10 @@ export const commonCrawl: BoardHarvester = {
     // A new crawl starts every host from its first page again.
     const saved = record(checkpoint) as Partial<CrawlCheckpoint>;
     const state: CrawlCheckpoint = saved.crawl === crawl ? { crawl, next: { ...(saved.next ?? {}) }, pages: { ...(saved.pages ?? {}) } } : { crawl, next: {}, pages: {} };
+    // Without a progress callback (tests, direct calls) batches collect here instead.
     const urls: FoundUrl[] = [];
     const failed: string[] = [];
-    let finished = 0;
+    let finished = 0, read = 0;
     for (const host of wanted) {
      // The index is often slow: a host that fails is skipped this run and read again next time.
      try {
@@ -410,11 +441,27 @@ export const commonCrawl: BoardHarvester = {
       for (let n = 0; n < pagesPerHost && (state.next[host] ?? 0) < state.pages[host]!; n++) {
         const page = state.next[host] ?? 0;
         const response = await withRetries(2, () => getOk(http, `${api}?url=${pattern}&output=json&fl=url&page=${page}`, "Common Crawl", { maxBytes: 64 * 1024 * 1024, timeoutMs: 120_000, emptyOn404: true }));
-        for (const line of response.body.split("\n")) {
-          if (!line.trim()) continue;
-          try { const url = record(JSON.parse(line))["url"]; if (typeof url === "string") urls.push({ url, via: "commoncrawl", detail: crawl }); } catch { /* a broken line is skipped */ }
+        // One address per board is enough: a page can hold millions of capture lines for a few
+        // thousand boards, so only those are kept, and they are stored before the next page.
+        const boards = new Map<string, FoundUrl>();
+        let lines = 0;
+        const body = response.body;
+        for (let start = 0; start < body.length;) {
+          let end = body.indexOf("\n", start);
+          if (end < 0) end = body.length;
+          const line = body.slice(start, end).trim();
+          start = end + 1;
+          if (!line) continue;
+          lines++;
+          try {
+            const url = record(JSON.parse(line))["url"];
+            const ref = typeof url === "string" ? boardFromUrl(url) : null;
+            if (ref && !boards.has(boardKey(ref))) boards.set(boardKey(ref), { url: url as string, via: "commoncrawl", detail: crawl });
+          } catch { /* a broken line is skipped */ }
         }
         state.next[host] = page + 1;
+        if (progress) progress({ urls: [...boards.values()], read: lines, checkpoint: JSON.parse(JSON.stringify(state)) });
+        else { urls.push(...boards.values()); read += lines; }
       }
       if ((state.next[host] ?? 0) >= state.pages[host]!) finished++;
      } catch (error) {
@@ -424,7 +471,7 @@ export const commonCrawl: BoardHarvester = {
     }
     if (failed.length === wanted.length) throw new SourceError("source_http", `Common Crawl did not answer for any site: ${failed.join("; ")}`, true);
     const complete = finished === wanted.length;
-    return { urls, complete, checkpoint: complete ? null : state,
+    return { urls, read, complete, checkpoint: complete ? null : state,
       note: `${crawl}: ${wanted.map(h => `${h} ${Math.min(state.next[h] ?? 0, state.pages[h] ?? 0)}/${state.pages[h] ?? "?"}`).join(", ")} pages read`
         + (failed.length ? `; not answering, tried again next run: ${failed.join("; ")}` : "") };
   },
