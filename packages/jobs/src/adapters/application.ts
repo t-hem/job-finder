@@ -68,7 +68,9 @@ export type PreparedForm = { filled: { field: string; value: string }[]; uploads
   /** Questions that appeared while filling (revealed by an earlier answer), answered or not. */
   discovered?: FormField[];
   /** Required questions that appeared while filling and have no answer: the form is not ready. */
-  unanswered?: string[] };
+  unanswered?: string[];
+  /** File fields that could each take the résumé, with nothing to choose between them: the form is not ready. */
+  resumeUnplaced?: string[] };
 /** Answers for questions that appeared while filling; `unanswered` names the required ones still without one. */
 export type AnswerMore = (fields: FormField[]) => { answers: Record<string, string>; unanswered: string[] };
 
@@ -218,7 +220,25 @@ function fillValue(field: FormField, raw: string): string | null {
 }
 
 /** File fields plainly asking for something other than the résumé. */
-const OTHER_FILE = /cover|letter|transcript|portfolio|writing|sample|certificat|reference|photo|headshot|picture|avatar/i;
+const OTHER_FILE = /cover|letter|transcript|portfolio|writing|sample|certificat|reference|photo|headshot|picture|avatar|image/i;
+
+/** Whether a file field's accept list (if it has one) admits this file: by type, type family or extension. */
+export function acceptsFile(field: FormField, file: { mimeType: string; filename: string }): boolean {
+  if (!field.accept?.length) return true;
+  const mime = file.mimeType.toLowerCase(), name = file.filename.toLowerCase();
+  return field.accept.some(raw => {
+    const entry = raw.trim().toLowerCase();
+    if (!entry) return false;
+    if (entry.startsWith(".")) return name.endsWith(entry);
+    if (entry === "*/*" || entry === "*") return true;
+    if (entry.endsWith("/*")) return mime.startsWith(entry.slice(0, -1));
+    return mime === entry;
+  });
+}
+/** What to say when the résumé could not be placed. */
+export function resumeUnplacedDetail(fields: string[]): string {
+  return `The résumé could not be placed: several file fields could take it (${fields.join(", ")}) and none says it is for the résumé`;
+}
 
 type Factory = (options?: Record<string, unknown>) => ApplicationAdapter;
 /** Fills a live form from the recorded answers, uploading the resume by its verified path. */
@@ -228,13 +248,16 @@ async function fillLiveForm(session: FormSession, fields: FormField[], answers: 
   // answers must be what is left in those fields, not what the site guessed.
   const ordered = [...fields.filter(field => field.type === "file"), ...fields.filter(field => field.type !== "file")];
   // The résumé goes in the field of that name, else the file field the form labels as the résumé,
-  // else the form's only file field that is plainly for something else (a cover letter, say).
-  // Several unlabelled file fields and no way to tell: the résumé is missing, never left out.
+  // else the form's only file field that is not plainly for something else (a plain
+  // "Attachments", say). A field whose accept list refuses the résumé's type is never a fallback.
+  // Several such fields and no way to tell: the résumé is unplaced and the form is not ready,
+  // never sent without it.
   const files = fields.filter(field => field.type === "file");
-  const general = files.filter(field => !OTHER_FILE.test(`${field.label} ${field.name}`));
-  const resumeField = files.find(field => field.name === resume.field) ?? files.find(field => /r[ée]sum[ée]|\bcv\b/i.test(field.label))
+  const takes = (field: FormField) => acceptsFile(field, resume);
+  const general = files.filter(field => !OTHER_FILE.test(`${field.label} ${field.name}`) && takes(field));
+  const resumeField = files.find(field => field.name === resume.field) ?? files.find(field => /r[ée]sum[ée]|\bcv\b/i.test(field.label) && takes(field))
     ?? (general.length === 1 ? general[0] : undefined);
-  if (!resumeField && general.length > 1) intended.missing.push(...general.filter(field => !field.required).map(field => field.name));
+  if (!resumeField && general.length > 1) intended.resumeUnplaced = general.map(field => field.name);
   for (const field of ordered) {
     if (field.type === "hidden") continue;
     if (field.type === "file") {
@@ -281,7 +304,7 @@ export class BrowserFormAdapter implements ApplicationAdapter {
     const session = requireSession(context);
     const intended = await fillLiveForm(session, input.inspection.fields, input.answers, input.resume);
     // A partial form is never presented as ready, and a preview is never triggered for one.
-    if (intended.missing.length) return intended;
+    if (intended.missing.length || intended.resumeUnplaced?.length) return intended;
     // An answer can reveal another question (Greenhouse asks for race once "Hispanic/Latino" is
     // "No"): the page is read again and new questions are answered, a few rounds at most.
     const discovered: FormField[] = [];
@@ -317,6 +340,7 @@ export class BrowserFormAdapter implements ApplicationAdapter {
     if (opened.automationForbidden) throw new SourceError("submit_blocked", "The site now forbids automation; nothing was sent", false);
     const intended = await fillLiveForm(session, opened.fields, input.answers, input.resume);
     if (intended.missing.length) throw new SourceError("unsupported_required_fields", `Required fields could not be filled: ${intended.missing.join(", ")}`, false);
+    if (intended.resumeUnplaced?.length) throw new SourceError("resume_unplaced", `${resumeUnplacedDetail(intended.resumeUnplaced)}; nothing was sent`, false);
     // Questions an answer reveals are filled from the approved answers too; one without an answer stops the send.
     for (let round = 0; round < 4 && session.newFields; round++) {
       const fresh = (await session.newFields().catch(() => [])).filter(field => field.type !== "hidden" && field.type !== "file");

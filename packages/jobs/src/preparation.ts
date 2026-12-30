@@ -9,7 +9,7 @@ import { ResumeTexts } from "./texts.js";
 import { AUTO_REASON, Reviews } from "./reviews.js";
 import { reviewPolicy } from "./applications.js";
 import type { HttpClient } from "./net.js";
-import { createApplicationAdapter, type ApplicationAdapter, type FormSession } from "./adapters/application.js";
+import { createApplicationAdapter, resumeUnplacedDetail, type ApplicationAdapter, type FormSession } from "./adapters/application.js";
 import { MAX_CAPTURE_AGE_MS, jsonDigest as digest, releaseUpload, resumeFileUpload, resumeUpload } from "./evidence.js";
 import { RESUME_LAYOUT, type ResumeFile, type ResumeFiles } from "./resume-pdf.js";
 import type { AnswerMore, FileUpload, FormField } from "./adapters/application.js";
@@ -185,6 +185,7 @@ export class PreparationService {
       };
       const prepared = await adapter.prepare({ inspection, answers: resolved.answers, resume: upload, answerMore }, context);
       if (prepared.missing.length) return blocked("unsupported_required_fields", `Required fields could not be filled: ${prepared.missing.join(", ")}`);
+      if (prepared.resumeUnplaced?.length) return blocked("resume_unplaced", resumeUnplacedDetail(prepared.resumeUnplaced));
       if (prepared.unanswered?.length) {
         // Not ready: the page as it was is kept with the handoff, and the form is filled again
         // (with new screenshots) once the new questions are answered.
