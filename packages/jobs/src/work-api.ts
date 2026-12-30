@@ -76,7 +76,15 @@ export function workRoutes(app: FastifyInstance, services: Services): void {
     const counts = { active: count(where["active"]!), held: count("a.state='held'"), submitted: count("a.state='submitted'"),
       // The same clause as the list, so history's count matches its items with or without excluded.
       history: count(where["history"]!), excluded: count("a.state='excluded'") };
-    return { view, counts, total, needsYou: items.filter(item => item.needsYou).length, items };
+    // What needs you is counted over the whole active list (the header badge and "Only what needs
+    // me" use it), not only the page fetched; other lists count the items they return.
+    let needsYou = items.filter(item => item.needsYou).length;
+    if (view === "active" && total > rows.length) {
+      const rest = db.prepare(`SELECT a.id FROM applications a JOIN jobs j ON j.id=a.job_id WHERE ${clauses.join(" AND ")} ORDER BY ${order}, a.rowid DESC LIMIT -1 OFFSET ?`)
+        .all(...params, rows.length) as Row[];
+      needsYou += rest.filter(row => build(db, engine, settings, String(row["id"])).needsYou).length;
+    }
+    return { view, counts, total, needsYou, items };
   });
 
   /** Cancels now every case whose posting was taken down (the daily check, run by hand). */

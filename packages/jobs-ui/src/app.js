@@ -85,6 +85,8 @@ async function render() {
   const hash = location.hash || '#/';
   for (const link of $('nav').querySelectorAll('a')) link.classList.toggle('active', link.getAttribute('href') === hash || (/^#\/(app|stage)\//.test(hash) && link.getAttribute('href') === '#/'));
   const ticket = ++rendering;
+  const previousBlobs = pageBlobs;
+  pageBlobs = [];
   for (const [pattern, page] of routes) {
     const match = hash.match(pattern);
     if (!match) continue;
@@ -95,6 +97,7 @@ async function render() {
         const kept = hash === renderedHash ? keepDrafts($('view')) : new Map();
         $('view').replaceChildren(...[content].flat(Infinity).filter(node => node !== null && node !== undefined && node !== false));
         restoreDrafts($('view'), kept);
+        for (const url of previousBlobs) URL.revokeObjectURL(url);
         renderedHash = hash;
       }
     } catch (error) { if (ticket === rendering) $('view').replaceChildren(h('h1', {}, 'Error'), h('pre', {}, error.message)); }
@@ -807,13 +810,20 @@ function confirmationCard(record) {
     sent.receipt_screenshot_hash ? screenshotView(sent.receipt_screenshot_hash, `confirmation-${short(sent.id)}.webp`, 'Confirmation page') : null,
     sent.receiptText ? h('pre', {}, sent.receiptText) : null);
 }
+/**
+ * Screenshots are shown through blob URLs; each page's are released when the next page replaces
+ * it, so a long session does not keep every screenshot it ever drew.
+ */
+let pageBlobs = [];
+let boardFinderPoll = 0;
+const pageBlob = blob => { const url = URL.createObjectURL(blob); pageBlobs.push(url); return url; };
 /** Shows a stored screenshot, with a download button. */
 function screenshotView(hash, name, alt = 'Captured posting') {
   const holder = h('div', { class: 'screenshot' });
   void (async () => {
     const response = await fetch(`/api/screenshots/${hash}`);
     if (!response.ok) { holder.textContent = 'Screenshot unavailable.'; return; }
-    holder.replaceChildren(h('img', { src: URL.createObjectURL(await response.blob()), alt }));
+    holder.replaceChildren(h('img', { src: pageBlob(await response.blob()), alt }));
   })();
   return [h('button', { onclick: () => void download(hash, name, 'screenshot') }, 'Download screenshot'), holder];
 }
@@ -823,7 +833,7 @@ function formImage(hash, label) {
   void (async () => {
     const response = await fetch(`/api/screenshots/${hash}`);
     if (!response.ok) { holder.textContent = `${label} unavailable.`; return; }
-    const src = URL.createObjectURL(await response.blob());
+    const src = pageBlob(await response.blob());
     holder.replaceChildren(h('a', { href: src, target: '_blank', rel: 'noopener', title: 'Open full size' }, h('img', { src, alt: label })));
   })();
   return holder;
@@ -1044,7 +1054,7 @@ async function stagePage(id) {
 function exchangesTable(rows) {
   return table(['When', 'Request', 'Status', 'Body sent', 'Response'], rows.map(x => h('tr', {},
     h('td', { class: 'muted' }, when(x.started_at)), h('td', {}, `${x.method} ${x.url}`),
-    h('td', {}, x.error ? pill(x.error, 'bad') : pill(String(x.status), x.status < 400 ? 'good' : 'bad'), ` ${x.duration_ms} ms`),
+    h('td', {}, x.error ? pill(x.error, 'bad') : x.status === null || x.status === undefined ? '—' : pill(String(x.status), x.status < 400 ? 'good' : 'bad'), ` ${x.duration_ms} ms`),
     h('td', {}, x.request_json ? h('details', {}, h('summary', {}, 'show'), h('pre', {}, x.request_json)) : '—'),
     h('td', {}, x.response_text ? h('details', {}, h('summary', {}, 'show'), h('pre', {}, x.response_text)) : '—'))));
 }
@@ -1106,8 +1116,10 @@ function boardFinderSection(finder, sources) {
   } }, running.has(via) ? 'Searching…' : label);
   // Opened while a search runs (started before a reload, say): check back until it ends, then redraw once.
   if (running.size) {
+    // Only the newest page's check runs: each redraw while a search runs would otherwise add a chain.
+    const mine = ++boardFinderPoll;
     const poll = async () => {
-      if (location.hash !== '#/sources') return;
+      if (location.hash !== '#/sources' || mine !== boardFinderPoll) return;
       const now = await api('/api/board-finder?state=checked&limit=1').catch(() => null);
       if (now && !(now.running ?? []).length) {
         // The result of each search that just ended, from its run.
@@ -1402,6 +1414,9 @@ function plainEditor(question) {
   return { el: input, read: () => input.value === '' ? null : input.value, write: value => { input.value = value ?? ''; } };
 }
 
+/** What the server stores as no answer: nothing typed or chosen. */
+const isEmptyAnswer = answer => answer === null || (Array.isArray(answer) && answer.length === 0);
+
 const SCOPES = [['everywhere', 'Everywhere'], ['company', 'Per company'], ['application', 'Per application']];
 /** A scoped answer waits on you once the agent declined it (or could not be asked). */
 const waitsOnYou = entry => entry.answer === null && entry.declined !== null;
@@ -1476,8 +1491,10 @@ async function answersPage() {
           question.suggestion.note ? h('span', { class: 'muted' }, ` · ${question.suggestion.note}`) : null, ' — check it and Save. ', clear);
       }
       answerCell = [badge, editor.el, origin ? h('div', { class: 'muted' }, origin) : null];
-      actions = [h('button', { class: 'primary', onclick: () => void inPlace('Answer saved', () => api(`/api/questions/${question.id}/answer`, { answer: editor.read() }, 'PUT'),
-        () => answered(tr, tr.classList.contains('unanswered'))) }, 'Save'), remove];
+      actions = [h('button', { class: 'primary', onclick: () => { const answer = editor.read();
+        void inPlace('Answer saved', () => api(`/api/questions/${question.id}/answer`, { answer }, 'PUT'),
+          // An empty answer is stored as none: the question still waits on you and stays listed.
+          () => { if (!isEmptyAnswer(answer)) answered(tr, tr.classList.contains('unanswered')); }); } }, 'Save'), remove];
     } else {
       const entries = answersView === 'needed' ? question.scoped.filter(waitsOnYou) : question.scoped;
       answerCell = entries.length ? entries.map(entry => {
@@ -1492,12 +1509,13 @@ async function answersPage() {
         const box = h('div', { class: `scoped${waitsOnYou(entry) ? ' unanswered' : ''}` },
           h('div', {}, h('strong', {}, entry.label || entry.scopeKey), ' ', h('span', { class: 'muted' }, status)),
           editor.el,
-          h('button', { onclick: () => void inPlace('Answer saved', () => api(`/api/questions/${question.id}/answer`, { answer: editor.read(), scopeKey: entry.scopeKey }, 'PUT'), () => {
+          h('button', { onclick: () => { const answer = editor.read(); void inPlace('Answer saved', () => api(`/api/questions/${question.id}/answer`, { answer, scopeKey: entry.scopeKey }, 'PUT'), () => {
+            if (isEmptyAnswer(answer)) return;
             box.classList.remove('unanswered');
             if (answersView === 'needed') box.remove();
             // The question stops needing you once none of its entries wait on you.
             if (tr.classList.contains('unanswered') && !tr.querySelector('.scoped.unanswered')) answered(tr, true);
-          }) }, `Save for ${question.scope === 'company' ? 'this company' : 'this application'}`));
+          }); } }, `Save for ${question.scope === 'company' ? 'this company' : 'this application'}`));
         return box;
       }) : h('p', { class: 'muted' }, `Answered per ${question.scope}; no form has needed it yet.`);
       actions = [remove];

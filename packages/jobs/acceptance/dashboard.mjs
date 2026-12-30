@@ -83,6 +83,12 @@ try{
  const answerRow=(text,fn)=>desktop.evaluate((text,fn)=>{const row=[...document.querySelectorAll('table.answers tbody tr')].find(r=>r.querySelector('td').textContent.startsWith(text));
   new Function('row',fn)(row);[...row.querySelectorAll('button')].find(b=>b.textContent==='Save').click();},text,fn);
  const saved=async(id,expected)=>until(async()=>JSON.stringify(bank.get(id).answer)===JSON.stringify(expected),`answer ${id}`);
+ // Saving an empty answer stores none: the question stays listed and counted as waiting.
+ await answerRow('Preferred name',"row.querySelector('input').value='';");
+ await until(async()=>(await toastText(desktop)).includes('Answer saved'),'empty answer saved');
+ assert.equal(await desktop.evaluate(()=>document.querySelectorAll('table.answers tbody tr.unanswered').length),5,'still listed as waiting');
+ assert.equal(await desktop.$eval('#answer-count',e=>e.textContent),'5');
+ assert.equal(bank.get(q.text.id).answer,null);
  await answerRow('Preferred name',"const i=row.querySelector('input');i.value='Ada';");await saved(q.text.id,'Ada');
  await answerRow('Will you require sponsorship?',"row.querySelector('input[value=No]').click();");await saved(q.radio.id,'No');
  await answerRow('Languages',"row.querySelector('input[value=English]').click();row.querySelector('input[value=Spanish]').click();");await saved(q.boxes.id,['English','Spanish']);
