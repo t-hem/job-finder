@@ -229,12 +229,21 @@ export function workRoutes(app: FastifyInstance, services: Services): void {
       WHERE m.id=? AND a.id=?`).get(req.params.matchId, req.params.id) as Row | undefined;
     if (!match) throw new AppError("match_missing", "No such possible duplicate for this application", 404);
     if (match["state"] !== "open") throw new AppError("match_decided", `Already decided: ${String(match["state"])}`, 409);
+    // "Same job" skips this application; one sent, or whose send is unconfirmed, cannot be skipped,
+    // so nothing is recorded (decide it from the other listing's page, or settle the send first).
+    if (req.body.same && hasSend(db, req.params.id))
+      throw new AppError("application_sent", "This application was sent (or its send is unconfirmed), so it cannot be the one skipped; decide from the other listing's page", 409);
     const time = new Date(engine.now()).toISOString();
     db.prepare("UPDATE job_matches SET state=?,decided_at=?,decided_by='you' WHERE id=? AND state='open'").run(req.body.same ? "same" : "different", time, req.params.matchId);
     event(db, "posting.duplicate_decided", "application", req.params.id, { matchId: req.params.matchId, same: req.body.same, otherJobId: match["other_job_id"] }, engine.now());
     if (!req.body.same) return { same: false };
     const reason = `Same job as ${String(match["company"])}: ${String(match["title"])} (application ${String(match["other_application"])})`;
-    return { same: true, ...cancelCase(services, req.params.id, { code: "duplicate", reason }) };
+    try { return { same: true, ...cancelCase(services, req.params.id, { code: "duplicate", reason }) }; }
+    catch (error) {
+      // Without the cancellation the decision would hold both listings with nothing left to ask: it is undone.
+      db.prepare("UPDATE job_matches SET state='open', decided_at=NULL, decided_by=NULL WHERE id=? AND state='same'").run(req.params.matchId);
+      throw error;
+    }
   });
 
   app.get<{ Params: { id: string } }>("/api/stages/:id", async req => {

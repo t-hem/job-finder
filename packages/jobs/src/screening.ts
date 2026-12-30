@@ -164,6 +164,9 @@ export class Screening {
   }
   /** Puts a job back in the queue, whatever ended it short of a send; it then stays in the queue past the per-company limit. */
   requeue(jobId: string, settingsRevision: number): void {
+    // A job skipped as the same as another is being taken back: that decision no longer holds, so
+    // the question is asked again on both listings instead of quietly holding both at send time.
+    this.db.prepare("UPDATE job_matches SET state='open', decided_at=NULL, decided_by=NULL WHERE state='same' AND ? IN(job_id,other_job_id)").run(jobId);
     this.record({ jobId, settingsRevision, actor: "operator", decision: "eligible", score: 0, family: null,
       reasons: [{ code: "operator_requeue", detail: "Added to the queue by you" }] });
   }
