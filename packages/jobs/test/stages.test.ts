@@ -833,3 +833,30 @@ test("the tool server serves only the stage's own tools and refuses, and records
   const recorded = f.services.db.prepare("SELECT state FROM tool_events WHERE stage_run_id=? AND tool_id='submit_edits'").get(id);
   assert.equal(recorded?.state, "rejected");
 });
+
+test("two Starts of one application at once capture the posting and start tailoring once", async t => {
+  const f = fixture(t, { applications: 1 });
+  const db = f.services.db;
+  const { applicationId, jobId } = f.services.postings.ingest({ adapterId: "fixture", company: "Twice Co", title: "Software Engineer", originalUrl: "https://twice.example/1", descriptionText: "Build software in TypeScript", provenance: "browser" });
+  f.services.screening.record({ jobId, settingsRevision: 1, actor: "filter", decision: "eligible", score: 1, family: null, reasons: [] });
+  db.prepare("UPDATE applications SET state='screened' WHERE id=?").run(applicationId);
+  let captures = 0;
+  const capture = { capture: async (url: string) => {
+    captures++;
+    await new Promise(resolve => setTimeout(resolve, 50));
+    return { fetchedUrl: url, finalUrl: url, descriptionText: "Twice Co\nSoftware Engineer\nBuild software in TypeScript and Node.", screenshot: Buffer.from("RIFF\u0000\u0000\u0000\u0000WEBPfixture"),
+      captureJson: { captureVersion: 1 }, completeness: "complete" as const };
+  } };
+  const { startApplication } = await import("../src/start.js");
+  const deps = { ...f.services, capture } as unknown as Parameters<typeof startApplication>[0];
+  const [first, second] = await Promise.all([
+    startApplication(deps, applicationId, { by: "automatic", target: "software" }),
+    startApplication(deps, applicationId, { by: "you", target: "software" }),
+  ]);
+  assert.equal(captures, 1, "one capture");
+  assert.equal(db.prepare("SELECT count(*) AS n FROM job_snapshots WHERE job_id=?").get(jobId)!["n"], 1);
+  assert.equal(first.state, "tailoring"); assert.equal(second.state, "tailoring");
+  assert.equal((first as { created: boolean }).created, true);
+  assert.equal((second as { created: boolean }).created, false, "the second gets the first one's start");
+  assert.equal(db.prepare("SELECT count(*) AS n FROM events WHERE kind='application.started' AND subject_id=?").get(applicationId)!["n"], 1);
+});

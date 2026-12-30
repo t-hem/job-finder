@@ -101,7 +101,28 @@ export async function ensureCapture(deps: StartDeps, applicationId: string, now:
   return { snapshot, captured };
 }
 
+/** Starts in progress, per database and application: a second Start while one runs waits for it. */
+const starting = new WeakMap<object, Map<string, Promise<StartOutcome>>>();
+
+/**
+ * Starts an application. Only one start of an application runs at a time: a second caller (the
+ * background job and your Start together) gets the first one's outcome, rather than capturing the
+ * posting and asking the model a second time.
+ */
 export async function startApplication(deps: StartDeps, applicationId: string, input: { target?: string; by: "you" | "automatic" }, now: () => number = Date.now): Promise<StartOutcome> {
+  const inFlight = starting.get(deps.db) ?? new Map<string, Promise<StartOutcome>>();
+  starting.set(deps.db, inFlight);
+  const running = inFlight.get(applicationId);
+  if (running) {
+    const outcome = await running;
+    return outcome.state === "tailoring" ? { ...outcome, created: false } : outcome;
+  }
+  const start = startOnce(deps, applicationId, input, now);
+  inFlight.set(applicationId, start);
+  try { return await start; } finally { if (inFlight.get(applicationId) === start) inFlight.delete(applicationId); }
+}
+
+async function startOnce(deps: StartDeps, applicationId: string, input: { target?: string; by: "you" | "automatic" }, now: () => number): Promise<StartOutcome> {
   const { db, library, engine } = deps;
   const application = db.prepare(`SELECT a.id,a.job_id,a.state,j.title,j.company,j.canonical_url FROM applications a JOIN jobs j ON j.id=a.job_id WHERE a.id=?`)
     .get(applicationId) as Record<string, unknown> | undefined;
