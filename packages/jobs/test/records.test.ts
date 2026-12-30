@@ -153,6 +153,14 @@ test("health names low disk, broken foreign keys and a missing backup", (t) => {
   assert.ok(clean.problems.some(problem => problem.code === "backup_history_missing"));
   assert.equal(clean.retention.policy, "retain-all");
   assert.equal(clean.retention.pruned, 0);
+  assert.equal(clean.stages.inFlightSubmissions, 0);
+  // A send started and not finished (being sent, or left by a stopped service, as in a restore) is named.
+  f.db.prepare(`INSERT INTO application_attempts(id,application_id,idempotency_key,adapter_id,state,snapshot_id,resume_id,settings_revision,policy_id,manifest_json,preflight_at,send_started_at,created_at)
+    SELECT ?,application_id,?,adapter_id,'submitting',snapshot_id,resume_id,settings_revision,policy_id,manifest_json,preflight_at,?,created_at FROM application_attempts WHERE id=?`)
+    .run(randomUUID(), randomUUID(), new Date(NOW).toISOString(), f.attemptId);
+  const inFlight = healthOf(f.db, f.dir, { now: () => NOW });
+  assert.equal(inFlight.stages.inFlightSubmissions, 1);
+  assert.ok(inFlight.problems.some(problem => problem.code === "submission_in_flight"));
 
   f.db.exec("PRAGMA foreign_keys=OFF");
   f.db.prepare("INSERT INTO resume_texts(hash,text,created_at) VALUES(?,?,?)").run(Buffer.alloc(32, 1), "unused", "now");

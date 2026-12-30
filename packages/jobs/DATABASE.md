@@ -141,9 +141,16 @@ and the file's exact SHA-256. Both are flushed before publication into a new arc
 directory.
 
 Restore requires a **new directory**, verifies DB integrity/FKs and the database against
-its manifest hash, then appends disabled/paused settings with actor `restore`. It fences
-pending work and marks preparation blocked/submission unknown, clears the scheduler
-lock, and appends an audit event. Completed history and run identities remain available
+its manifest hash, then appends disabled/paused settings with actor `restore`, closes open
+agent sessions, clears the scheduler lock and stage submissions, and appends an audit
+event. Sends caught mid-flight stay `submitting` in the copy (health reports them as
+`submission_in_flight`); the copy's first writable start marks each one unknown, records
+the stage and opens a reconciliation, exactly as after a crash, so none is retried. A
+`--read-only` copy changes nothing, so it keeps reporting them.
+
+`data-cli backup` records an `archive.backup` event in the live database only after the
+archive is complete; health's `lastBackupAt` comes from it. The archive does not hold
+its own record. Completed history and run identities remain available
 for reconciliation. It does not kill, recreate or assume the death of real child agents.
 Never run original and restored copies against the same spawner as active schedulers.
 

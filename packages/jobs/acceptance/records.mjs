@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import {spawn, spawnSync} from 'node:child_process';
 import {once} from 'node:events';
@@ -143,8 +144,15 @@ try{
 
  // A read-only restore in a clean directory never dispatches anything.
  const archive=path.join(root,'archive');
+ const backups=()=>{const db=new DatabaseSync(path.join(dir,'jobs.sqlite'),{readOnly:true});try{return Number(db.prepare("SELECT count(*) AS n FROM events WHERE kind='archive.backup'").get().n);}finally{db.close();}};
+ const recordedBefore=backups();
  const backup=spawnSync(process.execPath,[path.join(here,'../dist/data-cli.js'),'backup',archive],{encoding:'utf8',env:{...process.env,JOBS_DIR:dir}});
  assert.equal(backup.status,0,backup.stderr);
+ assert.equal(backups(),recordedBefore+1,'a finished backup is recorded in the live database');
+ // A backup that fails (its destination exists) is not recorded as one.
+ const failed=spawnSync(process.execPath,[path.join(here,'../dist/data-cli.js'),'backup',archive],{encoding:'utf8',env:{...process.env,JOBS_DIR:dir}});
+ assert.notEqual(failed.status,0,'a backup into an existing archive is refused');
+ assert.equal(backups(),recordedBefore+1,'a failed backup leaves no record');
  const restored=path.join(root,'restored');
  const restore=spawnSync(process.execPath,[path.join(here,'../dist/data-cli.js'),'restore',archive,restored,'--read-only'],{encoding:'utf8'});
  assert.equal(restore.status,0,restore.stderr);
