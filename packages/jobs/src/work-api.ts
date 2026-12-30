@@ -222,8 +222,11 @@ export function workRoutes(app: FastifyInstance, services: Services): void {
   app.post<{ Params: { id: string; matchId: string }; Body: { same: boolean } }>("/api/work/:id/duplicates/:matchId", {
     schema: { body: { type: "object", additionalProperties: false, required: ["same"], properties: { same: { type: "boolean" } } } },
   }, async req => {
-    const match = db.prepare(`SELECT m.*,o.company,o.title,(SELECT id FROM applications WHERE job_id=m.other_job_id) AS other_application
-      FROM job_matches m JOIN jobs o ON o.id=m.other_job_id JOIN applications a ON a.job_id=m.job_id WHERE m.id=? AND a.id=?`).get(req.params.matchId, req.params.id) as Row | undefined;
+    // Either listing's page may decide it; the other listing is whichever side this one is not.
+    const match = db.prepare(`SELECT m.state,o.id AS other_job_id,o.company,o.title,(SELECT id FROM applications WHERE job_id=o.id) AS other_application
+      FROM job_matches m JOIN applications a ON a.job_id IN(m.job_id,m.other_job_id)
+      JOIN jobs o ON o.id=CASE WHEN m.job_id=a.job_id THEN m.other_job_id ELSE m.job_id END
+      WHERE m.id=? AND a.id=?`).get(req.params.matchId, req.params.id) as Row | undefined;
     if (!match) throw new AppError("match_missing", "No such possible duplicate for this application", 404);
     if (match["state"] !== "open") throw new AppError("match_decided", `Already decided: ${String(match["state"])}`, 409);
     const time = new Date(engine.now()).toISOString();
@@ -364,9 +367,11 @@ function build(db: DatabaseSync, engine: StageEngine, settings: Settings, id: st
     matchId?: string; otherApplicationId?: string; resume?: ReturnType<typeof resumeReview> }[] = [];
   if (!closed) {
     // A possible duplicate is only yours to decide; nothing approves it in bulk.
+    // Asked on both listings' pages, either may be the one you skip; only while the other listing
+    // is alive (one cancelled or excluded will never be sent, so there is nothing to decide).
     for (const match of db.prepare(`SELECT m.id,m.reasons_json,o.company,o.title,o.location,oa.id AS other_application,oa.state AS other_state
-        FROM job_matches m JOIN jobs o ON o.id=m.other_job_id JOIN applications oa ON oa.job_id=o.id
-        WHERE m.job_id=? AND m.state='open' ORDER BY m.created_at`).all(String(application["job_id"])) as Row[])
+        FROM job_matches m JOIN jobs o ON o.id=CASE WHEN m.job_id=?1 THEN m.other_job_id ELSE m.job_id END JOIN applications oa ON oa.job_id=o.id
+        WHERE ?1 IN(m.job_id,m.other_job_id) AND m.state='open' AND oa.state NOT IN('cancelled','excluded') ORDER BY m.created_at, m.rowid`).all(String(application["job_id"])) as Row[])
       waiting.push({ kind: "possible-duplicate", matchId: String(match["id"]), otherApplicationId: String(match["other_application"]),
         detail: `Possibly the same job as ${String(match["company"])}: ${String(match["title"])}${match["location"] ? ` (${String(match["location"])})` : ""}, which is ${String(match["other_state"])}. ${(JSON.parse(String(match["reasons_json"])) as string[]).join("; ")}.` });
     for (const review of reviews) {

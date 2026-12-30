@@ -369,9 +369,14 @@ export class SubmissionService {
     if (!application || application["state"] === "submitted" ||
         db.prepare("SELECT 1 FROM application_attempts WHERE application_id=? AND state='submitted' LIMIT 1").get(applicationId))
       return { code: "application_finished", detail: "This application already has a recorded outcome; nothing is sent again" };
-    // One job listed twice must not be applied to twice: an undecided pair holds the send.
-    const duplicate = db.prepare(`SELECT m.state FROM job_matches m JOIN applications a ON a.job_id=m.job_id
-      WHERE a.id=? AND m.state IN('open','same') ORDER BY m.state='same' DESC LIMIT 1`).get(applicationId) as Record<string, unknown> | undefined;
+    // One job listed twice must not be applied to twice: an undecided pair holds the send of both
+    // listings (a pair is stored once, newer job first, so both sides are looked at), while the
+    // other listing is still alive; one cancelled or excluded will never be sent, so it holds
+    // nothing. Once decided the same, the application you skipped is cancelled and the other may
+    // go; until that cancellation exists, neither does.
+    const duplicate = db.prepare(`SELECT m.state FROM job_matches m JOIN applications a ON a.job_id IN(m.job_id,m.other_job_id)
+      LEFT JOIN applications o ON o.job_id=CASE WHEN m.job_id=a.job_id THEN m.other_job_id ELSE m.job_id END
+      WHERE a.id=? AND ((m.state='open' AND o.state IS NOT 'cancelled' AND o.state IS NOT 'excluded') OR (m.state='same' AND o.state IS NOT 'cancelled')) ORDER BY m.state='same' DESC LIMIT 1`).get(applicationId) as Record<string, unknown> | undefined;
     if (duplicate?.["state"] === "same") return { code: "duplicate_job", detail: "This was decided to be the same job as another application; nothing is sent" };
     if (duplicate) return { code: "possible_duplicate", detail: "This may be the same job as another application; decide on its page before sending" };
     const withdrawn = application["selected_resume_id"] ? withdrawnFromResume(db, String(application["selected_resume_id"])) : [];

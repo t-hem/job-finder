@@ -132,6 +132,31 @@ test("a possible duplicate holds an approved send until it is decided", async (t
   assert.equal(adapterOf(f).calls, 1, "sent once, only after the decision");
 });
 
+test("a possible duplicate holds the older listing's send too, and a decided pair lets the kept one go", async (t) => {
+  const f = await prepared(t);
+  const jobId = String(f.store.db.prepare("SELECT job_id FROM applications WHERE id=?").get(f.applicationId)!.job_id);
+  const newer = f.postings.ingest({ adapterId: "fixture", company: "Elsewhere", title: "Other", descriptionText: "x", provenance: "manual", originalUrl: "https://other.example/job" }).jobId;
+  const time = new Date(NOW).toISOString();
+  // The pair is stored newer job first: the application being sent is the older side.
+  f.store.db.prepare("INSERT INTO job_matches(id,job_id,other_job_id,similarity,reasons_json,state,created_at) VALUES('m2',?,?,0.9,'[]','open',?)").run(newer, jobId, time);
+  assert.equal((await f.submission.submit(f.attemptId, { actor: "operator" })).blocked?.code, "possible_duplicate", "the older listing is held as well");
+  f.store.db.prepare("UPDATE job_matches SET state='same' WHERE id='m2'").run();
+  const newerApplication = f.store.db.prepare("SELECT id FROM applications WHERE job_id=?").get(newer) as { id: string };
+  assert.equal((await f.submission.submit(f.attemptId, { actor: "operator" })).blocked?.code, "duplicate_job", "neither goes until the skipped one is cancelled");
+  f.store.db.prepare("UPDATE applications SET state='cancelled' WHERE id=?").run(newerApplication.id);
+  assert.equal((await f.submission.submit(f.attemptId, { actor: "operator" })).state, "submitted", "the kept listing is sent");
+  assert.equal(adapterOf(f).calls, 1);
+});
+
+test("an undecided pair whose other listing was excluded or cancelled holds nothing", async (t) => {
+  const f = await prepared(t);
+  const jobId = String(f.store.db.prepare("SELECT job_id FROM applications WHERE id=?").get(f.applicationId)!.job_id);
+  const other = f.postings.ingest({ adapterId: "fixture", company: "Elsewhere", title: "Other", descriptionText: "x", provenance: "manual", originalUrl: "https://other.example/job" });
+  f.store.db.prepare("INSERT INTO job_matches(id,job_id,other_job_id,similarity,reasons_json,state,created_at) VALUES('m3',?,?,0.9,'[]','open',?)").run(other.jobId, jobId, new Date(NOW).toISOString());
+  f.store.db.prepare("UPDATE applications SET state='excluded' WHERE id=?").run(other.applicationId);
+  assert.equal((await f.submission.submit(f.attemptId, { actor: "operator" })).state, "submitted", "an excluded listing is never sent, so it holds nothing");
+});
+
 test("a known rejection is recorded as a rejection, not a success", async (t) => {
   const f = await prepared(t, { adapter: () => new ScriptedAdapter({ outcome: "rejected", confirmationText: "You are not eligible in this region" }) });
   const result = await f.submission.submit(f.attemptId, { actor: "operator" });
