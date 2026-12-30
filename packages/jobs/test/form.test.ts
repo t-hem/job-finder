@@ -111,11 +111,35 @@ test("the résumé goes in a form's only general file field, and is missing, not
   const unsure = new FakeSession();
   const other: FormField = { name: "other", label: "Other documents", type: "file", required: false };
   const two = await adapter.prepare({ inspection: inspect([attachments, other]), answers: { name: "Ada" }, resume: file }, context(unsure));
-  assert.deepEqual(two.missing.sort(), ["attachments", "other"], "two candidates: nothing is sent without the résumé");
+  assert.deepEqual(two.missing, [], "nothing required is missing");
+  assert.deepEqual(two.resumeUnplaced?.sort(), ["attachments", "other"], "two candidates: the résumé is unplaced, and nothing is sent without it");
+  await assert.rejects(adapter.submit({ attemptId: "a", formUrl: "u", idempotencyKey: "k", answers: { name: "Ada" }, resume: file },
+    context(new (class extends FakeSession { override async open(url: string) { return { ...inspect([attachments, other]), pageUrl: url }; } })())),
+    (error: unknown) => (error as { code?: string }).code === "resume_unplaced", "a send stops before pressing submit");
   assert.deepEqual(unsure.uploads, []);
   assert.equal(unsure.previews, 0);
 
   const coverOnly = new FakeSession();
   const none = await adapter.prepare({ inspection: inspect([cover]), answers: { name: "Ada" }, resume: file }, context(coverOnly));
   assert.deepEqual([none.missing, coverOnly.uploads], [[], []], "a cover letter field never takes the résumé");
+});
+
+test("a file field whose accept list refuses the résumé's type never takes it", async () => {
+  const { acceptsFile } = await import("../src/adapters/application.js");
+  const pdf = { mimeType: "application/pdf", filename: "resume.pdf" };
+  const field = (accept?: string[]): FormField => ({ name: "f", label: "Upload", type: "file", required: false, ...(accept ? { accept } : {}) });
+  assert.equal(acceptsFile(field(), pdf), true, "no accept list takes anything");
+  assert.equal(acceptsFile(field([".pdf", ".docx"]), pdf), true);
+  assert.equal(acceptsFile(field(["application/*"]), pdf), true);
+  assert.equal(acceptsFile(field(["application/pdf"]), pdf), true);
+  assert.equal(acceptsFile(field(["image/*"]), pdf), false);
+  assert.equal(acceptsFile(field([".jpg", ".png"]), pdf), false);
+
+  const name: FormField = { name: "name", label: "Name", type: "text", required: true };
+  const upload: FormField = { name: "upload", label: "Upload", type: "file", required: true, accept: ["image/*"] };
+  const session = new FakeSession();
+  const prepared = await adapter.prepare({ inspection: { formUrl: "u", finalUrl: "u", fields: [name, upload], captcha: false, automationForbidden: false }, answers: { name: "Ada" }, resume: file }, context(session));
+  assert.deepEqual(session.uploads, [], "a text résumé is not put in an images-only field");
+  assert.deepEqual(prepared.missing, ["upload"], "the required field it cannot fill is missing");
+  assert.equal(session.previews, 0);
 });
