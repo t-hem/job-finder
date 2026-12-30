@@ -27,11 +27,13 @@ const realSteps:PublishSteps={mkdir:dir=>fs.mkdirSync(dir,{mode:0o700}),rename:(
  * tried again); after it, the output is at the destination and only flushing it to disk failed.
  */
 export function publishDirectory(staging:string,target:string,what:string,steps:PublishSteps=realSteps):void{
-  steps.mkdir(target);
+  const stillStaged=(error:unknown)=>new Error(`${what} incomplete; it is still in ${staging}: ${error instanceof Error?error.message:"unknown error"}`);
+  // The destination may have been taken since it was checked, or its parent be missing.
+  try{steps.mkdir(target);}catch(error){throw stillStaged(error);}
   try{steps.rename(staging,target);}
   catch(error){
     try{steps.rmdir(target);}catch{/* not ours to remove if it is no longer empty */}
-    throw new Error(`${what} incomplete; it is still in ${staging}: ${error instanceof Error?error.message:"unknown error"}`);
+    throw stillStaged(error);
   }
   try{steps.flush(target);steps.flush(path.dirname(target));}
   catch(error){throw new Error(`${what} written to ${target}, but flushing it to disk failed (it may not survive a power loss; check the disk, then verify it): ${error instanceof Error?error.message:"unknown error"}`);}

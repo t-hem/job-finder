@@ -83,7 +83,6 @@ export const PROBLEM_EVENTS: Record<string, { level: Level; say: string }> = {
 /** Failure codes that only mean "you decide this one" (e.g. no adapter handles the site): a warning, not an error. */
 const NEEDS_YOU_CODES = new Set(["adapter_unknown"]);
 
-/** Called by `event()`: writes the journal line for a problem event, naming the job when there is one. */
 /**
  * Journal lines for events recorded inside a transaction wait for it: written when it commits,
  * dropped when it rolls back, so the journal (and Log Monitor) never reports an event the
@@ -104,6 +103,7 @@ export function committed(db: DatabaseSync): void {
 }
 export function rolledBack(db: DatabaseSync): void { pendingLines.delete(db); }
 
+/** Called by `event()`: writes the journal line for a problem event, naming the job when there is one. */
 export function journalEvent(db: DatabaseSync, kind: string, subjectType: string, subjectId: string, payload: unknown): void {
   const problem = PROBLEM_EVENTS[kind];
   if (!problem) return;

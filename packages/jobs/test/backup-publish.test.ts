@@ -31,3 +31,11 @@ test("a failed flush after the rename points at the destination, where the outpu
   assert.ok(fs.existsSync(path.join(target, "manifest.json")));
   assert.equal(fs.existsSync(staging), false);
 });
+
+test("a destination taken after it was checked points at the staging directory, which still holds the output", (t) => {
+  const { staging, target } = dirs(t);
+  const taken = (dir: string) => { const error = Object.assign(new Error(`EEXIST: file already exists, mkdir '${dir}'`), { code: "EEXIST" }); throw error; };
+  assert.throws(() => publishDirectory(staging, target, "Restore", { ...real, mkdir: taken }),
+    (error: Error) => error.message.startsWith(`Restore incomplete; it is still in ${staging}`) && error.message.includes("EEXIST"));
+  assert.ok(fs.existsSync(path.join(staging, "manifest.json")));
+});

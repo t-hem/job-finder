@@ -19,7 +19,13 @@ export function transaction<T>(db:DatabaseSync, action:()=>T): T {
   db.exec("BEGIN IMMEDIATE");
   let result:T;
   try {result=action();db.exec("COMMIT");}
-  catch(error){db.exec("ROLLBACK");rolledBack(db);throw error;}
+  catch(error){
+    // The rolled-back events' journal lines go whatever happens; SQLite may already have rolled
+    // back by itself (a full disk, an I/O error), and then the original error is the one to report.
+    try{db.exec("ROLLBACK");}catch(rollbackError){if(db.isTransaction)throw rollbackError;}
+    finally{rolledBack(db);}
+    throw error;
+  }
   // Journal lines for events in it are written only once it has committed.
   committed(db);
   return result;
