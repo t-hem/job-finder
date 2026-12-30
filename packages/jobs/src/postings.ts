@@ -111,11 +111,20 @@ export class Postings {
         event(this.db, "posting.ingested", "job", jobId, { adapterId: input.adapterId, provenance: input.provenance, canonicalUrl }, this.now());
       } else {
         this.db.prepare("UPDATE jobs SET last_seen_at=? WHERE id=?").run(time, jobId);
-        // The source that listed the job restating where it is (a remote flag it now states):
-        // its own listing is the authority; another site's listing of the same job is not.
+        // The source that listed the job restating where it is (a remote flag it now states) or
+        // what it is called (a retitled posting): its own listing is the authority; another
+        // site's listing of the same job is not. Other fields (department, dates, description)
+        // stay as first listed; the capture taken before tailoring reads the posting afresh.
+        // A changed place or title is not screened again by itself.
         if (ownListing && input.location)
           this.db.prepare(`UPDATE jobs SET location=?, normalized_json=json_set(normalized_json,'$.location',?) WHERE id=? AND location IS NOT ?`)
             .run(input.location, input.location, jobId, input.location);
+        const title = input.title.trim();
+        const before = ownListing ? this.db.prepare("SELECT title,company FROM jobs WHERE id=?").get(jobId) as { title: string; company: string } : null;
+        if (before && before.title !== title) {
+          this.db.prepare("UPDATE jobs SET title=?, match_key=? WHERE id=?").run(title, matchKey(before.company, title), jobId);
+          event(this.db, "posting.retitled", "job", jobId, { from: before.title, to: title, adapterId: input.adapterId }, this.now());
+        }
       }
       for (const key of keys)
         this.db.prepare("INSERT INTO job_keys(key,job_id,created_at) VALUES(?,?,?) ON CONFLICT(key) DO NOTHING").run(key, jobId, time);

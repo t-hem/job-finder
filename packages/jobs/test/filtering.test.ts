@@ -161,6 +161,24 @@ test("a source restating a job's place updates it; the job keeps its own source'
   assert.equal(store.db.prepare("SELECT location FROM jobs WHERE id=?").get(jobId)!.location, "New York, Remote, United States");
 });
 
+test("a posting retitled on its own board takes the new title; another site's title for it does not", (t) => {
+  const { store } = fixture(t);
+  const postings = new Postings(store.db, () => 1_800_000_000_000);
+  const base = { sourceId: "acme", adapterId: "fixture", externalId: "9", company: "Acme", title: "Backend Engineer", originalUrl: "https://acme.example/9", descriptionText: "x", provenance: "source" as const };
+  const { jobId } = postings.ingest(base);
+  const job = () => store.db.prepare("SELECT title, match_key FROM jobs WHERE id=?").get(jobId)!;
+  const keyBefore = job().match_key;
+  postings.ingest({ ...base, title: "Senior Backend Engineer" });
+  assert.equal(job().title, "Senior Backend Engineer");
+  assert.notEqual(job().match_key, keyBefore, "the duplicate-matching key follows the title");
+  assert.equal(store.db.prepare("SELECT count(*) AS n FROM events WHERE kind='posting.retitled' AND subject_id=?").get(jobId)!.n, 1);
+  postings.ingest({ ...base, title: "Senior Backend Engineer" });
+  assert.equal(store.db.prepare("SELECT count(*) AS n FROM events WHERE kind='posting.retitled' AND subject_id=?").get(jobId)!.n, 1, "an unchanged title records nothing");
+  const { sourceId: _source, externalId: _external, ...elsewhere } = base;
+  postings.ingest({ ...elsewhere, adapterId: "manual", provenance: "browser", title: "Engineer (Backend) - Acme" });
+  assert.equal(job().title, "Senior Backend Engineer", "another source's listing is not the authority");
+});
+
 test("remote is decided by the place; the description counts only when it says the role is remote", () => {
   const filters = { remote: true };
   const screen = (location: string | null, descriptionText: string) => screenJob({ title: "Software Engineer", descriptionText, location, filters }).decision;
