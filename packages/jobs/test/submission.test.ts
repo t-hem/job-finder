@@ -429,6 +429,33 @@ test("a send waiting for an emailed code asks you for it, types what you enter, 
   assert.ok(stored.includes("application.code_entered") && !stored.includes("abcd1234"), "the code itself is never stored");
 });
 
+test("a send waiting longer than the grace period for its code is not swept, and its outcome is recorded", async (t) => {
+  const f = await prepared(t, { adapter: () => new EmailCodeAdapter({ outcome: "submitted" }) });
+  const sending = f.submission.submit(f.attemptId, { actor: "operator" });
+  while (!f.submission.liveCodes().length) await new Promise(resolve => setTimeout(resolve, 5));
+  // The code takes longer than the grace period to arrive; another send sweeps meanwhile.
+  f.store.db.prepare("UPDATE application_attempts SET send_started_at=? WHERE id=?").run(new Date(NOW - 60 * 60 * 1000).toISOString(), f.attemptId);
+  assert.equal(f.submission.sweepStale().swept, 0, "a send this process is running is never called interrupted");
+  assert.equal(f.store.db.prepare("SELECT state FROM application_attempts WHERE id=?").get(f.attemptId)!.state, "submitting");
+  assert.equal(f.store.db.prepare("SELECT count(*) AS n FROM attention_items WHERE subject_type='submission-reconcile'").get()!.n, 0);
+  f.submission.enterCode(f.applicationId, "ABCD1234");
+  assert.equal((await sending).state, "submitted");
+  assert.equal(f.submission.sweepStale().swept, 0);
+});
+
+test("a send finishing after its attempt was closed keeps the earlier record", async (t) => {
+  const f = await prepared(t, { adapter: () => new EmailCodeAdapter({ outcome: "submitted" }) });
+  const sending = f.submission.submit(f.attemptId, { actor: "operator" });
+  while (!f.submission.liveCodes().length) await new Promise(resolve => setTimeout(resolve, 5));
+  // Closed by something else while the send ran (a restart sweep in another process, say).
+  f.store.db.prepare("UPDATE application_attempts SET state='unknown' WHERE id=?").run(f.attemptId);
+  f.submission.enterCode(f.applicationId, "ABCD1234");
+  const result = await sending;
+  assert.equal(result.state, "unknown", "the earlier record is not overwritten");
+  assert.equal(f.store.db.prepare("SELECT state FROM application_attempts WHERE id=?").get(f.attemptId)!.state, "unknown");
+  assert.equal(f.store.db.prepare("SELECT count(*) AS n FROM events WHERE kind='application.outcome_not_recorded'").get()!.n, 1);
+});
+
 test("no code within the wait means nothing was sent and the approval stands", async (t) => {
   const f = await prepared(t, { adapter: () => new EmailCodeAdapter({ outcome: "submitted" }), codeWaitMs: 20 });
   const result = await f.submission.submit(f.attemptId, { actor: "operator" });

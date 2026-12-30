@@ -77,6 +77,7 @@ export const PROBLEM_EVENTS: Record<string, { level: Level; say: string }> = {
   "application.blocked": { level: "warning", say: "An application is blocked and waiting on you" },
   "stage.session_failed": { level: "error", say: "An agent session could not be started or was refused" },
   "discovery.failed": { level: "warning", say: "Reading a job source failed" },
+  "application.outcome_not_recorded": { level: "error", say: "A send finished after its attempt was already closed; its outcome was not recorded" },
 };
 
 /** Failure codes that only mean "you decide this one" (e.g. no adapter handles the site): a warning, not an error. */
