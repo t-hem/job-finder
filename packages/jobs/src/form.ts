@@ -675,9 +675,13 @@ export class PuppeteerFormSession implements FormSession {
     // A native form navigates after the click, while a script-driven one updates in place.
     // Listen for navigation before clicking so a fast one is not missed.
     const navigated = page.waitForNavigation({ waitUntil: "load", timeout }).then(() => true, () => false);
+    // Whether the page was ever left after a press: watched for the whole send, not just the first
+    // seconds, so a press after a code typed in minutes later is seen too.
     let left = false;
     const pressedAt = page.url();
-    void navigated.then(ok => { left = ok; });
+    const onNavigated = (frame: unknown) => { if (frame === page.mainFrame()) left = true; };
+    page.on("framenavigated", onNavigated);
+    try {
     try { await control.click(); } finally { await control.dispose().catch(() => undefined); }
     await Promise.race([navigated, page.waitForNetworkIdle({ idleTime: 600, timeout }).catch(() => undefined)]);
     const confirmed = this.site.confirmation;
@@ -709,6 +713,10 @@ export class PuppeteerFormSession implements FormSession {
         // Only on the page that was pressed: after a navigation the form was posted, and a
         // challenge on the next page says nothing about whether it arrived.
         const unsent = !left && page.url() === pressedAt;
+        // Once submit was pressed again with a code, a script-driven form may have been posted
+        // without leaving the page: what shows then cannot prove nothing was sent, so the outcome
+        // stays unknown (checked by hand) rather than retried.
+        const unposted = unsent && codeTries === 0;
         // The site emailed you a code: it is asked for here, typed in, and submit pressed again.
         // The first time it shows, and again after a code the site said was wrong or expired.
         if (state && state.code > 0 && unsent && (codeTries === 0 || state.codeError)) {
@@ -727,10 +735,13 @@ export class PuppeteerFormSession implements FormSession {
           continue;
         }
         // The site's own validation stopped the form on this page: it was never posted.
-        if (state?.formErrors?.length && unsent && !state.code && !state.challenge)
+        if (state?.formErrors?.length && unposted && !state.code && !state.challenge)
           throw new NothingSentError("form_invalid", `The site refused the form before sending it: ${state.formErrors.join("; ")}`, false);
         if (state?.challenge && unsent && !asked) {
-          if (!handoff) throw new NothingSentError("challenge_presented", "The site asked for a CAPTCHA puzzle before sending; nothing was sent", false);
+          if (!handoff) {
+            if (!unposted) return { finalUrl: page.url(), confirmationText: null, externalId: null, result: null };
+            throw new NothingSentError("challenge_presented", "The site asked for a CAPTCHA puzzle before sending; nothing was sent", false);
+          }
           // A person solves it in this window; the site posts the form once it is solved.
           asked = true;
           handoff.waiting();
@@ -738,7 +749,7 @@ export class PuppeteerFormSession implements FormSession {
           deadline = Date.now() + handoff.waitMs;
         }
         if (Date.now() > deadline) {
-          if (asked && unsent) {
+          if (asked && unposted) {
             finish(false);
             throw new NothingSentError("challenge_presented", `The CAPTCHA puzzle was not solved within ${Math.round(handoff!.waitMs / 60000)} minutes; nothing was sent`, false);
           }
@@ -748,7 +759,8 @@ export class PuppeteerFormSession implements FormSession {
         await new Promise(resolve => setTimeout(resolve, 400));
       } } finally { finish(false); finishCode(false); }
     }
-    return this.#readConfirmation(page, navigated);
+    return await this.#readConfirmation(page, navigated);
+    } finally { page.off("framenavigated", onNavigated); }
   }
 
   /** Types a code into the site's code inputs: a character per input when there is one for each, else all in the first. */
