@@ -4,9 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { SettingsStore } from "../src/store.js";
-import { Library } from "../src/library.js";
+import { Library, validateTemplateData } from "../src/library.js";
 import { ResumeTexts } from "../src/texts.js";
-import { ResumeRenderer, renderText, selectBullets } from "../src/resume.js";
+import { ResumeRenderer, renderText, rankBullets } from "../src/resume.js";
 import { Postings } from "../src/postings.js";
 import { AppError } from "../src/errors.js";
 
@@ -137,15 +137,20 @@ test("a render produces structured source and a text artifact with no invented c
 test("bullet selection is deterministic and explainable", () => {
   const revisions = bullets.map((bullet, index) => ({ id: `r${index}`, bulletId: bullet.bulletId, revision: 1, profileRevisionId: "p",
     prose: bullet.prose, tags: bullet.tags, filters: {}, evidence: {}, createdAt: "" }));
-  const first = selectBullets(revisions, { title: "Platform Engineer", descriptionText: "Go and PostgreSQL" }, 2);
-  const second = selectBullets(revisions, { title: "Platform Engineer", descriptionText: "Go and PostgreSQL" }, 2);
+  const best = (job: { title: string; descriptionText: string }) => rankBullets(revisions, job).sort((a, b) => b.score - a.score || a.bulletId.localeCompare(b.bulletId));
+  const first = best({ title: "Platform Engineer", descriptionText: "Go and PostgreSQL" });
+  const second = best({ title: "Platform Engineer", descriptionText: "Go and PostgreSQL" });
   assert.deepEqual(first.map(entry => entry.bulletId), second.map(entry => entry.bulletId));
   assert.ok(first[0]!.matched.length > 0);
-  assert.equal(first.length, 2);
-  assert.deepEqual(selectBullets(revisions, { title: "Ongoing support", descriptionText: "Going forward" }, 1)[0]!.matched, ["support"],
+  assert.deepEqual(best({ title: "Ongoing support", descriptionText: "Going forward" })[0]!.matched, ["support"],
     "a tag matches whole terms only: go is not found inside ongoing or going");
-  const asListed = selectBullets(revisions, { title: "", descriptionText: "" }, 2, "as-listed");
-  assert.deepEqual(asListed.map(entry => entry.bulletId), ["b-go", "b-support"]);
+});
+
+test("a template asking for a bullet order other than by relevance is refused, not silently ignored", () => {
+  const section = { id: "experience", title: "Experience", type: "bullets", limit: 3 };
+  assert.throws(() => validateTemplateData({ name: "T", sections: [{ ...section, order: "as-listed" }] }), /order can only be "most-relevant"/);
+  assert.equal((validateTemplateData({ name: "T", sections: [{ ...section, order: "most-relevant" }] }).sections[0] as { order?: string }).order, "most-relevant");
+  assert.equal((validateTemplateData({ name: "T", sections: [section] }).sections[0] as { order?: string }).order, "most-relevant", "stored templates keep their shape");
 });
 
 test("library export/import round-trips into a fresh database without rewriting history", (t) => {

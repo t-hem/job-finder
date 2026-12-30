@@ -112,12 +112,6 @@ function arrange(chosen: BulletRevision[], job: { title: string; descriptionText
   return ordered.flatMap(group => group.bullets);
 }
 
-export function selectBullets(bullets: BulletRevision[], job: { title: string; descriptionText: string }, limit: number, order: "most-relevant" | "as-listed" = "most-relevant"): SelectedBullet[] {
-  const ranked = rankBullets(bullets, job);
-  if (order === "as-listed") return ranked.slice(0, limit);
-  return ranked.sort((a, b) => b.score - a.score || a.bulletId.localeCompare(b.bulletId)).slice(0, limit);
-}
-
 /**
  * Shared section builder for both the deterministic renderer and the model-facing tools.
  * `pick` decides which bullet revisions fill a section; everything else (facts, tags,

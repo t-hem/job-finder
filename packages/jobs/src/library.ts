@@ -60,7 +60,8 @@ export type BulletInput = {
 export type TemplateSection =
   | { id: string; title: string; type: "facts"; factKeys: string[]; optional?: boolean }
   | { id: string; title: string; type: "tags" }
-  | { id: string; title: string; type: "bullets"; limit: number; order?: "most-relevant" | "as-listed";
+  /** order: bullets are always chosen by relevance to the posting (and printed by role and date); kept for stored templates. */
+  | { id: string; title: string; type: "bullets"; limit: number; order?: "most-relevant";
       /**
        * "experience": employment bullets only, under every engagement in the profile with its
        * positions. "projects": project bullets only, under each selected project.
@@ -249,7 +250,11 @@ export function validateTemplateData(input: unknown): TemplateData {
       const layout = section["layout"];
       if (layout !== undefined && layout !== null && layout !== "experience" && layout !== "projects")
         throw new AppError("invalid_template", `sections[${index}].layout must be "experience" or "projects" when given`);
-      return { id, title, type: "bullets", limit, order: section["order"] === "as-listed" ? "as-listed" : "most-relevant",
+      // Bullets are chosen by relevance and printed by role and date; no other order is carried out, so none is accepted.
+      const order = section["order"];
+      if (order !== undefined && order !== null && order !== "most-relevant")
+        throw new AppError("invalid_template", `sections[${index}].order can only be "most-relevant" (bullets are chosen by relevance to the posting)`);
+      return { id, title, type: "bullets", limit, order: "most-relevant",
         ...(layout === "experience" || layout === "projects" ? { layout } : {}) };
     }
     throw new AppError("invalid_template", `sections[${index}].type must be facts, tags or bullets`);
