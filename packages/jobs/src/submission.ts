@@ -22,7 +22,7 @@ import { findCode as findInboxCode, type InboxConfig } from "./inbox.js";
 
 /** How long a `submitting` attempt may stay unresolved before it is honestly called unknown. */
 export const SUBMISSION_GRACE_MS = 10 * 60 * 1000;
-/** How long a send waits for a person to solve a puzzle in the visible browser: inside the grace period, so the sweep never races it. */
+/** How long a send waits for a person to solve a puzzle in the visible browser. The sweep skips sends this process is running, whatever their age. */
 export const CHALLENGE_WAIT_MS = 8 * 60 * 1000;
 /** A send waiting on a person at the browser window right now. Lives only as long as the send. */
 export type LiveChallenge = { applicationId: string; attemptId: string; company: string; title: string; formUrl: string; since: string; until: string };
@@ -112,6 +112,20 @@ export class SubmissionService {
       const gate: Gate = { code: "already_in_progress", detail: "This attempt is already being sent or has finished; nothing was sent twice" };
       return { attemptId, state: String((db.prepare("SELECT state FROM application_attempts WHERE id=?").get(attemptId) as Record<string, unknown>)["state"]), outcome: null, receiptHash: null, externalId: null, blocked: gate };
     }
+    // This process owns the send from here until it returns: the sweep leaves it alone however
+    // long it waits (an emailed code can take longer than the grace period).
+    this.#sending.add(attemptId);
+    try {
+      return await this.#send(attemptId, applicationId, attempt, manifest, formUrl, adapter, previousState, time, input);
+    } finally { this.#sending.delete(attemptId); }
+  }
+
+  /** Attempts this process is sending right now. */
+  readonly #sending = new Set<string>();
+
+  async #send(attemptId: string, applicationId: string, attempt: Record<string, unknown>, manifest: Record<string, unknown>, formUrl: string,
+    adapter: ApplicationAdapter, previousState: string, time: string, input: { actor: string }): Promise<SubmitResult> {
+    const db = this.deps.db;
     // A reason left by an earlier try is no longer true while this one runs; a failure writes its own.
     db.prepare("UPDATE applications SET block_reason=NULL, updated_at=? WHERE id=?").run(time, applicationId);
     event(db, "application.send_started", "application", applicationId, { attemptId, actor: input.actor, idempotencyKey: attempt["idempotency_key"] }, this.now());
@@ -172,10 +186,14 @@ export class SubmissionService {
     if (result.confirmationImage && isWebp(result.confirmationImage)) imageHash = new Screenshots(db, this.now).put(result.confirmationImage);
     const receiptHash = textHash;
     const finishedAt = new Date(this.now()).toISOString();
+    let recorded = true;
     transaction(db, () => {
-      db.prepare("UPDATE application_attempts SET state=?, finished_at=?, outcome_json=?, receipt_hash=?, receipt_screenshot_hash=? WHERE id=?").run(state, finishedAt,
+      // Only the send that holds the claim records its outcome; one already called unknown or
+      // reconciled by you is never overwritten.
+      const updated = db.prepare("UPDATE application_attempts SET state=?, finished_at=?, outcome_json=?, receipt_hash=?, receipt_screenshot_hash=? WHERE id=? AND state='submitting'").run(state, finishedAt,
         JSON.stringify({ outcome: result.outcome, externalId: result.externalId ?? null, detail: result.detail ?? null,
           receiptTextHash: textHash, receiptImageHash: imageHash, observedAt: finishedAt, observedBy: "service" }), receiptHash === null ? null : hashKey(receiptHash), imageHash === null ? null : screenshotKey(imageHash), attemptId);
+      if (!Number(updated.changes)) { recorded = false; return; }
       db.prepare("UPDATE applications SET state=?, block_reason=NULL, state_code=NULL, state_reason=NULL, updated_at=? WHERE id=?").run(state === "submitted" ? "submitted" : "error", finishedAt, applicationId);
       const stage = state === "submitted" ? "submitted" : state === "rejected" ? "send_refused" : "outcome_unknown";
       finishStage(db, { applicationId, producedBy: "browser send", outcome: state === "unknown" ? "failed" : "done", result: `Send ${stage.replace("_", " ")}`,
@@ -183,6 +201,12 @@ export class SubmissionService {
         resultData: { attemptId, externalId: result.externalId ?? null }, artifacts: [...(receiptHash ? [receiptArtifact(receiptHash)] : []), ...(imageHash ? [screenshotArtifact(imageHash)] : [])], at: this.now() });
       enterStage(db, { applicationId, stage, by: "browser send", detail: result.detail ?? undefined, at: this.now() });
     });
+    if (!recorded) {
+      const current = String((db.prepare("SELECT state FROM application_attempts WHERE id=?").get(attemptId) as Record<string, unknown>)["state"]);
+      event(db, "application.outcome_not_recorded", "application", applicationId, { attemptId, observed: result.outcome, detail: result.detail ?? null, current,
+        why: `A send finished as ${result.outcome} after its attempt had already become ${current}; the earlier record was kept` }, this.now());
+      return { attemptId, state: current, outcome: result.outcome, receiptHash, externalId: result.externalId ?? null, blocked: null };
+    }
     event(db, state === "submitted" ? "application.submitted" : state === "rejected" ? "application.rejected" : "application.submission_unknown",
       "application", applicationId, { attemptId, externalId: result.externalId ?? null, receiptHash }, this.now());
     // Anything but a confirmed send is an error that waits on you, and is logged as one.
@@ -226,8 +250,8 @@ export class SubmissionService {
 
   /**
    * A crash or timeout after the intent becomes an honest `unknown`, never a retry and never
-   * a success. Before each send, only attempts older than the grace period are swept (a live
-   * send in this process is younger). At startup `interrupted: true` sweeps every `submitting`
+   * a success. Before each send, only attempts older than the grace period that this process
+   * is not sending right now are swept (a send waiting on an emailed code can be older). At startup `interrupted: true` sweeps every `submitting`
    * attempt: this process has sent nothing yet, so any of them belongs to a process that died,
    * however recently. One jobs service per data directory is assumed.
    */
@@ -325,7 +349,7 @@ export class SubmissionService {
       : db.prepare("SELECT id,application_id,send_started_at FROM application_attempts WHERE state='submitting' AND (send_started_at IS NULL OR send_started_at < ?)")
         .all(new Date(this.now() - this.graceMs).toISOString())) as Record<string, unknown>[];
     const revision = this.deps.store.current().revision;
-    for (const row of stale) {
+    for (const row of stale.filter(candidate => !this.#sending.has(String(candidate["id"])))) {
       const attemptId = String(row["id"]), applicationId = String(row["application_id"]);
       const time = new Date(this.now()).toISOString();
       transaction(db, () => {
@@ -337,7 +361,7 @@ export class SubmissionService {
       event(db, "application.submission_unknown", "application", applicationId, { attemptId, swept: true }, this.now());
       this.#openReconciliation(applicationId, attemptId, "The service stopped after the send began; confirm the outcome before another attempt", revision);
     }
-    return { swept: stale.length };
+    return { swept: stale.filter(candidate => !this.#sending.has(String(candidate["id"]))).length };
   }
 
   #gates(attempt: Record<string, unknown>, applicationId: string, formUrl: string, adapter: ApplicationAdapter, db: DatabaseSync, claimed = false): Gate | null {
