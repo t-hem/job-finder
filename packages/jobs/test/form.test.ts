@@ -96,3 +96,26 @@ test("a form without a preview control is still prepared, not submitted", async 
   assert.deepEqual(prepared.missing, []);
   assert.equal(session.previews, 1);
 });
+
+test("the résumé goes in a form's only general file field, and is missing, not left out, when several could take it", async () => {
+  const name: FormField = { name: "name", label: "Name", type: "text", required: true };
+  const inspect = (files: FormField[]) => ({ formUrl: "u", finalUrl: "u", fields: [name, ...files], captcha: false, automationForbidden: false });
+  const attachments: FormField = { name: "attachments", label: "Attachments", type: "file", required: false };
+  const cover: FormField = { name: "cover", label: "Cover letter", type: "file", required: false };
+
+  const lone = new FakeSession();
+  const one = await adapter.prepare({ inspection: inspect([attachments, cover]), answers: { name: "Ada" }, resume: file }, context(lone));
+  assert.deepEqual(one.missing, []);
+  assert.deepEqual(lone.uploads, [["attachments", "/tmp/resume-1.txt"]], "the only file field not for something else takes the résumé");
+
+  const unsure = new FakeSession();
+  const other: FormField = { name: "other", label: "Other documents", type: "file", required: false };
+  const two = await adapter.prepare({ inspection: inspect([attachments, other]), answers: { name: "Ada" }, resume: file }, context(unsure));
+  assert.deepEqual(two.missing.sort(), ["attachments", "other"], "two candidates: nothing is sent without the résumé");
+  assert.deepEqual(unsure.uploads, []);
+  assert.equal(unsure.previews, 0);
+
+  const coverOnly = new FakeSession();
+  const none = await adapter.prepare({ inspection: inspect([cover]), answers: { name: "Ada" }, resume: file }, context(coverOnly));
+  assert.deepEqual([none.missing, coverOnly.uploads], [[], []], "a cover letter field never takes the résumé");
+});
