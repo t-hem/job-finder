@@ -123,6 +123,37 @@ test("a possible duplicate waits on you, holds the send, and your decision skips
   await app.close();
 });
 
+test("a listing with a send cannot be the one skipped, and taking a skipped one back asks again", async (t) => {
+  const { store, dir, postings } = fixture(t);
+  const first = postings.ingest(listing("https://acme.example/careers/sre"));
+  const second = postings.ingest(listing("https://acme.example/careers/sre-2"));
+  const services = createServices({ port: 7780, token: "test", allowedOrigins: [] }, store, dir, { http: offline });
+  const app = buildServer({ port: 7780, token: "test", allowedOrigins: [] }, store, dir, { services });
+  const work = async (id: string) => (await app.inject({ url: `/api/work/${id}` })).json();
+  const matchId = (await work(second.applicationId)).waiting[0].matchId as string;
+  const state = () => String(store.db.prepare("SELECT state FROM job_matches WHERE id=?").get(matchId)!.state);
+
+  // The first listing's send is unconfirmed: it cannot be the one skipped, and nothing is recorded.
+  // Only the attempt's state matters here, so its other references are left dangling for the test.
+  store.db.exec("PRAGMA foreign_keys=OFF");
+  store.db.prepare(`INSERT INTO application_attempts(id,application_id,idempotency_key,adapter_id,state,snapshot_id,resume_id,settings_revision,policy_id,manifest_json,preflight_at,created_at)
+    VALUES('att-u',?,'k-u','fixture','unknown','s','r',1,'p','{}',?,?)`).run(first.applicationId, new Date().toISOString(), new Date().toISOString());
+  store.db.exec("PRAGMA foreign_keys=ON");
+  const refused = await app.inject({ method: "POST", url: `/api/work/${first.applicationId}/duplicates/${matchId}`, payload: { same: true } });
+  assert.equal(refused.statusCode, 409);
+  assert.equal(refused.json().error.code, "application_sent");
+  assert.equal(state(), "open", "the question stays open");
+  store.db.prepare("UPDATE application_attempts SET state='rejected' WHERE id='att-u'").run(); // settled: not a send
+
+  // Skipped from the second listing's page, then taken back: the question is asked again.
+  assert.equal((await app.inject({ method: "POST", url: `/api/work/${second.applicationId}/duplicates/${matchId}`, payload: { same: true } })).statusCode, 200);
+  assert.equal(state(), "same");
+  services.screening.requeue(second.jobId, store.current().revision);
+  assert.equal(state(), "open");
+  assert.ok((await work(first.applicationId)).waiting.some((entry: { matchId?: string }) => entry.matchId === matchId), "asked again on the other listing too");
+  await app.close();
+});
+
 test("an application on a site without a form adapter is noted, and marked unique when listed nowhere else", async (t) => {
   const { adapterTodo, adapterTodoSummary } = await import("../src/adapter-todo.js");
   const { postings } = fixture(t);
