@@ -71,3 +71,25 @@ test("Switchboard exchanges: unreachable and 5xx are errors, 4xx warnings, a cle
   assert.match(lines[1]!, /^<3>ERROR .*could not be reached \(ECONNREFUSED\)/);
   assert.match(lines[2]!, /^<4>WARNING .*answered 400/);
 });
+
+test("a problem event recorded in a transaction is journaled when it commits, and never when it rolls back", async t => {
+  t.after(() => captureJournal(null));
+  const { transaction } = await import("../src/database.js");
+  const lines = capture();
+  const db = new DatabaseSync(":memory:");
+  db.exec("CREATE TABLE events(id INTEGER PRIMARY KEY, occurred_at TEXT, kind TEXT, subject_type TEXT, subject_id TEXT, payload_json TEXT)");
+  assert.throws(() => transaction(db, () => {
+    event(db, "discovery.failed", "source", "rolled-back", { error: "timeout" });
+    throw new Error("the work failed after the event");
+  }));
+  assert.equal(lines.length, 0, "a rolled-back event is never journaled");
+  assert.equal(db.prepare("SELECT count(*) AS n FROM events").get()!["n"], 0);
+  transaction(db, () => {
+    event(db, "discovery.failed", "source", "kept", { error: "timeout" });
+    assert.equal(lines.length, 0, "not before the commit");
+  });
+  assert.equal(lines.length, 1);
+  assert.match(lines[0]!, /Reading a job source failed/);
+  event(db, "discovery.failed", "source", "outside", { error: "refused" });
+  assert.equal(lines.length, 2, "outside a transaction it is written at once");
+});

@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { defaultSettings } from "./settings.js";
 import { schema, immutableTables, pendingSubmissions, questionsTable, scopedAnswersTable, jobMatchingTables, resumeFilesTable, decisionsTable, postingPayTable, interviewsTable, boardFinderTables, suggestionRunsTable } from "./schema.js";
 import { matchKey, postingKeys } from "./matching.js";
+import { committed, rolledBack } from "./journal.js";
 
 /**
  * One schema, created whole on a new database. Pre-release databases (versions 1–5, built
@@ -16,8 +17,12 @@ export const SCHEMA_VERSION = 22;
 export function transaction<T>(db:DatabaseSync, action:()=>T): T {
   if(db.isTransaction)return action();
   db.exec("BEGIN IMMEDIATE");
-  try {const result=action();db.exec("COMMIT");return result;}
-  catch(error){db.exec("ROLLBACK");throw error;}
+  let result:T;
+  try {result=action();db.exec("COMMIT");}
+  catch(error){db.exec("ROLLBACK");rolledBack(db);throw error;}
+  // Journal lines for events in it are written only once it has committed.
+  committed(db);
+  return result;
 }
 export function openDatabase(file:string): DatabaseSync {
   const db=new DatabaseSync(file);
