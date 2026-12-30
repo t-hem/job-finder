@@ -15,7 +15,7 @@ Each script starts its own disposable data directory and loopback fixture sites;
 
 ~~~sh
 export JOBS_BROWSER_EXECUTABLE=/usr/bin/google-chrome
-for f in scaffold capture library dashboard review scheduling stage-prompts records forms submission rollout \
+for f in scaffold capture library dashboard review scheduling stage-prompts records forms email-code submission rollout \
          lever ashby greenhouse breezy teamtailor workable personio recruitee rippling; do
   node packages/jobs/acceptance/$f.mjs || echo "FAIL $f"
 done
@@ -27,6 +27,7 @@ done
 | `scheduling` | Source scheduling, run-now, pause, restart persistence. |
 | `stage-prompts` | Stage prompts are read from `packages/jobs/stage-prompts/` and listed by the API. |
 | `forms`, `submission`, `rollout` | Form filling with no submission, the send boundary, unknown outcomes and reconciliation, end to end on a fixture employer. |
+| `email-code` | A send that needs an emailed code on a page that posts by script: after the code press, an error or CAPTCHA on the same page leaves the send unconfirmed, never "nothing was sent". |
 | `lever` … `rippling` | Each ATS adapter prepares and sends a local form built to match that ATS's real layout and behaviour (cookie dialogs, React-style inputs, generated ids). Nothing contacts the ATS. |
 | `switchboard-draft` | Not part of the regular run: a private Switchboard, tmux and Pi with a scripted model. Needs `SWITCHBOARD_HOST_ENTRY` and `PI_BIN`. |
 
