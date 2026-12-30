@@ -860,3 +860,28 @@ test("two Starts of one application at once capture the posting and start tailor
   assert.equal((second as { created: boolean }).created, false, "the second gets the first one's start");
   assert.equal(db.prepare("SELECT count(*) AS n FROM events WHERE kind='application.started' AND subject_id=?").get(applicationId)!["n"], 1);
 });
+
+test("a Start with a chosen kind that waits on an automatic start left waiting for a kind starts with the chosen kind", async t => {
+  const f = fixture(t, { applications: 1 });
+  const db = f.services.db;
+  const { applicationId, jobId } = f.services.postings.ingest({ adapterId: "fixture", company: "Vague Co", title: "Chef", originalUrl: "https://vague.example/1", descriptionText: "Cooking and gardening", provenance: "browser" });
+  f.services.screening.record({ jobId, settingsRevision: 1, actor: "filter", decision: "eligible", score: 1, family: null, reasons: [] });
+  db.prepare("UPDATE applications SET state='screened' WHERE id=?").run(applicationId);
+  let captures = 0;
+  const capture = { capture: async (url: string) => {
+    captures++;
+    await new Promise(resolve => setTimeout(resolve, 50));
+    return { fetchedUrl: url, finalUrl: url, descriptionText: "Vague Co\nChef\nCooking and gardening, nothing else.", screenshot: Buffer.from("RIFF\u0000\u0000\u0000\u0000WEBPfixture"),
+      captureJson: { captureVersion: 1 }, completeness: "complete" as const };
+  } };
+  const { startApplication } = await import("../src/start.js");
+  const deps = { ...f.services, capture, config: { ...f.services.config, openRouterKey: "" } } as unknown as Parameters<typeof startApplication>[0];
+  const [automatic, yours] = await Promise.all([
+    startApplication(deps, applicationId, { by: "automatic" }),
+    startApplication(deps, applicationId, { by: "you", target: "software" }),
+  ]);
+  assert.equal(automatic.state, "needs_kind", "the automatic start has no kind to go on");
+  assert.equal(yours.state, "tailoring", "yours starts with the kind you chose");
+  assert.equal((yours as { target: string }).target, "software");
+  assert.equal(captures, 1, "the posting is captured once");
+});
