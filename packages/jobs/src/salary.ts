@@ -27,17 +27,27 @@ export type SalaryEstimate = {
 
 const HOURS_A_YEAR = 2080;
 
+// The words that set a title's level. "Associate" is entry level unless one of the lead or senior
+// words is beside it, so all three checks read these same lists. A vice president is senior, so
+// "president" counts as a lead word only when "vice" is not before it.
+const LEAD_WORDS = ["lead", "principal", "staff", "architect", "distinguished", "manager", "director", "head", "chief",
+  "(?<!vice )president", "cto", "ceo", "cfo", "coo", "cio", "ciso", "iv", "v"];
+const SENIOR_WORDS = ["senior", "sr", "iii", "vice president", "avp", "svp", "evp", "vp"];
+const wordsPattern = (words: readonly string[]) => new RegExp(` (${words.join("|")}) `);
+const LEAD = wordsPattern(LEAD_WORDS), SENIOR = wordsPattern(SENIOR_WORDS);
+// "Manager" is the one exception: an Associate Product Manager is an entry-level role.
+const ASSOCIATE_PREFIX = wordsPattern([...LEAD_WORDS.filter(word => word !== "manager"), ...SENIOR_WORDS]);
+
 export function levelOf(title: string): { level: Level; why: string } {
   const t = ` ${title.toLowerCase().replace(/[^a-z0-9+]+/g, " ")} `;
   const hit = (pattern: RegExp) => t.match(pattern)?.[1]?.trim();
   let word: string | undefined;
   if ((word = hit(/ (intern|internship|junior|jr|entry|graduate|grad|apprentice|trainee|hire to train|new grad) /))) return { level: "entry", why: `"${word}" in the title` };
-  // "Associate" is entry level on its own ("Associate Engineer", "Associate Product Manager"),
-  // but only a prefix beside a senior or executive word ("Associate Director", "Senior Associate").
-  if (/ associate /.test(t) && !/ (director|head|principal|staff|distinguished|senior|sr|vice president|avp|svp|evp|vp|chief|president|lead|architect) /.test(t))
-    return { level: "entry", why: `"associate" in the title` };
-  if ((word = hit(/ (lead|principal|staff|architect|distinguished|manager|director|head|chief|iv|v) /))) return { level: "lead", why: `"${word}" in the title` };
-  if ((word = hit(/ (senior|sr|iii|vice president|avp|svp|evp|vp) /))) return { level: "senior", why: `"${word}" in the title` };
+  // "Associate" alone is entry level ("Associate Engineer"); beside a lead or senior word it is a
+  // prefix ("Associate Director", "Senior Associate", "Associate CTO", "Business Associate III").
+  if (/ associate /.test(t) && !ASSOCIATE_PREFIX.test(t)) return { level: "entry", why: `"associate" in the title` };
+  if ((word = hit(LEAD))) return { level: "lead", why: `"${word}" in the title` };
+  if ((word = hit(SENIOR))) return { level: "senior", why: `"${word}" in the title` };
   if ((word = hit(/ (i|1) /))) return { level: "entry", why: `level "${word}" in the title` };
   return { level: "mid", why: "no seniority word in the title" };
 }

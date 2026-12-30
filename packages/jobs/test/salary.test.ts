@@ -19,10 +19,12 @@ test("seniority and kind come from the title, so a senior figure is never used f
   // "Associate" alone is entry level; beside a senior or executive word it is only a prefix.
   assert.deepEqual(["Associate Software Engineer", "Associate Product Manager", "Associate Director, AI", "Associate Vice President, Engineering", "Senior Associate, Data", "Associate Principal Engineer"].map(t => levelOf(t).level),
     ["entry", "entry", "lead", "senior", "senior", "lead"]);
-  // Any of the words the later checks know as lead or senior makes "associate" a prefix; "manager"
-  // does not, so an Associate Product Manager stays entry level.
+  // Every lead or senior word makes "associate" a prefix, except "manager": an Associate Product
+  // Manager stays entry level.
   assert.deepEqual(["Associate SVP of Engineering", "Associate Chief Technology Officer", "Associate Lead Engineer", "Associate Architect"].map(t => levelOf(t).level),
     ["senior", "lead", "lead", "lead"]);
+  assert.deepEqual(["Associate CTO", "Associate CFO, Finance", "Associate President", "President", "Business Associate III", "Administrative Associate IV", "CTO"].map(t => levelOf(t).level),
+    ["lead", "lead", "lead", "lead", "senior", "lead", "lead"]);
   assert.equal(levelOf("Senior Software Engineer").level, "senior");
   assert.equal(levelOf("Pega Lead System Architect").level, "lead");
   assert.equal(levelOf("Staff Engineer, AI").level, "lead");
