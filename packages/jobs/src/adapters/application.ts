@@ -217,6 +217,9 @@ function fillValue(field: FormField, raw: string): string | null {
   return checked === null || (field.required && checked === "false") ? null : checked;
 }
 
+/** File fields plainly asking for something other than the résumé. */
+const OTHER_FILE = /cover|letter|transcript|portfolio|writing|sample|certificat|reference|photo|headshot|picture|avatar/i;
+
 type Factory = (options?: Record<string, unknown>) => ApplicationAdapter;
 /** Fills a live form from the recorded answers, uploading the resume by its verified path. */
 async function fillLiveForm(session: FormSession, fields: FormField[], answers: Record<string, string>, resume: FileUpload): Promise<PreparedForm> {
@@ -224,9 +227,14 @@ async function fillLiveForm(session: FormSession, fields: FormField[], answers: 
   // Files first: sites that read the uploaded résumé fill fields from it, and the recorded
   // answers must be what is left in those fields, not what the site guessed.
   const ordered = [...fields.filter(field => field.type === "file"), ...fields.filter(field => field.type !== "file")];
-  // The résumé goes in the field of that name, else the file field the form labels as the résumé.
+  // The résumé goes in the field of that name, else the file field the form labels as the résumé,
+  // else the form's only file field that is plainly for something else (a cover letter, say).
+  // Several unlabelled file fields and no way to tell: the résumé is missing, never left out.
   const files = fields.filter(field => field.type === "file");
-  const resumeField = files.find(field => field.name === resume.field) ?? files.find(field => /r[ée]sum[ée]|\bcv\b/i.test(field.label));
+  const general = files.filter(field => !OTHER_FILE.test(`${field.label} ${field.name}`));
+  const resumeField = files.find(field => field.name === resume.field) ?? files.find(field => /r[ée]sum[ée]|\bcv\b/i.test(field.label))
+    ?? (general.length === 1 ? general[0] : undefined);
+  if (!resumeField && general.length > 1) intended.missing.push(...general.filter(field => !field.required).map(field => field.name));
   for (const field of ordered) {
     if (field.type === "hidden") continue;
     if (field.type === "file") {
