@@ -116,6 +116,7 @@ test("an old export or library file with a template ordered 'as-listed' still lo
   // A restore of an export from an earlier version: the whole import goes through.
   const restored = library.importAll({ ...structuredClone(START), templates: [{ id: "t2", templateId: "old", revision: 1, data: { name: "Old", sections: [bullets] } }] });
   assert.equal(restored.templates, 1);
+  assert.ok(restored.warnings.some(warning => /Template old section 1 asked for order "as-listed".*restored as "most-relevant"/.test(warning)), JSON.stringify(restored.warnings));
   assert.equal((library.templates().find(entry => entry.templateId === "old")!.data.sections[0] as { order?: string }).order, "most-relevant");
   // The career library file: synced, and the status says what to change.
   file.sync();
@@ -126,6 +127,9 @@ test("an old export or library file with a template ordered 'as-listed' still lo
   assert.equal(status.state, "synced");
   assert.ok(status.warnings.some(warning => /old section 1 asks for order "as-listed"/.test(warning)), JSON.stringify(status.warnings));
   assert.equal(library.templates().find(entry => entry.templateId === "old")!.revision, 1, "read as by relevance, it is the stored template unchanged");
+  // An edit in the app rewrites the file from the library: the warning about the old file goes.
+  file.write();
+  assert.deepEqual(file.sync().warnings, []);
   // Typed in by hand through the template editor, it is refused.
   assert.throws(() => library.addTemplate({ templateId: "new", data: { name: "New", sections: [bullets] } }), /order can only be "most-relevant"/);
 });

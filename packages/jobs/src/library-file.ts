@@ -100,7 +100,8 @@ export class LibraryFile {
     fs.writeFileSync(temporary, text, { mode: 0o600 });
     fs.renameSync(temporary, this.path);
     this.#lastHash = createHash("sha256").update(text).digest("hex");
-    this.#status = { ...this.#status, state: "synced", error: null, syncedAt: new Date(this.now()).toISOString() };
+    // The file now says exactly what the library holds, so nothing a sync warned about it stands.
+    this.#status = { ...this.#status, state: "synced", error: null, syncedAt: new Date(this.now()).toISOString(), warnings: [] };
   }
 
   /**
