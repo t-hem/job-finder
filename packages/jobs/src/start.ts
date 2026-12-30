@@ -107,7 +107,10 @@ const starting = new WeakMap<object, Map<string, Promise<StartOutcome>>>();
 /**
  * Starts an application. Only one start of an application runs at a time: a second caller (the
  * background job and your Start together) gets the first one's outcome, rather than capturing the
- * posting and asking the model a second time.
+ * posting and asking the model a second time. A caller that chose a résumé kind is not told to
+ * choose one: if the first start ended waiting for a kind, it starts again with the chosen one (the
+ * capture is fresh by then). If the first one is already tailoring, that stage stands, as for any
+ * Start after it.
  */
 export async function startApplication(deps: StartDeps, applicationId: string, input: { target?: string; by: "you" | "automatic" }, now: () => number = Date.now): Promise<StartOutcome> {
   const inFlight = starting.get(deps.db) ?? new Map<string, Promise<StartOutcome>>();
@@ -115,6 +118,7 @@ export async function startApplication(deps: StartDeps, applicationId: string, i
   const running = inFlight.get(applicationId);
   if (running) {
     const outcome = await running;
+    if (outcome.state === "needs_kind" && input.target) return startApplication(deps, applicationId, input, now);
     return outcome.state === "tailoring" ? { ...outcome, created: false } : outcome;
   }
   const start = startOnce(deps, applicationId, input, now);
