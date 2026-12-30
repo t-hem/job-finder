@@ -234,6 +234,10 @@ test("an idle session stops counting against the limit and, when enabled, is res
   assert.equal(item.agent.idle, true);
   assert.equal(item.waiting[0].kind, "agent-idle");
   assert.equal(item.needsYou, true);
+  // What needs you is counted over the whole active list, not only the page fetched.
+  const whole = (await f.api("/api/work")).body;
+  assert.ok(whole.needsYou >= 1);
+  for (const limit of [1, 2]) assert.equal((await f.api(`/api/work?limit=${limit}`)).body.needsYou, whole.needsYou, `a page of ${limit}`);
 
   f.advance(31 * 60_000);
   for (let i = 0; i < 5; i++) { await f.engine.dispatch(); f.advance(31 * 60_000); }
