@@ -15,7 +15,7 @@ import { linkText, type ExperienceGroup, type StructuredResume } from "./resume.
  * stored in `resume_files`, keyed by the SHA-256 of its bytes, so a send uploads exactly the file
  * the review was made with.
  */
-export const RESUME_LAYOUT = "pdf-6";
+export const RESUME_LAYOUT = "pdf-7";
 export const PDF_MIME = "application/pdf";
 
 const escape = (text: string): string => text.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
@@ -127,7 +127,8 @@ export function resumeHtml(resume: StructuredResume): string {
             if (item.header) body.push(entry(item.header));
             if (item.header && item.summary) body.push(`<p class="summary">${escape(item.summary)}</p>`);
           }
-          body.push("<ul>");
+          // The same entry's bullets after the kept block carry on without a gap at the seam.
+          body.push(continuing && item.header === header ? '<ul class="more">' : "<ul>");
           open = true;
           continuing = false;
           header = item.header;
