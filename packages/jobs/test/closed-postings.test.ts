@@ -69,9 +69,14 @@ test("a switched-off board does not hold a job open: only the boards still switc
   db.prepare("UPDATE sources SET enabled=0 WHERE id='s2'").run();
   scan("s1", 6); scan("s1", 8);            // s1 left it out twice since it was last seen
   assert.deepEqual(closed(), ["Role also-on-s2"]);
-  // With every board switched off, nothing here closes it (it is parked as board_off instead).
+  // With every board switched off, their last scans before that decide: s2's held it as listed.
   db.prepare("UPDATE sources SET enabled=0 WHERE id='s1'").run();
   assert.deepEqual(closed(), []);
+  // A job whose only board was switched off after its last two scans missed it is still closed.
+  job("gone-then-off", ["s3"]);
+  scan("s3", 6); scan("s3", 8);
+  db.prepare("UPDATE sources SET enabled=0 WHERE id='s3'").run();
+  assert.deepEqual(closed(), ["Role gone-then-off"]);
 });
 
 test("the closed-postings check runs once a day, at the first tick after 4am local time", (t) => {
