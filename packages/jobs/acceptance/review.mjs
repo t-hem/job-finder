@@ -128,10 +128,12 @@ try{
    const pageHandle=await (await browser.ensure()).newPage();
    const errors=[];pageHandle.on('pageerror',error=>errors.push(String(error.message)));
    await pageHandle.goto(base,{waitUntil:'load'});
-   const closed=(await api(base,`/api/work/${applicationId}`)).body.closed;
-   await pageHandle.goto(`${base}/${closed?'#/history':'#/'}`,{waitUntil:'load'});await pageHandle.reload({waitUntil:'load'});
+   const work=(await api(base,`/api/work/${applicationId}`)).body;
+   // A sent application is listed under Submitted; other closed ones under History.
+   const view=work.state==='submitted'?'submitted':work.closed?'history':'list';
+   await pageHandle.goto(`${base}/${{submitted:'#/submitted',history:'#/history',list:'#/'}[view]}`,{waitUntil:'load'});await pageHandle.reload({waitUntil:'load'});
    await until(async()=>await pageHandle.evaluate(()=>[...document.querySelectorAll('td a')].some(a=>a.textContent.includes('Engineer'))),
-     `the ${closed?'history':'list'} shows the application`).catch(async error=>{console.log(await pageHandle.evaluate(()=>document.body.innerText.slice(0,800)));throw error;});
+     `the ${view} shows the application`).catch(async error=>{console.log(await pageHandle.evaluate(()=>document.body.innerText.slice(0,800)));throw error;});
    await pageHandle.goto(`${base}/#/app/${applicationId}`,{waitUntil:'load'});
    await until(async()=>await pageHandle.evaluate(()=>document.querySelector('h1')?.textContent.includes('Engineer')&&document.body.textContent.includes('Stage history')),'the application page shows its record');
    assert.ok(await pageHandle.evaluate(()=>document.body.textContent.includes('Submitted on the employer site')||document.body.textContent.includes('submitted')),'the manual completion is visible');

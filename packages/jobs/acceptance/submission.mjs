@@ -9,6 +9,7 @@ import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {createHash} from 'node:crypto';
+import {DatabaseSync} from 'node:sqlite';
 
 const chrome=process.env.JOBS_BROWSER_EXECUTABLE;
 if(!chrome){console.log('SKIP: set JOBS_BROWSER_EXECUTABLE to run the submission acceptance');process.exit(0);}
@@ -36,7 +37,7 @@ const NATIVE=`<!doctype html><html><body><header><form action="/search" method="
 <h1>Apply</h1><form method="post" action="/native-submit" enctype="multipart/form-data">
  <label for="name">Name</label><input id="name" name="name" required>
  <label for="email">Email</label><input id="email" name="email" type="email" required>
- <label for="resume">Resume</label><input id="resume" name="resume" type="file" required accept=".txt">
+ <label for="resume">Resume</label><input id="resume" name="resume" type="file" required accept=".pdf">
  <button name="preview">Preview</button>
  <input type="submit" value="Review and submit">
 </form></body></html>`;
@@ -44,7 +45,7 @@ const page=(mode,verdict='submitted')=>`<!doctype html><html><body><h1>Apply</h1
  <label for="name">Name</label><input id="name" name="name" required>
  <label for="email">Email</label><input id="email" name="email" type="email" required>
  <label for="coverLetter">Cover letter</label><textarea id="coverLetter" name="coverLetter"></textarea>
- <label for="resume">Resume</label><input id="resume" name="resume" type="file" required accept=".txt">
+ <label for="resume">Resume</label><input id="resume" name="resume" type="file" required accept=".pdf">
  <button type="button" data-apply-action="preview">Review application</button>
  <button type="button" data-apply-action="submit">Submit application</button></form>
 <script>
@@ -99,13 +100,18 @@ try{
  const profile=library.addProfile({profileId:'primary',data:{contact:{name:'Ada'},facts:[],suggestions:[]}});
  const template=library.addTemplate({templateId:'base',data:{name:'Base',sections:[{id:'summary',title:'Summary',type:'facts',factKeys:['summary'],optional:true}]}});
  const resumeHash=new ResumeTexts(store.db).put(resumeText);
+ // What a rendered résumé stores: the PDF sent with the form is printed from it.
+ const structured=jobSnapshotId=>({jobSnapshotId,heading:{name:'Ada Lovelace',contact:[]},sections:[{id:'summary',title:'Summary',lines:['Engineer. Shipped fixtures.']}],missing:[]});
+ // The PDF each send uploads: the one stored for that résumé (made when the form is filled).
+ const sentFile=resumeId=>{const db=new DatabaseSync(path.join(dir,'jobs.sqlite'),{readOnly:true});
+  try{return db.prepare("SELECT lower(hex(f.hash)) AS hash, f.filename FROM resume_files f JOIN resume_versions v ON v.text_hash=f.text_hash WHERE v.id=? ORDER BY f.created_at LIMIT 1").get(resumeId);}finally{db.close();}};
  // One application per scenario: an application that has been sent is locked for good, so
  // every scenario that sends (or might) needs its own job, capture and selected résumé.
  const seed=name=>{
   const {jobId}=postings.ingest({adapterId:'fixture',company:'Acme',title:`Engineer (${name})`,originalUrl:`https://acme.example/${name}`,descriptionText:'Body',provenance:'browser'});
   const snapshotId=postings.recordSnapshot({jobId,purpose:'discovery',fetchedUrl:'u',finalUrl:'u',descriptionText:`Body text for ${name}`,screenshot:Buffer.from('RIFF\u0000\u0000\u0000\u0000WEBPfixture'),captureVersion:'browser:1',capture:{},completeness:'complete'}).snapshotId;
   store.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,stage_run_id,phase,source_json,selected_bullets_json,edits_json,text_hash,created_at)
-   VALUES(?,?,?,?,NULL,NULL,'render','{}','[]','{}',?,?)`).run(`resume-${name}`,snapshotId,profile.id,template.id,hashKey(resumeHash),new Date().toISOString());
+   VALUES(?,?,?,?,NULL,NULL,'render',?,'[]','{}',?,?)`).run(`resume-${name}`,snapshotId,profile.id,template.id,JSON.stringify(structured(snapshotId)),hashKey(resumeHash),new Date().toISOString());
   const id=String(store.db.prepare('SELECT id FROM applications WHERE job_id=?').get(jobId).id);
   store.db.prepare('UPDATE applications SET selected_resume_id=? WHERE id=?').run(`resume-${name}`,id);
   return id;
@@ -151,8 +157,9 @@ try{
  assert.equal(server1.submissions,1);
  assert.equal(server1.lastSubmit.fields.name,'Ada Lovelace','the send re-filled the live form from the saved answers');
  assert.equal(server1.lastSubmit.fields.coverLetter,'Letter 1');
- assert.equal(server1.lastSubmit.file.sha256,resumeHash,'the exact resume bytes were uploaded again for the send');
- assert.equal(server1.lastSubmit.file.name,`resume-${apps.first.slice(0,8)}.txt`);
+ const firstFile=sentFile('resume-first');
+ assert.equal(server1.lastSubmit.file.sha256,firstFile.hash,'the exact résumé PDF was uploaded again for the send');
+ assert.equal(server1.lastSubmit.file.name,'Ada-Lovelace-Resume.pdf');
 
  // A double click cannot send twice, and a sent application cannot be prepared again.
  const again=await submit(first.attemptId);
@@ -222,7 +229,7 @@ try{
  assert.equal(nativeSeen.native,1);
  assert.equal(nativeSeen.searches,0,'the search form elsewhere on the page was never submitted');
  assert.match(nativeSeen.lastNative,/Ada Lovelace/);
- assert.match(nativeSeen.lastNative,new RegExp(`filename="resume-${apps.native.slice(0,8)}\\.txt"`));
+ assert.match(nativeSeen.lastNative,/filename="Ada-Lovelace-Resume\.pdf"/);
 
  assert.deepEqual(fs.readdirSync(path.join(dir,'uploads')),[],'no résumé copy outlives the browser session that uploaded it');
  console.log('submission acceptance: ALL PASS');

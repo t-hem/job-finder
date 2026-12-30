@@ -31,7 +31,7 @@ const POSTING='<!doctype html><html><body><h1>Senior Support Engineer</h1><p>Acm
 const FORM=`<!doctype html><html><body><h1>Apply</h1><form id="apply">
 <label for="name">Name</label><input id="name" name="name" required>
 <label for="email">Email</label><input id="email" name="email" type="email" required>
-<label for="resume">Resume</label><input id="resume" name="resume" type="file" required accept=".txt">
+<label for="resume">Resume</label><input id="resume" name="resume" type="file" required accept=".pdf">
 <button type="button" data-apply-action="submit">Submit application</button></form>
 <script>
 document.querySelector("[data-apply-action='submit']").addEventListener('click',async()=>{
@@ -152,7 +152,8 @@ try{
  await until(async()=>(await fetch(`${base}/health`)).ok,'jobs restart');
  const afterRestart=(await api(base,`/api/applications/${nextApplicationId}/package`)).body;
  assert.equal(afterRestart.attempt.state,'unknown','a crash after the intent is unknown, never a silent retry');
- assert.equal(afterRestart.application.state,'submission_unknown');
+ assert.equal(afterRestart.application.state,'error','its outcome is unknown: an error for you to settle');
+ assert.equal(afterRestart.application.state_code,'outcome_unknown');
  assert.equal((await (await fetch(`${origin}/__counts`)).json()).submissions,1,'recovery never resent');
  const reconciled=await api(base,`/api/attempts/${second.body.attemptId}/reconcile`,{outcome:'submitted',detail:'Found the confirmation email',receiptText:'REF-2'});
  assert.equal(reconciled.body.reconciledFrom,'unknown');

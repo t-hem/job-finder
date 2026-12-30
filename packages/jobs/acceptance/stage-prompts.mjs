@@ -41,7 +41,7 @@ try{
  assert.ok(byId.assemble.tools.includes('finalize_resume'));
  assert.ok(!byId.edit.tools.includes('select_bullet'),'the edit pass cannot re-select bullets');
  assert.deepEqual(byId.answer.tools,['submit_answers']);
- assert.ok(listed.body.tools.some(t=>t.id==='select_bullet'&&t.version==='1'));
+ assert.ok(listed.body.tools.some(t=>t.id==='select_bullet'&&t.version==='2'));
  assert.equal((await api(base,'/api/personas')).status,404,'the old route is gone');
 
  // The persona directory is no longer a setting.

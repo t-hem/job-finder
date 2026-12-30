@@ -7,11 +7,10 @@
 // Build first: npm run build && JOBS_BROWSER_EXECUTABLE=<chrome> node acceptance/rippling.mjs
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { createHash } from 'node:crypto';
 
 const chrome = process.env.JOBS_BROWSER_EXECUTABLE;
 if (!chrome) { console.log('SKIP: set JOBS_BROWSER_EXECUTABLE to run the Rippling acceptance'); process.exit(0); }
-const { atsService, resumeText } = await import('./ats-support.mjs');
+const { atsService } = await import('./ats-support.mjs');
 
 const page = () => {
   const r = () => Math.random().toString(36).slice(2, 12); // names and ids differ on every load
@@ -84,7 +83,7 @@ const server = http.createServer((request, response) => {
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const origin = `http://127.0.0.1:${server.address().port}`;
-const service = await atsService({ chrome, adapterId: 'rippling', names: ['sent'], siteUrl: origin });
+const service = await atsService({ chrome, adapterId: 'rippling', names: ['sent'], siteUrl: origin, pdf: true });
 const { apps, api, bank } = service;
 const prepare = () => api(`/api/applications/${apps.sent}/prepare`, { adapterId: 'rippling', formUrl: `${origin}/acme/jobs/96601a74-e7b6-469d-8c69-6fdfd1c83bc0/apply?step=application`,
   answers: { first_name: 'Ada', email: 'ada@example.test', phone_number: '4165550100' } });
@@ -112,7 +111,7 @@ try {
   const post = posts[0];
   assert.deepEqual(post.answers, { first_name: 'Ada', email: 'ada@example.test', phone_number: '4165550100', location: 'Toronto, ON, Canada', 'eeoc.race': 'Decline to self identify' });
   assert.equal(post.phoneCode, '+1 US', 'the page\'s own phone country was left as it was');
-  assert.equal(post.resume, createHash('sha256').update(resumeText).digest('hex'));
+  assert.equal(post.resume, service.resumeFile('sent').hash, 'the résumé PDF went up: the field takes only documents');
   assert.match(await service.receipt(sent.body.receiptHash), /Thank you for applying/);
   console.log('rippling acceptance: ALL PASS');
 } finally {
