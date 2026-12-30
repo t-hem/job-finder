@@ -16,6 +16,26 @@ function verifySqlite(db:DatabaseSync):void{
   const result=db.prepare("PRAGMA integrity_check").all();
   if(result.length!==1||result[0]!["integrity_check"]!=="ok"||db.prepare("PRAGMA foreign_key_check").all().length)throw new Error("Database integrity check failed");
 }
+/** The file steps that publish a finished staging directory (a test can make any of them fail). */
+export type PublishSteps={mkdir:(dir:string)=>void;rename:(from:string,to:string)=>void;flush:(dir:string)=>void;rmdir:(dir:string)=>void};
+const realSteps:PublishSteps={mkdir:dir=>fs.mkdirSync(dir,{mode:0o700}),rename:(from,to)=>fs.renameSync(from,to),flush:flushDirectory,rmdir:dir=>fs.rmdirSync(dir)};
+/**
+ * Moves a finished staging directory to its destination: the destination is reserved (an empty
+ * directory, so nothing else takes the name), the staging directory renamed over it, and both it
+ * and its parent flushed. A failure says where things really are: before the rename the staging
+ * directory still holds the output and the reservation is released (so the same destination can be
+ * tried again); after it, the output is at the destination and only flushing it to disk failed.
+ */
+export function publishDirectory(staging:string,target:string,what:string,steps:PublishSteps=realSteps):void{
+  steps.mkdir(target);
+  try{steps.rename(staging,target);}
+  catch(error){
+    try{steps.rmdir(target);}catch{/* not ours to remove if it is no longer empty */}
+    throw new Error(`${what} incomplete; it is still in ${staging}: ${error instanceof Error?error.message:"unknown error"}`);
+  }
+  try{steps.flush(target);steps.flush(path.dirname(target));}
+  catch(error){throw new Error(`${what} written to ${target}, but flushing it to disk failed (it may not survive a power loss; check the disk, then verify it): ${error instanceof Error?error.message:"unknown error"}`);}
+}
 /** SQLite's online backup captures a consistent copy of the database. */
 export async function createBackup(db:DatabaseSync,root:string,destination:string):Promise<void>{
   const target=path.resolve(destination);
@@ -34,14 +54,11 @@ export async function createBackup(db:DatabaseSync,root:string,destination:strin
     const manifest:Manifest={formatVersion:2,schemaVersion,createdAt:new Date().toISOString(),databaseHash:digest(fs.readFileSync(database))};
     writeFlushed(path.join(staging,"manifest.json"),JSON.stringify(manifest,null,2)+"\n");
     flushDirectory(staging);
-    // No other process should choose the same unique destination; mkdir below reserves it.
-    fs.mkdirSync(target,{mode:0o700});
-    fs.renameSync(staging,target); // atomically replace our reserved empty directory
-    flushDirectory(target);flushDirectory(path.dirname(target));
   }catch(error){
     // Keep partial output for diagnosis; absence/inconsistency of manifest rejects restore.
     throw new Error(`Backup incomplete; source data unchanged. Inspect ${staging}: ${error instanceof Error?error.message:"unknown error"}`);
   }
+  publishDirectory(staging,target,"Backup");
 }
 export function restoreBackup(source:string,destination:string):void{
   const target=path.resolve(destination);if(fs.existsSync(target))throw new Error("Restore requires a new, nonexistent data directory");
@@ -69,8 +86,6 @@ export function restoreBackup(source:string,destination:string):void{
       });
     }finally{store.close();}
     flushDirectory(staging);
-    fs.mkdirSync(target,{mode:0o700});
-    fs.renameSync(staging,target); // atomically replace our reserved empty directory
-    flushDirectory(target);flushDirectory(path.dirname(target));
   }catch(error){throw new Error(`Restore incomplete; do not start this directory. Inspect ${staging}: ${error instanceof Error?error.message:"unknown error"}`);}
+  publishDirectory(staging,target,"Restore");
 }
