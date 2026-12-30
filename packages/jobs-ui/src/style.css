@@ -85,4 +85,4 @@ details.json-section > summary .summary-actions { float: right; display: inline-
 .challenge-banner form button { margin-left: 0; }
 .challenge-banner .bad-text { color: #fde68a; }
 .challenge-banner .muted { color: #fed7aa; }
-.answers .suggested { background: #eef6ff; border-left: 3px solid #2563eb; padding: 4px 8px; margin-bottom: 6px; }
+.answers .suggested { background: #172033; color: #e6e8ec; border-left: 3px solid #3b82f6; padding: 4px 8px; margin-bottom: 6px; }
