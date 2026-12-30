@@ -163,3 +163,13 @@ test("a source filtered only by country or title screens its new jobs", async (t
   const screened = (store.db.prepare("SELECT source_id FROM screening_decisions ORDER BY source_id").all() as { source_id: string }[]).map(row => row.source_id);
   assert.deepEqual(screened, ["countries", "titles"], "empty filters decide nothing");
 });
+
+test("a source naming a region its adapter cannot read is refused, not quietly read from the global board", async (t) => {
+  await import("../src/adapters/greenhouse.js");
+  await import("../src/adapters/lever.js");
+  const { sources } = fixture(t, {});
+  assert.throws(() => sources.upsert({ id: "gh-eu", adapterId: "greenhouse", sourceKey: "acme", config: { companyName: "Acme", boardId: "acme", region: "eu" } }),
+    (error: unknown) => (error as { code?: string }).code === "invalid_source" && /reads only global boards/.test(String((error as Error).message)));
+  assert.equal(sources.upsert({ id: "gh", adapterId: "greenhouse", sourceKey: "acme", config: { companyName: "Acme", boardId: "acme", region: "global" } }).id, "gh");
+  assert.equal(sources.upsert({ id: "lever-eu", adapterId: "lever", sourceKey: "acme", config: { companyName: "Acme", boardId: "acme", region: "eu" } }).id, "lever-eu", "Lever reads EU sites");
+});

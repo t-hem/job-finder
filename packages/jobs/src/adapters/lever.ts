@@ -54,6 +54,7 @@ export function normalizeLever(entry: unknown, config: SourceConfig): PostingInp
 export class LeverAdapter implements SourceAdapter {
   readonly id = "lever";
   readonly version = "1";
+  readonly regions = ["global", "eu"] as const;
   readonly capabilities = leverCapabilities;
   normalize(entry: unknown, config: SourceConfig): PostingInput { return normalizeLever(entry, config); }
   async discover(config: SourceConfig, context: SourceContext): Promise<DiscoverResult> {
