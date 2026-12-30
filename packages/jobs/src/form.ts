@@ -188,6 +188,12 @@ const READ_FORM = String.raw`(profile) => {
   // field's name or id still makes a valid selector.
   const byAttr = (attr, value) => "[" + attr + "=\"" + CSS.escape(value) + "\"]";
   function keyOf(el) {
+    // A box in a "choose all that apply" group is keyed by the group, not by its own name.
+    if (profile.checkboxGroup && el.matches("input[type='checkbox']")) {
+      const box = el.closest(profile.checkboxGroup.container), title = box && box.querySelector(profile.checkboxGroup.title);
+      const id = title && title.getAttribute("for");
+      if (id && /^[\w.:-]+$/.test(id)) return { key: id, selector: profile.checkboxGroup.container + ":has(" + profile.checkboxGroup.title + byAttr("for", id) + ") input[type='checkbox']" };
+    }
     for (const attr of profile.keys || []) {
       for (let node = el, depth = 0; node && node !== document.body && depth < 8; node = node.parentElement, depth++) {
         const value = node.getAttribute(attr);
