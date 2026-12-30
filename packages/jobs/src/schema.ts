@@ -155,6 +155,7 @@ CREATE TABLE job_aliases (
  external_id TEXT NOT NULL, original_url TEXT NOT NULL, discovered_at TEXT NOT NULL,
  UNIQUE(source_id,external_id)
 );
+CREATE INDEX job_aliases_job ON job_aliases(job_id, discovered_at);
 CREATE TABLE screenshots (
  hash BLOB PRIMARY KEY NOT NULL CHECK(typeof(hash)='blob' AND length(hash)=32),
  image BLOB NOT NULL CHECK(typeof(image)='blob' AND substr(image,1,4)=X'52494646' AND substr(image,9,4)=X'57454250'),

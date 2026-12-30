@@ -9,7 +9,7 @@ import { committed, rolledBack } from "./journal.js";
  * from the old task/agent-run model) are refused rather than migrated: start a fresh data
  * directory and re-import the library.
  */
-export const SCHEMA_VERSION = 22;
+export const SCHEMA_VERSION = 23;
 /**
  * Runs `action` atomically. Nested calls join the enclosing transaction, so composite
  * workflow steps (accept a result, open its review, queue the next stage) commit together.
@@ -107,6 +107,8 @@ export function openDatabase(file:string): DatabaseSync {
           if(!db.prepare("SELECT 1 FROM pragma_table_info('questions') WHERE name=?").get(name))db.exec(`ALTER TABLE questions ADD COLUMN ${column}`);
         }
         if(!tableExists.get("answer_suggestion_runs"))db.exec(suggestionRunsTable);
+        // Version 23: a job's listings by job (which source listed it first is asked on every poll).
+        db.exec("CREATE INDEX IF NOT EXISTS job_aliases_job ON job_aliases(job_id, discovered_at)");
         db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`);
         return;
       }

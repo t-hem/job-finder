@@ -200,6 +200,20 @@ test("another configured board listing the job is not its authority; a retitle o
   assert.equal(pairs(), 1, "a pair already asked is not asked again");
 });
 
+test("the first board keeps its authority when it reposts the job under a new id; a retitle's duplicate check uses the job's stored place", (t) => {
+  const { store } = fixture(t);
+  const postings = new Postings(store.db, () => 1_800_000_000_000);
+  const base = { sourceId: "acme", adapterId: "fixture", externalId: "9", company: "Acme", title: "Backend Engineer", originalUrl: "https://acme.example/9", descriptionText: "Long description of the backend role.", provenance: "source" as const };
+  const { jobId } = postings.ingest({ ...base, location: "New York" });
+  postings.ingest({ ...base, externalId: "10", title: "Principal Engineer" });
+  assert.equal(store.db.prepare("SELECT title FROM jobs WHERE id=?").get(jobId)!.title, "Principal Engineer", "a repost by the same board is still its listing");
+  // Berlin's opening of the next title: a retitle onto it from a poll with no place stays apart.
+  const { jobId: berlin } = postings.ingest({ adapterId: "manual", company: "Acme", title: "Staff Engineer", location: "Berlin", originalUrl: "https://elsewhere.example/2", descriptionText: base.descriptionText, provenance: "browser" });
+  postings.ingest({ ...base, externalId: "10", title: "Staff Engineer" });
+  assert.equal(store.db.prepare("SELECT count(*) AS n FROM job_matches WHERE job_id IN (?,?) AND other_job_id IN (?,?)").get(jobId, berlin, jobId, berlin)!.n, 0, "New York and Berlin are two openings");
+  assert.ok(store.db.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='job_aliases_job'").get(), "a job's listings are indexed by job");
+});
+
 test("remote is decided by the place; the description counts only when it says the role is remote", () => {
   const filters = { remote: true };
   const screen = (location: string | null, descriptionText: string) => screenJob({ title: "Software Engineer", descriptionText, location, filters }).decision;
