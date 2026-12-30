@@ -27,8 +27,12 @@ export function answerAs(bank, question, answer) {
 }
 export const resumeText = 'Ada Lovelace\nEngineer\n- Shipped fixtures\n';
 
-/** A jobs service with one application per name, each with a capture and a selected résumé. */
-export async function atsService({ chrome, adapterId, names, siteUrl, serviceDeps = {} }) {
+/**
+ * A jobs service with one application per name, each with a capture and a selected résumé.
+ * The résumé goes up as its text file, unless `pdf` is set: then, as in the running app, a PDF
+ * is printed from it with the browser (for a form whose file field takes only documents).
+ */
+export async function atsService({ chrome, adapterId, names, siteUrl, serviceDeps = {}, pdf = false }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), `jobs-${adapterId}-`));
   const store = new SettingsStore(path.join(dir, 'jobs.sqlite'));
   const postings = new Postings(store.db), library = new Library(store.db);
@@ -40,12 +44,15 @@ export async function atsService({ chrome, adapterId, names, siteUrl, serviceDep
     const { jobId } = postings.ingest({ adapterId, company: 'Acme', title: `Engineer (${name})`, originalUrl: `https://${adapterId}.example/acme/${name}`, descriptionText: 'Body', provenance: 'browser' });
     const snapshotId = postings.recordSnapshot({ jobId, purpose: 'discovery', fetchedUrl: 'u', finalUrl: 'u', descriptionText: `Body ${name}`, screenshot: Buffer.from('RIFF\u0000\u0000\u0000\u0000WEBPfixture'), captureVersion: 'browser:1', capture: {}, completeness: 'complete' }).snapshotId;
     store.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,stage_run_id,phase,source_json,selected_bullets_json,edits_json,text_hash,created_at)
-      VALUES(?,?,?,?,NULL,NULL,'render','{}','[]','{}',?,?)`).run(`resume-${name}`, snapshotId, profile.id, template.id, hashKey(resumeHash), new Date().toISOString());
+      VALUES(?,?,?,?,NULL,NULL,'render',?,'[]','{}',?,?)`).run(`resume-${name}`, snapshotId, profile.id, template.id,
+        JSON.stringify({ jobSnapshotId: snapshotId, profileRevisionId: profile.id, templateRevisionId: template.id, heading: { name: 'Ada Lovelace', contact: [] },
+          sections: [{ id: 'summary', title: 'Summary', lines: ['Engineer. Shipped fixtures.'] }], missing: [] }),
+        hashKey(resumeHash), new Date().toISOString());
     apps[name] = String(store.db.prepare('SELECT id FROM applications WHERE job_id=?').get(jobId).id);
     store.db.prepare('UPDATE applications SET selected_resume_id=? WHERE id=?').run(`resume-${name}`, apps[name]);
   }
   const browser = new SupervisedBrowser({ executablePath: chrome, ...browserPaths(dir) });
-  const config = { port: 0, token: `${adapterId}-acceptance-token`, allowedOrigins: [], allowPrivateImport: true };
+  const config = { port: 0, token: `${adapterId}-acceptance-token`, allowedOrigins: [], allowPrivateImport: true, ...(pdf ? { browserExecutablePath: chrome } : {}) };
   // These scripts check form filling, so no answering agent runs: per-company and
   // per-application questions come to "you" (answerAs), as they do without a spawner.
   const app = buildServer(config, store, dir, { browser, deps: { http: new FetchHttpClient({ allowPrivate: true }),
@@ -67,6 +74,8 @@ export async function atsService({ chrome, adapterId, names, siteUrl, serviceDep
     store, browser, apps, api, approve, bank: new QuestionBank(store.db),
     send: attemptId => api(`/api/attempts/${attemptId}/submit`, {}),
     receipt: hash => api(`/api/receipts/${hash}`).then(r => r.text),
+    /** The PDF made for an application's selected résumé (with `pdf`), as { hash, filename }. */
+    resumeFile: name => store.db.prepare("SELECT lower(hex(f.hash)) AS hash, f.filename FROM resume_files f JOIN resume_versions v ON v.text_hash=f.text_hash WHERE v.id=? ORDER BY f.created_at LIMIT 1").get(`resume-${name}`),
     async close() { await app.close().catch(() => undefined); await browser.close(); fs.rmSync(dir, { recursive: true, force: true }); },
   };
 }
