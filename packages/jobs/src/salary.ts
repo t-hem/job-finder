@@ -31,7 +31,11 @@ export function levelOf(title: string): { level: Level; why: string } {
   const t = ` ${title.toLowerCase().replace(/[^a-z0-9+]+/g, " ")} `;
   const hit = (pattern: RegExp) => t.match(pattern)?.[1]?.trim();
   let word: string | undefined;
-  if ((word = hit(/ (intern|internship|junior|jr|entry|graduate|grad|apprentice|trainee|hire to train|new grad|associate) /))) return { level: "entry", why: `"${word}" in the title` };
+  if ((word = hit(/ (intern|internship|junior|jr|entry|graduate|grad|apprentice|trainee|hire to train|new grad) /))) return { level: "entry", why: `"${word}" in the title` };
+  // "Associate" is entry level on its own ("Associate Engineer", "Associate Product Manager"),
+  // but only a prefix beside a senior or executive word ("Associate Director", "Senior Associate").
+  if (/ associate /.test(t) && !/ (director|head|principal|staff|distinguished|senior|sr|vice president|avp|vp) /.test(t))
+    return { level: "entry", why: `"associate" in the title` };
   if ((word = hit(/ (lead|principal|staff|architect|distinguished|manager|director|head|iv|v) /))) return { level: "lead", why: `"${word}" in the title` };
   if ((word = hit(/ (senior|sr|iii|vice president|avp|vp) /))) return { level: "senior", why: `"${word}" in the title` };
   if ((word = hit(/ (i|1) /))) return { level: "entry", why: `level "${word}" in the title` };
