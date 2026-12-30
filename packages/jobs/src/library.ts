@@ -220,7 +220,12 @@ export function engagementOf(entry: Partial<ExperienceEntry> & { employer: strin
     positions: entry.positions ?? [], context: entry.context ?? entry.note ?? null };
 }
 
-export function validateTemplateData(input: unknown): TemplateData {
+/**
+ * Checks a template. A bullet order other than by relevance is refused, except the "as-listed"
+ * that earlier versions accepted (and never carried out): data restored from an export or the
+ * career library file passes onOldOrder, and that order is read as "most-relevant" and reported.
+ */
+export function validateTemplateData(input: unknown, onOldOrder?: (sectionIndex: number) => void): TemplateData {
   const value = asRecord(input);
   const name = clean(value["name"], 200);
   const sections = value["sections"];
@@ -252,7 +257,8 @@ export function validateTemplateData(input: unknown): TemplateData {
         throw new AppError("invalid_template", `sections[${index}].layout must be "experience" or "projects" when given`);
       // Bullets are chosen by relevance and printed by role and date; no other order is carried out, so none is accepted.
       const order = section["order"];
-      if (order !== undefined && order !== null && order !== "most-relevant")
+      if (order === "as-listed" && onOldOrder) onOldOrder(index);
+      else if (order !== undefined && order !== null && order !== "most-relevant")
         throw new AppError("invalid_template", `sections[${index}].order can only be "most-relevant" (bullets are chosen by relevance to the posting)`);
       return { id, title, type: "bullets", limit, order: "most-relevant",
         ...(layout === "experience" || layout === "projects" ? { layout } : {}) };
@@ -400,10 +406,10 @@ export class Library {
     const row = this.db.prepare("SELECT * FROM bullet_revisions WHERE id=?").get(id) as Record<string, unknown> | undefined;
     return row ? mapBullet(row) : null;
   }
-  addTemplate(input: { templateId: string; data: unknown }): TemplateRevision {
+  addTemplate(input: { templateId: string; data: unknown }, onOldOrder?: (sectionIndex: number) => void): TemplateRevision {
     const templateId = clean(input.templateId, 100);
     if (!templateId) throw new AppError("invalid_template", "templateId is required");
-    const data = validateTemplateData(input.data);
+    const data = validateTemplateData(input.data, onOldOrder);
     return transaction(this.db, () => {
       const next = Number((this.db.prepare("SELECT max(revision) AS revision FROM template_revisions WHERE template_id=?").get(templateId) as Record<string, unknown>)["revision"] ?? 0) + 1;
       const id = randomUUID();
@@ -436,7 +442,8 @@ export class Library {
       profileMapping.set(String(item["id"] ?? ""), added.id); profiles++;
     }
     for (const entry of (Array.isArray(value["templates"]) ? value["templates"] : [])) {
-      this.addTemplate({ templateId: String(asRecord(entry)["templateId"] ?? ""), data: asRecord(entry)["data"] }); templates++;
+      // An export from an earlier version may hold the old "as-listed" order: restored as by relevance.
+      this.addTemplate({ templateId: String(asRecord(entry)["templateId"] ?? ""), data: asRecord(entry)["data"] }, () => undefined); templates++;
     }
     const grouped = new Map<string, Map<string, { revision: number; bullet: BulletInput }>>();
     for (const entry of (Array.isArray(value["bullets"]) ? value["bullets"] : [])) {

@@ -191,15 +191,18 @@ export class LibraryFile {
       bulletsByProfile.set(profileId, [...(bulletsByProfile.get(profileId) ?? []), item]);
     });
     const seenTemplates = new Set<string>();
+    const oldOrders: string[] = [];
     const templates = list(value["templates"], "templates").map((entry, index) => {
       const item = record(entry, `templates[${index}]`);
       const templateId = typeof item["templateId"] === "string" ? item["templateId"].trim() : "";
       if (!templateId) throw new AppError("invalid_library_file", `templates[${index}] needs a templateId`);
       if (seenTemplates.has(templateId)) throw new AppError("invalid_library_file", `Duplicate templateId ${templateId}`);
       seenTemplates.add(templateId);
-      return { templateId, data: validateTemplateData(item["data"]) };
+      return { templateId, data: validateTemplateData(item["data"], section => oldOrders.push(`${templateId} section ${section + 1}`)) };
     });
     const warnings: string[] = [];
+    for (const where of oldOrders)
+      warnings.push(`Template ${where} asks for order "as-listed", which is not carried out: its bullets are chosen by relevance (change it to "most-relevant" or remove it)`);
     for (const profileId of new Set(this.library.profiles().map(profile => profile.profileId))) if (!profiles.has(profileId))
       warnings.push(`The file leaves out profile ${profileId}; it is kept as it is`);
     for (const template of this.library.templates()) if (!templates.some(entry => entry.templateId === template.templateId))
