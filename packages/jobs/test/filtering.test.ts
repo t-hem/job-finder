@@ -203,14 +203,19 @@ test("another configured board listing the job is not its authority; a retitle o
 test("the first board keeps its authority when it reposts the job under a new id; a retitle's duplicate check uses the job's stored place", (t) => {
   const { store } = fixture(t);
   const postings = new Postings(store.db, () => 1_800_000_000_000);
-  const base = { sourceId: "acme", adapterId: "fixture", externalId: "9", company: "Acme", title: "Backend Engineer", originalUrl: "https://acme.example/9", descriptionText: "Long description of the backend role.", provenance: "source" as const };
+  const base = { sourceId: "acme", adapterId: "fixture", externalId: "9", company: "Acme", title: "Backend Engineer", originalUrl: "https://acme.example/9", descriptionText: "Build and run the payment services that move money for our customers, in TypeScript and Go, with on-call duties shared across the whole team.", provenance: "source" as const };
   const { jobId } = postings.ingest({ ...base, location: "New York" });
   postings.ingest({ ...base, externalId: "10", title: "Principal Engineer" });
   assert.equal(store.db.prepare("SELECT title FROM jobs WHERE id=?").get(jobId)!.title, "Principal Engineer", "a repost by the same board is still its listing");
   // Berlin's opening of the next title: a retitle onto it from a poll with no place stays apart.
   const { jobId: berlin } = postings.ingest({ adapterId: "manual", company: "Acme", title: "Staff Engineer", location: "Berlin", originalUrl: "https://elsewhere.example/2", descriptionText: base.descriptionText, provenance: "browser" });
   postings.ingest({ ...base, externalId: "10", title: "Staff Engineer" });
-  assert.equal(store.db.prepare("SELECT count(*) AS n FROM job_matches WHERE job_id IN (?,?) AND other_job_id IN (?,?)").get(jobId, berlin, jobId, berlin)!.n, 0, "New York and Berlin are two openings");
+  const asked = (a: string, b: string) => store.db.prepare("SELECT count(*) AS n FROM job_matches WHERE job_id IN (?,?) AND other_job_id IN (?,?)").get(a, b, a, b)!.n;
+  assert.equal(asked(jobId, berlin), 0, "New York and Berlin are two openings");
+  // The same text in the same city is asked: only the place kept Berlin apart.
+  const { jobId: twin } = postings.ingest({ adapterId: "manual", company: "Acme", title: "Lead Engineer", location: "New York", originalUrl: "https://elsewhere.example/3", descriptionText: base.descriptionText, provenance: "browser" });
+  postings.ingest({ ...base, externalId: "10", title: "Lead Engineer" });
+  assert.equal(asked(jobId, twin), 1, "a New York twin is put to you");
   assert.ok(store.db.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='job_aliases_job'").get(), "a job's listings are indexed by job");
 });
 
