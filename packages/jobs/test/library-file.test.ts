@@ -109,3 +109,23 @@ test("a broken file changes nothing and says why; an export with ids is read too
   assert.equal(file.sync().state, "synced");
   assert.equal(library.bullets(profile).find(bullet => bullet.bulletId === "orbit-memory")!.prose, "Orbit — Built semantic memory with consolidation.");
 });
+
+test("an old export or library file with a template ordered 'as-listed' still loads: read as by relevance, with a warning in the file's status", (t) => {
+  const { library, file, read, save } = fixture(t);
+  const bullets = { id: "experience", title: "Experience", type: "bullets", limit: 3, order: "as-listed" };
+  // A restore of an export from an earlier version: the whole import goes through.
+  const restored = library.importAll({ ...structuredClone(START), templates: [{ id: "t2", templateId: "old", revision: 1, data: { name: "Old", sections: [bullets] } }] });
+  assert.equal(restored.templates, 1);
+  assert.equal((library.templates().find(entry => entry.templateId === "old")!.data.sections[0] as { order?: string }).order, "most-relevant");
+  // The career library file: synced, and the status says what to change.
+  file.sync();
+  const edited = read();
+  edited.templates.find((entry: { templateId: string }) => entry.templateId === "old").data.sections[0].order = "as-listed";
+  save(edited);
+  const status = file.sync();
+  assert.equal(status.state, "synced");
+  assert.ok(status.warnings.some(warning => /old section 1 asks for order "as-listed"/.test(warning)), JSON.stringify(status.warnings));
+  assert.equal(library.templates().find(entry => entry.templateId === "old")!.revision, 1, "read as by relevance, it is the stored template unchanged");
+  // Typed in by hand through the template editor, it is refused.
+  assert.throws(() => library.addTemplate({ templateId: "new", data: { name: "New", sections: [bullets] } }), /order can only be "most-relevant"/);
+});
