@@ -184,6 +184,9 @@ const READ_FORM = String.raw`(profile) => {
   // A site whose names are generated afresh on each load names its own stable attributes to key by
   // (Rippling's data-testid): on the control or a wrapper holding only it, and unique on the page.
   const controlsIn = node => [...node.querySelectorAll("input, select, textarea")].filter(c => (c.getAttribute("type") || "").toLowerCase() !== "hidden");
+  // An attribute selector for a value read from the page, escaped so a quote or other character in a
+  // field's name or id still makes a valid selector.
+  const byAttr = (attr, value) => "[" + attr + "=\"" + CSS.escape(value) + "\"]";
   function keyOf(el) {
     for (const attr of profile.keys || []) {
       for (let node = el, depth = 0; node && node !== document.body && depth < 8; node = node.parentElement, depth++) {
@@ -195,13 +198,13 @@ const READ_FORM = String.raw`(profile) => {
         return { key: value.replace(/^input-/, ""), selector: node === el ? scoped : scoped + " input:not([type='hidden']), " + scoped + " select, " + scoped + " textarea" };
       }
     }
-    if (el.getAttribute("name")) return { key: el.getAttribute("name"), selector: "[name='" + el.getAttribute("name") + "']" };
+    if (el.getAttribute("name")) return { key: el.getAttribute("name"), selector: byAttr("name", el.getAttribute("name")) };
     // A site's own stable hook before an id, which React forms often generate afresh each load.
     const ui = el.getAttribute("data-ui");
     if (ui && /^[\w.-]+$/.test(ui) && document.querySelectorAll("[data-ui='" + ui + "']").length === 1) return { key: ui, selector: "[data-ui='" + ui + "']" };
-    if (el.id) return { key: el.id, selector: "[id='" + el.id + "']" };
+    if (el.id) return { key: el.id, selector: byAttr("id", el.id) };
     const path = el.closest("[data-field-path]");
-    if (path) { const p = path.getAttribute("data-field-path"); return { key: p, selector: "[data-field-path='" + p + "'] input, [data-field-path='" + p + "'] select, [data-field-path='" + p + "'] textarea" }; }
+    if (path) { const p = byAttr("data-field-path", path.getAttribute("data-field-path")); return { key: path.getAttribute("data-field-path"), selector: p + " input, " + p + " select, " + p + " textarea" }; }
     return null;
   }
   const shown = el => { const style = getComputedStyle(el); return style.display !== "none" && style.visibility !== "hidden"; };
@@ -495,8 +498,10 @@ export class PuppeteerFormSession implements FormSession {
 
   /** The field as `open` found it; a name it did not report is looked up by name. */
   #target(field: string): Target {
+    // A field read from the page carries its own escaped selector; only a name it never listed is
+    // turned into one here, and that name must be safe to put in a selector.
     const known = this.targets.get(field);
-    if (known) { safeKey(field); return known; }
+    if (known) return known;
     return { selector: nameSelector(field), type: "text", control: "input" };
   }
 

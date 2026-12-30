@@ -40,6 +40,7 @@ const formPage = (action, extra = '') => `<!doctype html><html><body><h1>Apply</
     <label><input type="checkbox" name="langs" value="fr"> French</label>
     <label><input type="checkbox" name="langs" value="es"> Spanish</label></fieldset>
   <label for="coverLetter">Cover letter</label><textarea id="coverLetter" name="coverLetter"></textarea>
+  <label for="nick">Nickname</label><input id="nick" name="nick'name">
   <label for="resume">Resume</label><input id="resume" name="resume" type="file" required accept=".pdf,.txt">
   <button type="button" data-apply-action="preview">Review application</button>
   <button type="button" data-apply-action="submit">Submit application</button>
@@ -107,7 +108,7 @@ const paths = browserPaths(dir);
 const browser = new SupervisedBrowser({ executablePath: chrome, ...paths });
 const preparation = new PreparationService({ store, db: store.db, dir, http: new FetchHttpClient({ allowPrivate: true }), now,
   createSession: () => new PuppeteerFormSession(browser) });
-const answers = { name: 'Ada Lovelace', email: 'ada@example.test', workAuth: 'Yes', coverLetter: 'Hello' };
+const answers = { name: 'Ada Lovelace', email: 'ada@example.test', workAuth: 'Yes', coverLetter: 'Hello', "nick'name": 'Ada' };
 const run = (extra = {}) => ({ applicationId, adapterId: 'fixture-form', formUrl: `${origin}/apply`, answers, settingsRevision: 1, allowPrivate: true, ...extra });
 
 try {
@@ -137,6 +138,7 @@ try {
   assert.equal(seen.fields.name, 'Ada Lovelace');
   assert.equal(seen.fields.workAuth, 'yes');
   assert.equal(seen.fields.coverLetter, 'Hello');
+  assert.equal(seen.fields["nick'name"], 'Ada', 'a field whose name has a quote in it is still found and filled');
   assert.equal(seen.fields.sponsorship, 'no', 'the radio answer came from the bank; the site gets its own value');
   assert.deepEqual(seen.fields.langs, ['en', 'es'], 'the checkbox group answer came from the bank');
   const observed = Object.fromEntries(first.manifest.filled.map(entry => [entry.field, entry.value]));
