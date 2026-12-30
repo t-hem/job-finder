@@ -38,7 +38,7 @@ test("the résumé page: heading, ruled sections, entries with their dates, bull
   assert.match(html, /<span class="place">· contracted to Acme May 2018–Dec 2019<\/span><\/div><div class="when">Jan 2018–Dec 2019<\/div>/, "a note after the dates moves left");
   assert.equal(html.match(/<div class="when">Jan 2020–Present<\/div>/g)!.length, 2, "one header per employer in the bullet section, not one per bullet");
   // A section heading is kept with its first entry and first bullet, so it never ends a page alone.
-  assert.match(html, /<section>\n<div class="keep">\n<h2>Experience &amp; Accomplishments<\/h2>\n<div class="entry">.*?\n<ul>\n<li>Cut latency 40%<\/li>\n<\/ul><\/div>\n<ul>\n<li>Wrote the scheduler<\/li>/s);
+  assert.match(html, /<section>\n<div class="keep">\n<h2>Experience &amp; Accomplishments<\/h2>\n<div class="entry">.*?\n<ul>\n<li>Cut latency 40%<\/li>\n<\/ul><\/div>\n<ul class="more">\n<li>Wrote the scheduler<\/li>/s);
   assert.ok(!/<ul>\n?<\/ul>/.test(html), "no empty list");
   assert.match(html, /<p class="summary">A note-taking engine\.<\/p><ul>|<p class="summary">A note-taking engine\.<\/p>\n<ul>/);
   assert.ok(!html.includes("Empty"), "an empty section is left out");
@@ -125,7 +125,7 @@ test("links show compactly and go to the full approved address; anything not a w
   // Same visible text, different destination: a different stored file.
   const other: StructuredResume = { ...projects, heading: { ...projects.heading, contact: ["ada@example.test", "https://github.com/Ada-Example/"] } };
   assert.notEqual(layoutKey(other), layoutKey(projects));
-  assert.equal(layoutKey({ ...resume, heading: { name: "Ada", contact: [] }, sections: [] }), "pdf-6");
+  assert.equal(layoutKey({ ...resume, heading: { name: "Ada", contact: [] }, sections: [] }), "pdf-7");
 });
 
 test("a changed link target is a new PDF even when the text is the same", async (t) => {
