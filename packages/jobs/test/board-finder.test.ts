@@ -331,3 +331,18 @@ test("a re-check that fails for a while keeps the board's earlier counts", async
   assert.equal(after.check!.postings, 3, "the earlier counts stay");
   assert.ok(after.check!.error, "the failure is noted beside them");
 });
+
+test("checking candidates you named checks every one of them, not only the first batch of 20", async (t) => {
+  const http = fakeHttp({});
+  const { store, finder } = fixture(t, http);
+  const ids: string[] = [];
+  for (let i = 0; i < 25; i++) {
+    const id = `cand-${i}`;
+    store.db.prepare(`INSERT INTO board_candidates(id,board_key,adapter_id,board_id,region,company_name,example_url,found_via_json,state,created_at,updated_at)
+      VALUES(?,?,'greenhouse',?,NULL,NULL,?,'[]','found','2027-01-01T00:00:00Z','2027-01-01T00:00:00Z')`).run(id, `greenhouse:board${i}`, `board${i}`, `https://example.test/${i}`);
+    ids.push(id);
+  }
+  const result = await finder.check({ ids });
+  assert.equal(result.checked + result.invalid + result.failed, 25);
+  assert.equal(new Set(http.calls.map(url => url.match(/board\d+/)?.[0])).size, 25, "each named board was read");
+});

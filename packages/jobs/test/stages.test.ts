@@ -319,6 +319,13 @@ test("cancelling an application cancels its stage and closes its session; the li
   const active = (await f.api("/api/work")).body;
   assert.deepEqual(active.items.map((item: { company: string }) => item.company), ["Acme 2", "Acme 0"], "most recently updated first; closed ones are history");
   assert.equal(active.counts.history, 1);
+  // With excluded jobs shown, history's count is the list's own count.
+  const was = String(f.store.db.prepare("SELECT state FROM applications WHERE id=?").get(f.applications[0]!.applicationId)!.state);
+  f.store.db.prepare("UPDATE applications SET state='excluded' WHERE id=?").run(f.applications[0]!.applicationId);
+  const withExcluded = (await f.api("/api/work?view=history&excluded=1")).body;
+  assert.equal(withExcluded.total, 2);
+  assert.equal(withExcluded.counts.history, 2);
+  f.store.db.prepare("UPDATE applications SET state=? WHERE id=?").run(was, f.applications[0]!.applicationId);
   const history = (await f.api("/api/work?view=history")).body;
   assert.equal(history.items[0].company, "Acme 1");
   assert.equal(history.items[0].stage.stage, "cancelled");

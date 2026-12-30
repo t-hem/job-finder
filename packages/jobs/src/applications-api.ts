@@ -53,7 +53,10 @@ export function preparationTarget(db: Services["store"]["db"], applicationId: st
     return rows.map(row => row.adapter_id).find(id => ids.has(id) && id !== "fixture") ?? null;
   };
   const adapterId = given.adapterId ?? applicationAdapterForUrl(formUrl) ?? fromSource();
-  if (!adapterId) throw new AppError("adapter_unknown", `No application adapter handles ${new URL(formUrl).hostname}; name one (manual hands it to you)`, 400);
+  if (!adapterId) {
+    if (!URL.canParse(formUrl)) throw new AppError("invalid_url", `The form URL is not a full web address: ${formUrl}`, 400);
+    throw new AppError("adapter_unknown", `No application adapter handles ${new URL(formUrl).hostname}; name one (manual hands it to you)`, 400);
+  }
   return { adapterId, formUrl };
 }
 

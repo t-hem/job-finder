@@ -301,7 +301,7 @@ async function workPage(view) {
   };
   const [first, settings] = await Promise.all([api(query()), api('/api/settings')]);
   let data = first;
-  const title = h('h1', {}, `${VIEW_TITLES[view]} (${view === 'history' ? data.counts.history + (state.excluded ? data.counts.excluded : 0) : data.counts[view]})`);
+  const title = h('h1', {}, `${VIEW_TITLES[view]} (${data.counts[view]})`);
   const itemsOf = () => view === 'active' && onlyNeedsYou ? data.items.filter(item => item.needsYou) : data.items;
   let items = itemsOf();
   const selected = new Set();

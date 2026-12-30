@@ -27,6 +27,7 @@ async function main():Promise<void>{
   if(!["inspect","health","backup","export-application","reconstruct"].includes(command??""))
     throw new Error("Usage: data-cli.js inspect | health | backup <new-archive-dir> | restore <archive-dir> <new-data-dir> [--read-only] | export-application <application-id> <new-export-dir> | reconstruct <export-dir>");
   if(command==="reconstruct"&&arg){const result=Records.reconstruct(arg!);console.log(JSON.stringify({verifiedScreenshots:result.verifiedScreenshots,createdAt:result.createdAt,application:result.record["application"],resumes:(result.record["resumes"] as unknown[]).length,attempts:(result.record["attempts"] as unknown[]).length,decisions:(result.record["decisions"] as unknown[]).length},null,2));return;}
+  if(command==="backup"&&!arg)throw new Error("Usage: data-cli.js backup <new-archive-dir>");
   if(command==="export-application"&&(!arg||!destination))throw new Error("Usage: data-cli.js export-application <application-id> <new-export-dir>");
   const dir=dataDirectory();
   const file=path.join(dir,"jobs.sqlite");

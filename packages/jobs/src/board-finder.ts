@@ -242,7 +242,8 @@ export class BoardFinder {
    * says does not exist is marked invalid; a temporary failure leaves it found for next time.
    */
   async check(options: { limit?: number; ids?: string[]; filters?: Filters } = {}): Promise<{ checked: number; invalid: number; failed: number; candidates: Candidate[] }> {
-    const limit = Math.min(Math.max(options.limit ?? 20, 1), 200);
+    // Candidates you named are all checked (the API takes at most 500); otherwise a batch of the oldest found.
+    const limit = options.ids?.length ? Math.min(options.ids.length, 500) : Math.min(Math.max(options.limit ?? 20, 1), 200);
     const rows = options.ids?.length
       ? options.ids.map(id => this.get(id)).filter((c): c is Candidate => c !== null && (c.state === "found" || c.state === "checked" || c.state === "invalid"))
       : (this.db.prepare(`SELECT * FROM board_candidates WHERE state='found' ORDER BY created_at, rowid LIMIT ?`).all(limit) as Record<string, unknown>[]).map(parse);
