@@ -93,3 +93,20 @@ test("a problem event recorded in a transaction is journaled when it commits, an
   event(db, "discovery.failed", "source", "outside", { error: "refused" });
   assert.equal(lines.length, 2, "outside a transaction it is written at once");
 });
+
+test("when SQLite has already rolled a transaction back by itself, its events stay unjournaled and the original error is reported", async t => {
+  t.after(() => captureJournal(null));
+  const { transaction } = await import("../src/database.js");
+  const lines = capture();
+  const db = new DatabaseSync(":memory:");
+  db.exec("CREATE TABLE events(id INTEGER PRIMARY KEY, occurred_at TEXT, kind TEXT, subject_type TEXT, subject_id TEXT, payload_json TEXT)");
+  assert.throws(() => transaction(db, () => {
+    event(db, "discovery.failed", "source", "auto-rolled-back", { error: "timeout" });
+    db.exec("ROLLBACK"); // as SQLite does on a full disk or an I/O error
+    throw new Error("disk full");
+  }), /disk full/);
+  assert.equal(db.isTransaction, false);
+  transaction(db, () => { event(db, "discovery.failed", "source", "later", { error: "refused" }); });
+  assert.equal(lines.length, 1, "only the later, committed event is journaled");
+  assert.match(lines[0]!, /later/);
+});
