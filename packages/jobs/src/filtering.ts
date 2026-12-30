@@ -109,7 +109,7 @@ export type Filters = { keywords?: string[]; titleKeywords?: string[]; excludeTi
 /** Whether any filter is set at all: only then does screening have something to decide. */
 export function hasFilters(filters: Filters | null | undefined): filters is Filters {
   return Boolean(filters && ((filters.keywords?.length ?? 0) || (filters.titleKeywords?.length ?? 0) || (filters.excludeTitleKeywords?.length ?? 0)
-    || (filters.excludeTitleUnless?.keywords.length ?? 0) || (filters.locations?.length ?? 0) || (filters.countries?.length ?? 0) || filters.remote === true));
+    || (filters.excludeTitleUnless?.keywords?.length ?? 0) || (filters.locations?.length ?? 0) || (filters.countries?.length ?? 0) || filters.remote === true));
 }
 
 /**

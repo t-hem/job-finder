@@ -209,6 +209,8 @@ async function approveWaiting(item, reason, settingsRevision) {
  * approved and ready, sends it. Returns false when it had neither. A send the service refused
  * (draft mode, a site that stops sending…) is reported as a failure, never counted as sent.
  */
+/** A send the site accepted after its attempt was already closed (as unknown, say): its outcome was not recorded. */
+const sentButNotRecorded = result => `the send finished as submitted, but the attempt was already closed as ${result.state}, so it was not recorded: confirm the outcome on the case`;
 async function advance(item, reason, settingsRevision) {
   if (await approveWaiting(item, reason, settingsRevision)) return true;
   const send = item.waiting.find(entry => entry.kind === 'send');
@@ -218,6 +220,8 @@ async function advance(item, reason, settingsRevision) {
   if (result.cancelled || result.requeued) return true;
   if (result.blocked) throw new Error(`not sent: ${result.blocked.detail}`);
   if (result.outcome && result.outcome !== 'submitted') throw new Error(`send finished as ${result.outcome}${result.detail ? `: ${result.detail}` : ''}`);
+  // The site took it, but the attempt had already been closed: nothing was recorded, so it is not counted as sent.
+  if (result.outcome === 'submitted' && result.state !== 'submitted') throw new Error(sentButNotRecorded(result));
   return true;
 }
 const stepCounts = list => ({ approve: list.filter(item => item.waiting.some(entry => entry.reviewId || entry.kind === 'application-approval')).length,
@@ -745,7 +749,9 @@ async function applicationPage(id) {
             if (result.cancelled) { toast(`Not sent: ${result.cancelled}. The case was cancelled.`); return result; }
             if (result.requeued) { toast('Not sent: the posting capture was old. It was taken again and the form is being filled again for you to approve.'); return result; }
             if (result.blocked) throw new Error(`Not sent: ${result.blocked.detail}`);
-            toast(result.outcome === 'submitted' ? 'Sent' : `Send finished: ${result.outcome ?? result.state}`, result.outcome !== 'submitted');
+            // "Sent" only when it was recorded as sent: a send the site took after its attempt was closed is not.
+            if (result.outcome === 'submitted' && result.state !== 'submitted') toast(`Not recorded: ${sentButNotRecorded(result)}.`, true);
+            else toast(result.state === 'submitted' ? 'Sent' : `Send finished: ${result.outcome ?? result.state}`, result.state !== 'submitted');
             return result;
           });
         } }, 'Send application') : entry.stageRunId ? h('a', { href: `#/stage/${entry.stageRunId}` }, 'Open stage') : null))) : null,

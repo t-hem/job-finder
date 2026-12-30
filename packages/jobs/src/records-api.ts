@@ -24,7 +24,8 @@ export function recordsRoutes(app: FastifyInstance, { db, dir, records, now }: S
     const exports = path.join(dir, "exports");
     const target = path.resolve(exports, req.body?.directory ?? `${req.params.id}-${stamp}`);
     const inside = path.relative(exports, target);
-    if (!inside || inside.startsWith("..") || path.isAbsolute(inside))
+    // A folder named "..draft" is inside; only ".." as a whole path segment leaves.
+    if (!inside || inside === ".." || inside.startsWith(".." + path.sep) || path.isAbsolute(inside))
       throw new AppError("export_outside_data", "An export is written to a folder under data/exports; give a folder name there, and copy the export out to move it", 400);
     const exported = records.exportApplication(req.params.id, target);
     event(db, "application.exported", "application", req.params.id, { directory: exported.directory, screenshots: exported.manifest.screenshots.length, recordHash: exported.manifest.recordHash }, now?.() ?? Date.now());

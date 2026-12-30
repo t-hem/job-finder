@@ -194,13 +194,16 @@ test("the export route writes only under data/exports", async (t) => {
   t.after(() => app.close());
   const exportTo = (payload: Record<string, unknown>) => app.inject({ method: "POST", url: `/api/applications/${f.applicationId}/export`, payload });
   const outside = path.join(os.tmpdir(), `jobs-records-outside-${randomUUID()}`);
-  for (const directory of [outside, "../escaped", "a/../../escaped", "."]) {
+  for (const directory of [outside, "..", "../escaped", "a/../../escaped", "."]) {
     const refused = await exportTo({ directory });
     assert.equal(refused.statusCode, 400, directory);
     assert.equal(refused.json().error.code, "export_outside_data");
   }
   assert.equal(fs.existsSync(outside), false, "nothing was written outside");
   assert.equal(fs.existsSync(path.join(f.dir, "escaped")), false);
+  const dotted = await exportTo({ directory: "..draft" });
+  assert.equal(dotted.statusCode, 200, "a folder whose name starts with two dots is still inside");
+  assert.equal(dotted.json().directory, path.join(f.dir, "exports", "..draft"));
   const named = await exportTo({ directory: "mine" });
   assert.equal(named.statusCode, 200, named.body);
   assert.equal(named.json().directory, path.join(f.dir, "exports", "mine"));
