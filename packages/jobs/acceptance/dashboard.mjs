@@ -98,10 +98,21 @@ try{
  const why=bank.add({question:'Why do you want to work here?',answerType:'textarea'}).question;
  assert.equal(why.scope,'company');
  bank.decline(why.id,{scopeKey:'acme',label:'Acme',reason:'The résumé says nothing about Acme',by:'agent'});
+ // Another company's answer, listed before Acme's under "All" but not under "Needs an answer".
+ bank.answerScoped(why.id,{scopeKey:'aardvark',label:'Aardvark',answer:'Burrows.',by:'you'});
  await desktop.reload();
  await until(async()=>desktop.evaluate(()=>[...document.querySelectorAll('.tabs button')].some(b=>b.textContent==='Needs an answer (1)')),'one waiting');
  await clickText(desktop,'.tabs button','Needs an answer (1)');
  await until(async()=>desktop.evaluate(()=>document.querySelectorAll('table.answers tbody tr').length===1&&document.body.textContent.includes('waiting on you: The résumé says nothing about Acme')),'declined answer listed');
+ // A draft typed for Acme stays in Acme's box when the tab changes, and Aardvark's answer is untouched.
+ await desktop.evaluate(()=>{const area=document.querySelector('table.answers tbody tr .scoped textarea');area.value='Draft for Acme';area.dispatchEvent(new Event('input',{bubbles:true}));});
+ await clickText(desktop,'.tabs button','All (6)');
+ const boxes=async()=>desktop.evaluate(()=>Object.fromEntries([...[...document.querySelectorAll('table.answers tbody tr')].find(r=>r.textContent.startsWith('Why do you want')).querySelectorAll('.scoped')]
+  .map(box=>[box.querySelector('strong').textContent,box.querySelector('textarea')?.value])));
+ await until(async()=>(await boxes()).Acme!==undefined,'both companies listed');
+ assert.deepEqual(await boxes(),{Aardvark:'Burrows.',Acme:'Draft for Acme'},'each draft stays in its own company\'s box');
+ await clickText(desktop,'.tabs button','Needs an answer (1)');
+ await until(async()=>desktop.evaluate(()=>document.querySelectorAll('table.answers tbody tr').length===1),'back to the one waiting');
  await desktop.evaluate(()=>{const row=document.querySelector('table.answers tbody tr');row.querySelector('.scoped textarea').value='Anvils.';
   [...row.querySelectorAll('button')].find(b=>b.textContent==='Save for this company').click();});
  await until(async()=>bank.scopedAnswer(why.id,'company','acme')?.answer==='Anvils.','company answer saved');

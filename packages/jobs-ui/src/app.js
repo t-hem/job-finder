@@ -1480,11 +1480,13 @@ async function answersPage() {
         () => answered(tr, tr.classList.contains('unanswered'))) }, 'Save'), remove];
     } else {
       const entries = answersView === 'needed' ? question.scoped.filter(waitsOnYou) : question.scoped;
-      answerCell = entries.length ? entries.map((entry, i) => {
+      answerCell = entries.length ? entries.map(entry => {
         if (question.scope === 'application' && waitsOnYou(entry)) return h('div', { class: 'scoped unanswered' },
           h('div', {}, h('strong', {}, entry.label || entry.scopeKey), ' ', h('span', { class: 'muted' }, `waiting on you: ${entry.declined}`)),
           h('a', { href: `#/app/${entry.scopeKey}` }, 'Answer it on the application\'s page'));
-        const editor = answerEditor({ ...question, id: `${question.id}-${i}`, answer: entry.answer });
+        // Keyed by the company or application, not its place in the list: the list differs between
+        // tabs and as entries stop waiting, and an unsaved draft must come back in its own box.
+        const editor = answerEditor({ ...question, id: `${question.id}-${entry.scopeKey}`, answer: entry.answer });
         const status = entry.answer !== null ? `answered by ${entry.answeredBy === 'agent' ? 'the agent' : entry.answeredBy}`
           : entry.declined !== null ? `waiting on you: ${entry.declined}` : 'waiting on the answering agent';
         const box = h('div', { class: `scoped${waitsOnYou(entry) ? ' unanswered' : ''}` },
