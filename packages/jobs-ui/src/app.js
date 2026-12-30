@@ -80,6 +80,7 @@ const routes = [
   [/^#\/activity$/, activityPage], [/^#\/answers$/, answersPage], [/^#\/settings$/, settingsPage],
 ];
 let rendering = 0;
+let renderedHash = null;
 async function render() {
   const hash = location.hash || '#/';
   for (const link of $('nav').querySelectorAll('a')) link.classList.toggle('active', link.getAttribute('href') === hash || (/^#\/(app|stage)\//.test(hash) && link.getAttribute('href') === '#/'));
@@ -89,7 +90,13 @@ async function render() {
     if (!match) continue;
     try {
       const content = await page(...match.slice(1).map(decodeURIComponent));
-      if (ticket === rendering) $('view').replaceChildren(...[content].flat(Infinity).filter(node => node !== null && node !== undefined && node !== false));
+      if (ticket === rendering) {
+        // Only on the same page: a draft belongs to the page it was typed on.
+        const kept = hash === renderedHash ? keepDrafts($('view')) : new Map();
+        $('view').replaceChildren(...[content].flat(Infinity).filter(node => node !== null && node !== undefined && node !== false));
+        restoreDrafts($('view'), kept);
+        renderedHash = hash;
+      }
     } catch (error) { if (ticket === rendering) $('view').replaceChildren(h('h1', {}, 'Error'), h('pre', {}, error.message)); }
     void refreshHeader();
     return;
@@ -1337,34 +1344,62 @@ let answersView = sessionStorage.getItem('jobs.answersView') ?? 'needed';
 const ANSWER_TYPES = ['text', 'textarea', 'select', 'radio', 'checkbox', 'checkboxes', 'email', 'tel', 'url'];
 
 /** An editor for one answer, by its type. `read()` returns the answer to save (or null for none). */
+/**
+ * Answers typed and not yet saved survive a re-render: an editor you changed is marked, and
+ * render() puts what you typed back into the editor with the same key on the new page. Saving
+ * one answer, or changing a question's scope, then never wipes what is typed in the others.
+ */
+const drafts = new WeakMap();
+function draftable(key, editor) {
+  editor.el.dataset.draft = key;
+  const mark = () => { editor.el.dataset.dirty = '1'; };
+  editor.el.addEventListener('input', mark);
+  editor.el.addEventListener('change', mark);
+  drafts.set(editor.el, editor);
+  return editor;
+}
+function keepDrafts(view) {
+  const kept = new Map();
+  for (const el of view.querySelectorAll('[data-draft][data-dirty]')) { const editor = drafts.get(el); if (editor) kept.set(el.dataset.draft, editor.read()); }
+  return kept;
+}
+function restoreDrafts(view, kept) {
+  for (const el of view.querySelectorAll('[data-draft]')) {
+    const editor = drafts.get(el);
+    if (editor && kept.has(el.dataset.draft)) { editor.write(kept.get(el.dataset.draft)); el.dataset.dirty = '1'; }
+  }
+}
 function answerEditor(question) {
+  return draftable(`q${question.id}`, plainEditor(question));
+}
+function plainEditor(question) {
   const { answerType: type, options, answer } = question;
   if (type === 'select' || (type === 'radio' && options.length > 6)) {
     const select = h('select', {}, h('option', { value: '' }, '— no answer —'), options.map(option => h('option', { value: option, selected: answer === option }, option)));
-    return { el: select, read: () => select.value || null };
+    return { el: select, read: () => select.value || null, write: value => { select.value = value ?? ''; } };
   }
   if (type === 'radio') {
     const name = `q${question.id}`;
     const inputs = options.map(option => h('input', { type: 'radio', name, value: option, checked: answer === option }));
     return { el: h('div', { class: 'options' }, options.map((option, i) => h('label', { class: 'inline' }, inputs[i], option))),
-      read: () => inputs.find(input => input.checked)?.value ?? null };
+      read: () => inputs.find(input => input.checked)?.value ?? null, write: value => { for (const input of inputs) input.checked = input.value === value; } };
   }
   if (type === 'checkboxes') {
     const chosen = Array.isArray(answer) ? answer : [];
     const inputs = options.map(option => h('input', { type: 'checkbox', value: option, checked: chosen.includes(option) }));
     return { el: h('div', { class: 'options' }, options.map((option, i) => h('label', { class: 'inline' }, inputs[i], option))),
-      read: () => inputs.filter(input => input.checked).map(input => input.value) };
+      read: () => inputs.filter(input => input.checked).map(input => input.value), write: value => { for (const input of inputs) input.checked = (value ?? []).includes(input.value); } };
   }
   if (type === 'checkbox') {
     const select = h('select', {}, h('option', { value: '' }, '— no answer —'), h('option', { value: 'true', selected: answer === 'true' }, 'Yes (checked)'), h('option', { value: 'false', selected: answer === 'false' }, 'No (unchecked)'));
-    return { el: select, read: () => select.value || null };
+    return { el: select, read: () => select.value || null, write: value => { select.value = value ?? ''; } };
   }
   if (type === 'textarea') {
     const area = h('textarea', { rows: 4, spellcheck: true }, typeof answer === 'string' ? answer : '');
-    return { el: area, read: () => area.value === '' ? null : area.value };
+    return { el: area, read: () => area.value === '' ? null : area.value, write: value => { area.value = value ?? ''; } };
   }
   const input = h('input', { type: 'text', value: typeof answer === 'string' ? answer : '' });
-  return { el: input, read: () => input.value === '' ? null : input.value };
+  return { el: input, read: () => input.value === '' ? null : input.value, write: value => { input.value = value ?? ''; } };
 }
 
 const SCOPES = [['everywhere', 'Everywhere'], ['company', 'Per company'], ['application', 'Per application']];

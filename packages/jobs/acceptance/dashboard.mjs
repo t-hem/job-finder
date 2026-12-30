@@ -68,7 +68,7 @@ try{
  await until(async()=>(await toastText(phone)).includes('Denied'),'deny');
  // A lazy pass approves the rest and says so in the record.
  await phone.goto(`${jobsUrl}/#/`);
- await until(async()=>phone.evaluate(()=>[...document.querySelectorAll('button')].some(b=>b.textContent==='Lazy pass: approve all 1 waiting')),'one left waiting');
+ await until(async()=>phone.evaluate(()=>[...document.querySelectorAll('button')].some(b=>b.textContent==='Lazy pass: approve 1')),'one left waiting');
  await clickText(phone,'button','Lazy pass');
  await until(async()=>store.db.prepare("SELECT count(*) AS n FROM review_decisions").get().n===3,'lazy pass');
  assert.equal(store.db.prepare("SELECT reason FROM review_decisions WHERE subject_id='lazy'").get().reason,'Lazy pass: approved in bulk without individual review');
@@ -88,7 +88,8 @@ try{
  await answerRow('Languages',"row.querySelector('input[value=English]').click();row.querySelector('input[value=Spanish]').click();");await saved(q.boxes.id,['English','Spanish']);
  await answerRow('Country',"const s=row.querySelector('td.answer select');s.value='Canada';");await saved(q.select.id,'Canada');
  await answerRow('I agree',"const s=row.querySelector('td.answer select');s.value='true';");await saved(q.yesNo.id,'true');
- await until(async()=>desktop.evaluate(()=>document.querySelectorAll('table.answers tbody tr').length===0&&document.body.textContent.includes('Every question has an answer')),'nothing left to answer');
+ // Saving changes only its own row: each stays in place, no longer marked as waiting.
+ await until(async()=>desktop.evaluate(()=>document.querySelectorAll('table.answers tbody tr.unanswered').length===0),'nothing left to answer');
  await until(async()=>desktop.$eval('#answer-count',e=>e.hidden),'badge clears');
  await clickText(desktop,'.tabs button','All (5)');
  await until(async()=>desktop.evaluate(()=>document.querySelectorAll('table.answers tbody tr').length===5),'all answers listed');
@@ -108,9 +109,17 @@ try{
  await until(async()=>desktop.$eval('#answer-count',e=>e.hidden),'badge clears again');
  await clickText(desktop,'.tabs button','All (6)');
  await until(async()=>desktop.evaluate(()=>document.querySelectorAll('table.answers tbody tr').length===6),'six listed');
+ // An answer typed and not yet saved in one row survives the page redrawing after another row's
+ // scope changes.
+ await desktop.evaluate(()=>{const row=[...document.querySelectorAll('table.answers tbody tr')].find(r=>r.querySelector('td').textContent.startsWith('Preferred name'));
+  const i=row.querySelector('td.answer input');i.value='Ada L. (unsaved)';i.dispatchEvent(new Event('input',{bubbles:true}));});
  await desktop.evaluate(()=>{const row=[...document.querySelectorAll('table.answers tbody tr')].find(r=>r.textContent.startsWith('Why do you want'));
   const s=row.querySelector('td select');s.value='application';s.dispatchEvent(new Event('change'));});
  await until(async()=>bank.get(why.id).scope==='application','rescoped');
+ await until(async()=>(await toastText(desktop)).includes('Scope changed'),'scope change re-rendered');
+ assert.equal(await desktop.evaluate(()=>[...document.querySelectorAll('table.answers tbody tr')].find(r=>r.querySelector('td').textContent.startsWith('Preferred name')).querySelector('td.answer input').value),
+  'Ada L. (unsaved)','the unsaved answer is still there');
+ assert.equal(bank.get(q.text.id).answer,'Ada','and nothing was saved for it');
  // A send waiting on a puzzle in the browser window shows on every page, links to its
  // application, and goes away by itself when the send stops waiting.
  let live=[{applicationId:apps.lazy,attemptId:'attempt-1',company:'Co lazy',title:'Role lazy',formUrl:'https://example.test',since:new Date().toISOString(),until:new Date(Date.now()+480000).toISOString()}];
