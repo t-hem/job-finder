@@ -16,6 +16,9 @@ test("stated pay is read from how postings word it, and company figures are not 
 test("seniority and kind come from the title, so a senior figure is never used for a non-senior role", () => {
   assert.equal(levelOf("Pega Developer").level, "mid");
   assert.equal(levelOf("Sr. Pega Developer").level, "senior");
+  // "Associate" alone is entry level; beside a senior or executive word it is only a prefix.
+  assert.deepEqual(["Associate Software Engineer", "Associate Product Manager", "Associate Director, AI", "Associate Vice President, Engineering", "Senior Associate, Data", "Associate Principal Engineer"].map(t => levelOf(t).level),
+    ["entry", "entry", "lead", "senior", "senior", "lead"]);
   assert.equal(levelOf("Senior Software Engineer").level, "senior");
   assert.equal(levelOf("Pega Lead System Architect").level, "lead");
   assert.equal(levelOf("Staff Engineer, AI").level, "lead");

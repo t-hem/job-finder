@@ -188,3 +188,10 @@ test("a Greenhouse place that only names the arrangement gets the posting's offi
   assert.equal(placeWithOffices("Hybrid", []), "Hybrid");
   assert.equal(screenJob({ title: "Software Engineer", descriptionText: "x", location: "Hybrid", filters: { countries: ["US"] } }).decision, "needs_review");
 });
+
+test("\"CA\" after a comma is Canada only when the rest of the place is plainly Canadian", async () => {
+  const { countriesIn } = await import("../src/countries.js");
+  const read = (place: string) => [...countriesIn(place)].sort().join("+");
+  assert.deepEqual(["Toronto, ON, CA", "Montréal, QC, CA", "Toronto, CA", "Rocklin, CA", "San Francisco, CA", "Ontario, CA", "Remote, CA"].map(read),
+    ["CA", "CA", "CA", "US", "US", "CA+US", "US"]);
+});

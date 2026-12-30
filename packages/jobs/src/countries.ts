@@ -40,16 +40,24 @@ export function countriesIn(location: string): Set<Country> {
   // "Americas" and "North America" take in both.
   if (/\b(the )?americas\b|\bnorth america\b/i.test(text)) { found.add("US"); found.add("CA"); }
   // A code after a comma or dash: "Austin, TX", "Toronto, ON". Uppercase only, so "or" is not Oregon.
+  let caCode = false;
   for (const match of text.matchAll(/[,\-–(]\s*([A-Z]{2})(?![A-Za-z])/g)) {
     const code = match[1]!;
-    if (code in US_STATES) found.add("US");
+    // "CA" is both California and Canada's country code ("Toronto, ON, CA"): decided below.
+    if (code === "CA") caCode = true;
+    else if (code in US_STATES) found.add("US");
     else if (code in CA_PROVINCES) found.add("CA");
   }
   // "New York", "Washington" and "Georgia" are also a city, a city and a country: a state name
   // counts, and Georgia only alongside other US signs is not worth the risk, so it is left out.
   for (const name of Object.values(US_STATES)) if (name !== "georgia" && word(text, name)) found.add("US");
+  // A province name alone is no proof for "CA": Ontario is also a city in California.
+  const canadianBeforeNames = found.has("CA");
   for (const name of Object.values(CA_PROVINCES)) if (word(text, name)) found.add("CA");
   for (const city of US_CITIES) if (word(text, city)) found.add("US");
-  for (const city of CA_CITIES) if (word(text, city)) found.add("CA");
+  let canadian = canadianBeforeNames;
+  for (const city of CA_CITIES) if (word(text, city)) { found.add("CA"); canadian = true; }
+  // Canada when everything else named is plainly Canadian; otherwise California, by far the usual case.
+  if (caCode && !(canadian && !found.has("US"))) found.add("US");
   return found;
 }
