@@ -74,7 +74,8 @@ export function workRoutes(app: FastifyInstance, services: Services): void {
     const items = rows.map(row => summary(db, engine, settings, String(row["id"])));
     const count = (clause: string) => Number((db.prepare(`SELECT count(*) AS n FROM applications a WHERE ${clause}`).get() as Row)["n"]);
     const counts = { active: count(where["active"]!), held: count("a.state='held'"), submitted: count("a.state='submitted'"),
-      history: count("a.state IN('cancelled','board_off')"), excluded: count("a.state='excluded'") };
+      // The same clause as the list, so history's count matches its items with or without excluded.
+      history: count(where["history"]!), excluded: count("a.state='excluded'") };
     return { view, counts, total, needsYou: items.filter(item => item.needsYou).length, items };
   });
 

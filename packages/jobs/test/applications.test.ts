@@ -158,4 +158,8 @@ test("a Greenhouse posting on the company's own careers page is prepared from th
     "https://job-boards.greenhouse.io/embed/job_app?for=talkco&token=5739521004");
   // A form URL given by hand is kept as it is.
   assert.equal(preparationTarget(store.db, applicationId, { formUrl: "https://www.talk.example/apply", adapterId: "greenhouse" }).formUrl, "https://www.talk.example/apply");
+  // A form URL that is not a web address, with no adapter to name, is bad input (400), not a server fault.
+  const loose = postings.ingest({ adapterId: "fixture", company: "Loose", title: "Engineer", originalUrl: "https://loose.example/1", descriptionText: "Body", provenance: "browser" });
+  const looseId = String(store.db.prepare("SELECT id FROM applications WHERE job_id=?").get(loose.jobId)!.id);
+  assert.throws(() => preparationTarget(store.db, looseId, { formUrl: "not a url at all" }), { code: "invalid_url", status: 400 });
 });
