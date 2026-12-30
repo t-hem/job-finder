@@ -86,7 +86,7 @@ export class Screening {
         detail: byYou ? "Added to the queue by you" : `Back in the queue: ${detail}`.slice(0, 500), at: Date.parse(time) });
   }
 
-  /** Screen from stored data: latest snapshot text when present, else nothing invented. */
+  /** Screen from stored data: the latest complete capture, else the source's listing, else nothing invented. */
   screenStored(jobId: string, input: { sourceId?: string | null; settingsRevision: number; actor?: string }): ScreeningResult {
     const { sourceId, result } = this.#evaluateStored(jobId, input.sourceId);
     this.record({ jobId, sourceId, settingsRevision: input.settingsRevision, actor: input.actor ?? "filter", ...result });
@@ -96,8 +96,10 @@ export class Screening {
   #evaluateStored(jobId: string, explicitSourceId?: string | null): { sourceId: string | null; result: ScreeningResult } {
     const job = this.db.prepare(`SELECT j.title,j.location,j.normalized_json FROM jobs j WHERE j.id=?`).get(jobId) as Record<string, unknown> | undefined;
     if (!job) throw new AppError("job_missing", "Job not found", 404);
-    const snapshot = this.db.prepare("SELECT description_text FROM job_snapshots WHERE job_id=? ORDER BY captured_at DESC LIMIT 1").get(jobId) as Record<string, unknown> | undefined;
-    // Without a capture, the description the source listed (as discovery screened it).
+    // Only a complete capture: a partial one's cut-off text could fail a keyword the posting has.
+    const snapshot = this.db.prepare("SELECT description_text FROM job_snapshots WHERE job_id=? AND completeness='complete' ORDER BY captured_at DESC, rowid DESC LIMIT 1").get(jobId) as Record<string, unknown> | undefined;
+    // Without one, the description the source listed (as discovery screened it); with neither,
+    // the text is empty and a keyword filter says needs review, never a mismatch.
     const listed = JSON.parse(String(job["normalized_json"] ?? "{}")) as { descriptionHtml?: string | null; descriptionText?: string | null };
     const descriptionText = snapshot ? String(snapshot["description_text"]) : listed.descriptionHtml ? htmlToText(listed.descriptionHtml) : listed.descriptionText ?? "";
     const { sourceId, filters } = this.filtersFor(jobId, explicitSourceId);

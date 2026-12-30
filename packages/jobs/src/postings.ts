@@ -176,9 +176,12 @@ export class Postings {
     const contentHash = textDigest(input.descriptionText);
     return transaction(this.db, () => {
       // Dedup within one capture method/version: a manual paste never masks a browser capture.
-      const existing = this.db.prepare(`SELECT id,lower(hex(screenshot_hash)) AS screenshot_hash,content_hash,captured_at FROM job_snapshots WHERE job_id=? AND purpose=? AND capture_version=?
+      const existing = this.db.prepare(`SELECT id,lower(hex(screenshot_hash)) AS screenshot_hash,content_hash,captured_at,completeness FROM job_snapshots WHERE job_id=? AND purpose=? AND capture_version=?
         ORDER BY captured_at DESC, rowid DESC LIMIT 1`).get(input.jobId, input.purpose, input.captureVersion);
-      if (existing && existing["content_hash"] === contentHash && this.now() - Date.parse(String(existing["captured_at"])) < SNAPSHOT_REFRESH_MS) {
+      // The same text is the same capture, unless this one is complete and the stored one is not:
+      // a partial capture never stands in for a complete one.
+      const asGood = existing?.["completeness"] === "complete" || existing?.["completeness"] === input.completeness;
+      if (existing && asGood && existing["content_hash"] === contentHash && this.now() - Date.parse(String(existing["captured_at"])) < SNAPSHOT_REFRESH_MS) {
         return { snapshotId: String(existing["id"]), contentHash, screenshotHash: str(existing, "screenshot_hash"), created: false };
       }
       const screenshotHash = input.screenshot ? this.screenshots.put(input.screenshot) : null;

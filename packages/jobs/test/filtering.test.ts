@@ -195,3 +195,18 @@ test("\"CA\" after a comma is Canada only when the rest of the place is plainly 
   assert.deepEqual(["Toronto, ON, CA", "Montréal, QC, CA", "Toronto, CA", "Rocklin, CA", "San Francisco, CA", "Ontario, CA", "Remote, CA"].map(read),
     ["CA", "CA", "CA", "US", "US", "CA+US", "US"]);
 });
+
+test("re-screening never judges a posting by a partial capture's cut-off text", (t) => {
+  const { store, screening } = fixture(t);
+  const postings = new Postings(store.db, () => 1_800_000_000_000);
+  const { jobId } = postings.ingest({ sourceId: "acme", adapterId: "fixture", externalId: "2", company: "Acme", title: "Platform Engineer", location: "Remote",
+    originalUrl: "https://acme.example/2", descriptionText: "Run our Kubernetes platform", provenance: "source" });
+  // A lazy-loaded page captured before its description arrived.
+  postings.recordSnapshot({ jobId, purpose: "discovery", fetchedUrl: "u", finalUrl: "u", descriptionText: "Platform Engineer\nLoading…",
+    captureVersion: "1", capture: {}, completeness: "partial" });
+  assert.equal(screening.screenStored(jobId, { settingsRevision: 1 }).decision, "eligible", "the source's listing is used, not the partial text");
+  postings.recordSnapshot({ jobId, purpose: "discovery", fetchedUrl: "u", finalUrl: "u", descriptionText: "Platform Engineer\nSell our product",
+    screenshot: Buffer.from("RIFF\u0000\u0000\u0000\u0000WEBPbytes"), captureVersion: "1", capture: {}, completeness: "complete" });
+  assert.equal(screening.screenStored(jobId, { settingsRevision: 1 }).decision, "excluded", "a complete capture is what counts");
+});
+
