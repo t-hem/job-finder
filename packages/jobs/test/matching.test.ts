@@ -89,6 +89,17 @@ test("the same company and title with near-identical text is flagged, never merg
   assert.equal(postings.db.prepare("SELECT count(*) AS n FROM job_matches").get()!.n, 1);
 });
 
+test("a partial capture's cut-off text never hides a duplicate", (t) => {
+  const { postings } = fixture(t);
+  const lever = postings.ingest(listing(`https://jobs.lever.co/acme/${LEVER}`, { location: "Berlin" }));
+  // Its page was captured before the description loaded.
+  postings.recordSnapshot({ jobId: lever.jobId, purpose: "discovery", fetchedUrl: "u", finalUrl: "u", descriptionText: "Site Reliability Engineer\nAcme\nLoading…",
+    captureVersion: "1", capture: {}, completeness: "partial" });
+  const ashby = postings.ingest(listing(`https://jobs.ashbyhq.com/acme/${ASHBY}`, { location: "Berlin, Germany" }));
+  const match = postings.db.prepare("SELECT job_id,other_job_id FROM job_matches").get();
+  assert.deepEqual([match?.job_id, match?.other_job_id], [ashby.jobId, lever.jobId], "compared with the listed text, the pair is asked about");
+});
+
 test("a possible duplicate waits on you, holds the send, and your decision skips one or keeps both", async (t) => {
   const { dir, store, postings } = fixture(t);
   const first = postings.ingest(listing(`https://jobs.lever.co/acme/${LEVER}`));

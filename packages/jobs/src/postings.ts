@@ -141,8 +141,9 @@ export class Postings {
    * the operator, and its application cannot be sent until they decide.
    */
   #flagPossibleDuplicates(jobId: string, input: IngestInput, time: string): void {
-    // A job's text: its latest capture, else the description its source listed.
-    const candidates = this.db.prepare(`SELECT j.id,j.location,j.canonical_url,coalesce((SELECT description_text FROM job_snapshots s WHERE s.job_id=j.id
+    // A job's text: its latest complete capture, else the description its source listed. A
+    // partial capture's cut-off text could fall under the threshold and hide a real duplicate.
+    const candidates = this.db.prepare(`SELECT j.id,j.location,j.canonical_url,coalesce((SELECT description_text FROM job_snapshots s WHERE s.job_id=j.id AND s.completeness='complete'
         ORDER BY s.captured_at DESC, s.rowid DESC LIMIT 1),json_extract(j.normalized_json,'$.descriptionHtml'),json_extract(j.normalized_json,'$.descriptionText')) AS text
       FROM jobs j WHERE j.match_key=? AND j.id<>? ORDER BY j.discovered_at DESC LIMIT 20`).all(matchKey(input.company, input.title), jobId);
     for (const candidate of candidates) {
