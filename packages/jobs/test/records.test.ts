@@ -9,6 +9,8 @@ import { Library } from "../src/library.js";
 import { Postings } from "../src/postings.js";
 import { Receipts, ResumeTexts, hashKey } from "../src/texts.js";
 import { Records } from "../src/records.js";
+import { createServices } from "../src/services.js";
+import { buildServer } from "../src/server.js";
 import { healthOf, isReadOnly, readOnlyMarker } from "../src/health.js";
 
 const NOW = 1_800_000_000_000;
@@ -170,4 +172,33 @@ test("a read-only marker is visible and creates a health note", (t) => {
   const report = healthOf(f.db, f.dir, { now: () => NOW });
   assert.equal(report.readOnly, true);
   assert.ok(report.problems.some(problem => problem.code === "read_only_archive"));
+});
+
+test("the export route writes only under data/exports", async (t) => {
+  const f = fixture(t);
+  // The server closes the store when it closes, and so does the fixture: once is enough.
+  const closeStore = f.store.close.bind(f.store);
+  let storeClosed = false;
+  f.store.close = () => { if (!storeClosed) { storeClosed = true; closeStore(); } };
+  const offline = { async get() { throw new Error("no network in this test"); } };
+  const services = createServices({ port: 7780, token: "test", allowedOrigins: [] }, f.store, f.dir, { http: offline });
+  const app = buildServer({ port: 7780, token: "test", allowedOrigins: [] }, f.store, f.dir, { services });
+  t.after(() => app.close());
+  const exportTo = (payload: Record<string, unknown>) => app.inject({ method: "POST", url: `/api/applications/${f.applicationId}/export`, payload });
+  const outside = path.join(os.tmpdir(), `jobs-records-outside-${randomUUID()}`);
+  for (const directory of [outside, "../escaped", "a/../../escaped", "."]) {
+    const refused = await exportTo({ directory });
+    assert.equal(refused.statusCode, 400, directory);
+    assert.equal(refused.json().error.code, "export_outside_data");
+  }
+  assert.equal(fs.existsSync(outside), false, "nothing was written outside");
+  assert.equal(fs.existsSync(path.join(f.dir, "escaped")), false);
+  const named = await exportTo({ directory: "mine" });
+  assert.equal(named.statusCode, 200, named.body);
+  assert.equal(named.json().directory, path.join(f.dir, "exports", "mine"));
+  const inside = await exportTo({ directory: path.join(f.dir, "exports", "absolute-inside") });
+  assert.equal(inside.statusCode, 200, "an absolute path inside data/exports is fine");
+  const stamped = await exportTo({});
+  assert.equal(stamped.statusCode, 200);
+  assert.ok(stamped.json().directory.startsWith(path.join(f.dir, "exports") + path.sep));
 });
