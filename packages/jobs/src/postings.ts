@@ -83,11 +83,12 @@ export class Postings {
         const alias = this.db.prepare("SELECT job_id FROM job_aliases WHERE source_id=? AND external_id=?").get(input.sourceId, input.externalId);
         if (alias) jobId = String(alias["job_id"]);
       }
-      // The job's own listing is the one from the source that first listed it; a board or
-      // aggregator that lists it later holds an alias too, but is not its authority.
+      // The job's own listing is any listing by the source that first listed it (under a new
+      // posting id too, as a repost); a board or aggregator that lists it later holds an alias
+      // too, but is not its authority.
       if (jobId && input.sourceId && input.externalId) {
-        const first = this.db.prepare("SELECT source_id,external_id FROM job_aliases WHERE job_id=? ORDER BY discovered_at, rowid LIMIT 1").get(jobId);
-        ownListing = first?.["source_id"] === input.sourceId && first?.["external_id"] === input.externalId;
+        const first = this.db.prepare("SELECT source_id FROM job_aliases WHERE job_id=? ORDER BY discovered_at, rowid LIMIT 1").get(jobId);
+        ownListing = first?.["source_id"] === input.sourceId;
       }
       // The same ATS posting under another address (apply page, embed, regional host): one job.
       const keys = [...new Set([input.originalUrl, canonicalUrl].flatMap(postingKeys))];
@@ -124,12 +125,14 @@ export class Postings {
           this.db.prepare(`UPDATE jobs SET location=?, normalized_json=json_set(normalized_json,'$.location',?) WHERE id=? AND location IS NOT ?`)
             .run(input.location, input.location, jobId, input.location);
         const title = input.title.trim();
-        const before = ownListing ? this.db.prepare("SELECT title,company FROM jobs WHERE id=?").get(jobId) as { title: string; company: string } : null;
+        const before = ownListing ? this.db.prepare("SELECT title,company,location FROM jobs WHERE id=?").get(jobId) as { title: string; company: string; location: string | null } : null;
         if (before && before.title !== title) {
           this.db.prepare("UPDATE jobs SET title=?, match_key=? WHERE id=?").run(title, matchKey(before.company, title), jobId);
           event(this.db, "posting.retitled", "job", jobId, { from: before.title, to: title, adapterId: input.adapterId }, this.now());
           // Under its new title it may be another listing's job: asked, as for a new job.
-          this.#flagPossibleDuplicates(jobId, { ...input, company: before.company, title }, time);
+          // The job's place as stored (this listing's, when it states one) rules a pair out as for a new job.
+          const location = input.location ?? before.location;
+          this.#flagPossibleDuplicates(jobId, { ...input, company: before.company, title, location }, time);
         }
       }
       for (const key of keys)

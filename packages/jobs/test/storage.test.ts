@@ -180,3 +180,14 @@ test("version 14 upgrades to job priorities: applications gain an empty priority
     assert.deepEqual(store.db.prepare("SELECT name FROM pragma_table_info('applications') WHERE name LIKE 'priority%' ORDER BY name").all().map(row=>row.name),["priority","priority_json"]);
   }finally{store.close();}
 });
+
+test("a version 22 database gains the index of a job's listings by job", (t) => {
+  const {root}=fixture(t),file=path.join(root,"v22.sqlite");
+  let store=new SettingsStore(file);
+  store.db.exec("DROP INDEX job_aliases_job; PRAGMA user_version=22");
+  store.close();store=new SettingsStore(file);
+  try{
+    assert.equal(store.db.prepare("PRAGMA user_version").get()!.user_version,SCHEMA_VERSION);
+    assert.ok(store.db.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='job_aliases_job'").get());
+  }finally{store.close();}
+});
