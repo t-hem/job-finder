@@ -115,19 +115,25 @@ export function resumeHtml(resume: StructuredResume): string {
     if (section.groups) {
       section.groups.forEach((entryGroup, index) => body.push(group(entryGroup, entryGroup.items.map(item => section.items![item]!.text), index === 0 ? title : "")));
     } else if (section.items?.length) {
-      body.push(title);
+      // The heading, the first entry's header and its first bullet are kept together.
+      body.push('<div class="keep">', title);
       let header: string | null | undefined;
-      let open = false;
-      section.items.forEach(item => {
+      let open = false, continuing = false;
+      section.items.forEach((item, index) => {
         if (item.header !== header || !open) {
           if (open) body.push("</ul>");
-          if (item.header) body.push(entry(item.header));
-          if (item.header && item.summary) body.push(`<p class="summary">${escape(item.summary)}</p>`);
+          // After the kept block, the same entry's bullets carry on without its header again.
+          if (!(continuing && item.header === header)) {
+            if (item.header) body.push(entry(item.header));
+            if (item.header && item.summary) body.push(`<p class="summary">${escape(item.summary)}</p>`);
+          }
           body.push("<ul>");
           open = true;
+          continuing = false;
           header = item.header;
         }
         body.push(`<li>${escape(item.text)}</li>`);
+        if (index === 0) { body.push("</ul></div>"); open = false; continuing = true; }
       });
       if (open) body.push("</ul>");
     } else if (section.skills) {
