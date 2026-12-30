@@ -7,7 +7,7 @@ import { SettingsStore } from "../src/store.js";
 import { Postings } from "../src/postings.js";
 import { Sources } from "../src/sources.js";
 import { Screening } from "../src/screening.js";
-import { classifyFamily, extractSalaryText, normalizeLocation, normalizeSalary, screenJob } from "../src/filtering.js";
+import { classifyFamily, extractSalaryText, hasFilters, normalizeLocation, normalizeSalary, screenJob, type Filters } from "../src/filtering.js";
 import "../src/adapters/fixture.js";
 
 test("location and salary normalize without inventing values or converting currency", () => {
@@ -268,3 +268,10 @@ test("re-screening never judges a posting by a partial capture's cut-off text", 
   assert.equal(screening.screenStored(jobId, { settingsRevision: 1 }).decision, "excluded", "a complete capture is what counts");
 });
 
+
+test("a title exclusion saved without keywords is no filter, never a crash", () => {
+  // Sources store their config as given: discovery and the board finder must not throw on it.
+  const malformed = { excludeTitleUnless: { unlessMentioned: ["pega"] } } as unknown as Filters;
+  assert.equal(hasFilters(malformed), false);
+  assert.equal(hasFilters({ ...malformed, remote: true } as Filters), true);
+});
