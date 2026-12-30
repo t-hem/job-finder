@@ -204,13 +204,13 @@ async function approveWaiting(item, reason, settingsRevision) {
   }
   return any;
 }
+/** A send the site accepted after its attempt was already closed (as unknown, say): its outcome was not recorded. */
+const sentButNotRecorded = result => `the send finished as submitted, but the attempt was already closed as ${result.state}, so it was not recorded: confirm the outcome on the case`;
 /**
  * Moves an application one step on: approves what waits on your approval, or, when it is
  * approved and ready, sends it. Returns false when it had neither. A send the service refused
  * (draft mode, a site that stops sending…) is reported as a failure, never counted as sent.
  */
-/** A send the site accepted after its attempt was already closed (as unknown, say): its outcome was not recorded. */
-const sentButNotRecorded = result => `the send finished as submitted, but the attempt was already closed as ${result.state}, so it was not recorded: confirm the outcome on the case`;
 async function advance(item, reason, settingsRevision) {
   if (await approveWaiting(item, reason, settingsRevision)) return true;
   const send = item.waiting.find(entry => entry.kind === 'send');
