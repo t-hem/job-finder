@@ -85,8 +85,6 @@ async function render() {
   const hash = location.hash || '#/';
   for (const link of $('nav').querySelectorAll('a')) link.classList.toggle('active', link.getAttribute('href') === hash || (/^#\/(app|stage)\//.test(hash) && link.getAttribute('href') === '#/'));
   const ticket = ++rendering;
-  const previousBlobs = pageBlobs;
-  pageBlobs = [];
   for (const [pattern, page] of routes) {
     const match = hash.match(pattern);
     if (!match) continue;
@@ -97,14 +95,16 @@ async function render() {
         const kept = hash === renderedHash ? keepDrafts($('view')) : new Map();
         $('view').replaceChildren(...[content].flat(Infinity).filter(node => node !== null && node !== undefined && node !== false));
         restoreDrafts($('view'), kept);
-        for (const url of previousBlobs) URL.revokeObjectURL(url);
         renderedHash = hash;
       }
     } catch (error) { if (ticket === rendering) $('view').replaceChildren(h('h1', {}, 'Error'), h('pre', {}, error.message)); }
+    // Only the newest redraw releases: a newer one still being built may already hold pictures.
+    if (ticket === rendering) releaseBlobs();
     void refreshHeader();
     return;
   }
   $('view').replaceChildren(h('h1', {}, 'Not found'));
+  if (ticket === rendering) releaseBlobs();
 }
 async function refreshHeader() {
   try {
@@ -814,16 +814,21 @@ function confirmationCard(record) {
  * Screenshots are shown through blob URLs; each page's are released when the next page replaces
  * it, so a long session does not keep every screenshot it ever drew.
  */
-let pageBlobs = [];
+const shownBlobs = new Map();
 let boardFinderPoll = 0;
-const pageBlob = blob => { const url = URL.createObjectURL(blob); pageBlobs.push(url); return url; };
+/** A blob URL shown in holder; released once holder is no longer on the page. */
+const pageBlob = (blob, holder) => { const url = URL.createObjectURL(blob); shownBlobs.set(url, holder); return url; };
+/** Releases the blob URLs of pictures no longer on the page: run after every redraw, however it ends. */
+function releaseBlobs() {
+  for (const [url, holder] of shownBlobs) if (!holder.isConnected) { URL.revokeObjectURL(url); shownBlobs.delete(url); }
+}
 /** Shows a stored screenshot, with a download button. */
 function screenshotView(hash, name, alt = 'Captured posting') {
   const holder = h('div', { class: 'screenshot' });
   void (async () => {
     const response = await fetch(`/api/screenshots/${hash}`);
     if (!response.ok) { holder.textContent = 'Screenshot unavailable.'; return; }
-    holder.replaceChildren(h('img', { src: pageBlob(await response.blob()), alt }));
+    holder.replaceChildren(h('img', { src: pageBlob(await response.blob(), holder), alt }));
   })();
   return [h('button', { onclick: () => void download(hash, name, 'screenshot') }, 'Download screenshot'), holder];
 }
@@ -833,7 +838,7 @@ function formImage(hash, label) {
   void (async () => {
     const response = await fetch(`/api/screenshots/${hash}`);
     if (!response.ok) { holder.textContent = `${label} unavailable.`; return; }
-    const src = pageBlob(await response.blob());
+    const src = pageBlob(await response.blob(), holder);
     holder.replaceChildren(h('a', { href: src, target: '_blank', rel: 'noopener', title: 'Open full size' }, h('img', { src, alt: label })));
   })();
   return holder;
@@ -1414,8 +1419,11 @@ function plainEditor(question) {
   return { el: input, read: () => input.value === '' ? null : input.value, write: value => { input.value = value ?? ''; } };
 }
 
-/** What the server stores as no answer: nothing typed or chosen. */
-const isEmptyAnswer = answer => answer === null || (Array.isArray(answer) && answer.length === 0);
+/**
+ * What the server stores as no answer: nothing typed or chosen in a text, choice or yes/no box.
+ * A checkbox list with nothing ticked is an answer ("none of these"), as the server keeps it.
+ */
+const isEmptyAnswer = answer => answer === null;
 
 const SCOPES = [['everywhere', 'Everywhere'], ['company', 'Per company'], ['application', 'Per application']];
 /** A scoped answer waits on you once the agent declined it (or could not be asked). */
