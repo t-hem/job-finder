@@ -44,7 +44,7 @@ async function run(after, delayMs) {
     assert.equal(posted, 1, "the site received the application");
     assert.deepEqual(result, { confirmation: null }, `${after} after a ${delayMs / 1000}s code wait: unconfirmed, never 'nothing was sent'`);
     console.log(`ok: ${after} after the code press (${delayMs / 1000}s wait) is left unconfirmed`);
-  } finally { await session.close?.().catch(() => undefined); await browser.stop?.().catch(() => undefined); server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+  } finally { await session.close().catch(() => undefined); await browser.close(); server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 }
 await run("error", 100);
 await run("challenge", 100);
