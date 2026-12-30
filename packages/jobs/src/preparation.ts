@@ -184,8 +184,8 @@ export class PreparationService {
         return { answers: found.answers, unanswered: found.unanswered.filter(need => need.required).map(need => need.field) };
       };
       const prepared = await adapter.prepare({ inspection, answers: resolved.answers, resume: upload, answerMore }, context);
-      if (prepared.missing.length) return blocked("unsupported_required_fields", `Required fields could not be filled: ${prepared.missing.join(", ")}`);
       if (prepared.resumeUnplaced?.length) return blocked("resume_unplaced", resumeUnplacedDetail(prepared.resumeUnplaced));
+      if (prepared.missing.length) return blocked("unsupported_required_fields", `Required fields could not be filled: ${prepared.missing.join(", ")}`);
       if (prepared.unanswered?.length) {
         // Not ready: the page as it was is kept with the handoff, and the form is filled again
         // (with new screenshots) once the new questions are answered.

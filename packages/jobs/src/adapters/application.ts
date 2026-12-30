@@ -237,7 +237,7 @@ export function acceptsFile(field: FormField, file: { mimeType: string; filename
 }
 /** What to say when the résumé could not be placed. */
 export function resumeUnplacedDetail(fields: string[]): string {
-  return `The résumé could not be placed: several file fields could take it (${fields.join(", ")}) and none says it is for the résumé`;
+  return `The résumé could not be placed: no single file field both is for it and takes its file type (${fields.join(", ")})`;
 }
 
 type Factory = (options?: Record<string, unknown>) => ApplicationAdapter;
@@ -253,11 +253,15 @@ async function fillLiveForm(session: FormSession, fields: FormField[], answers: 
   // Several such fields and no way to tell: the résumé is unplaced and the form is not ready,
   // never sent without it.
   const files = fields.filter(field => field.type === "file");
-  const takes = (field: FormField) => acceptsFile(field, resume);
-  const general = files.filter(field => !OTHER_FILE.test(`${field.label} ${field.name}`) && takes(field));
-  const resumeField = files.find(field => field.name === resume.field) ?? files.find(field => /r[ée]sum[ée]|\bcv\b/i.test(field.label) && takes(field))
-    ?? (general.length === 1 ? general[0] : undefined);
-  if (!resumeField && general.length > 1) intended.resumeUnplaced = general.map(field => field.name);
+  const named = (field: FormField) => field.name === resume.field;
+  const labelled = (field: FormField) => /r[ée]sum[ée]|\bcv\b/i.test(field.label);
+  // Fields that could be for the résumé: named or labelled for it, or not plainly for something else.
+  const candidates = files.filter(field => named(field) || labelled(field) || !OTHER_FILE.test(`${field.label} ${field.name}`));
+  const fitting = candidates.filter(field => acceptsFile(field, resume));
+  const resumeField = fitting.find(named) ?? fitting.find(labelled) ?? (fitting.length === 1 ? fitting[0] : undefined);
+  // A form with somewhere for the résumé but no one place it fits (none takes its type, or
+  // several could) is not ready; only a form whose file fields are all for other things passes.
+  if (!resumeField && candidates.length) intended.resumeUnplaced = candidates.map(field => field.name);
   for (const field of ordered) {
     if (field.type === "hidden") continue;
     if (field.type === "file") {
@@ -265,7 +269,7 @@ async function fillLiveForm(session: FormSession, fields: FormField[], answers: 
         if (!resume.localPath) { intended.missing.push(field.name); continue; }
         await session.uploadFile(field.name, resume.localPath);
         intended.uploads.push({ ...resume, field: field.name });
-      } else if (field.required) intended.missing.push(field.name);
+      } else if (field.required && !intended.resumeUnplaced?.includes(field.name)) intended.missing.push(field.name);
       continue;
     }
     const raw = answers[field.name];
@@ -339,8 +343,8 @@ export class BrowserFormAdapter implements ApplicationAdapter {
     if (opened.captcha) throw new SourceError("submit_blocked", "The site now presents a CAPTCHA; nothing was sent", false);
     if (opened.automationForbidden) throw new SourceError("submit_blocked", "The site now forbids automation; nothing was sent", false);
     const intended = await fillLiveForm(session, opened.fields, input.answers, input.resume);
-    if (intended.missing.length) throw new SourceError("unsupported_required_fields", `Required fields could not be filled: ${intended.missing.join(", ")}`, false);
     if (intended.resumeUnplaced?.length) throw new SourceError("resume_unplaced", `${resumeUnplacedDetail(intended.resumeUnplaced)}; nothing was sent`, false);
+    if (intended.missing.length) throw new SourceError("unsupported_required_fields", `Required fields could not be filled: ${intended.missing.join(", ")}`, false);
     // Questions an answer reveals are filled from the approved answers too; one without an answer stops the send.
     for (let round = 0; round < 4 && session.newFields; round++) {
       const fresh = (await session.newFields().catch(() => [])).filter(field => field.type !== "hidden" && field.type !== "file");

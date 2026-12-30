@@ -140,6 +140,21 @@ test("a file field whose accept list refuses the résumé's type never takes it"
   const session = new FakeSession();
   const prepared = await adapter.prepare({ inspection: { formUrl: "u", finalUrl: "u", fields: [name, upload], captcha: false, automationForbidden: false }, answers: { name: "Ada" }, resume: file }, context(session));
   assert.deepEqual(session.uploads, [], "a text résumé is not put in an images-only field");
-  assert.deepEqual(prepared.missing, ["upload"], "the required field it cannot fill is missing");
+  assert.deepEqual([prepared.missing, prepared.resumeUnplaced], [[], ["upload"]], "the résumé is unplaced, said plainly");
   assert.equal(session.previews, 0);
+
+  const prepare = async (files: FormField[]) => {
+    const s2 = new FakeSession();
+    const out = await adapter.prepare({ inspection: { formUrl: "u", finalUrl: "u", fields: [name, ...files], captcha: false, automationForbidden: false }, answers: { name: "Ada" }, resume: file }, context(s2));
+    return { out, s2 };
+  };
+  // A lone optional slot that refuses the résumé's type: not ready, not silently sent without it.
+  const pdfOnly = await prepare([{ name: "attachments", label: "Attachments", type: "file", required: false, accept: ["application/pdf"] }]);
+  assert.deepEqual([pdfOnly.out.resumeUnplaced, pdfOnly.s2.uploads, pdfOnly.s2.previews], [["attachments"], [], 0]);
+  // A required candidate among several: the plain reason, not "required fields could not be filled".
+  const several = await prepare([{ name: "a", label: "Attachments", type: "file", required: true }, { name: "b", label: "Other", type: "file", required: false }]);
+  assert.deepEqual([several.out.missing, several.out.resumeUnplaced], [[], ["a", "b"]]);
+  // A field named for the résumé that refuses its type does not take it; a fitting general field does.
+  const named = await prepare([{ name: "resume", label: "Resume", type: "file", required: true, accept: ["application/pdf"] }, { name: "extra", label: "Attachments", type: "file", required: false }]);
+  assert.deepEqual([named.s2.uploads, named.out.resumeUnplaced], [[["extra", "/tmp/resume-1.txt"]], undefined]);
 });
