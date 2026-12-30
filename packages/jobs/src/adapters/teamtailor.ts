@@ -81,6 +81,9 @@ export class TeamtailorAdapter implements SourceAdapter {
     const site = teamtailorSite(config.boardId ?? "");
     const checkpoint = record(context.checkpoint);
     let page = typeof checkpoint["page"] === "number" && checkpoint["page"] >= 1 ? Math.floor(checkpoint["page"]) : 1;
+    // How many items of that page an earlier run already took: the feed pages by a fixed size,
+    // so a run that stopped at the cap partway through a page resumes inside it.
+    let skip = typeof checkpoint["skip"] === "number" && checkpoint["skip"] >= 0 ? Math.floor(checkpoint["skip"]) : 0;
     const postings: PostingInput[] = [];
     for (let pages = 0; pages < MAX_PAGES; pages++, page++) {
       const response = await context.http.get(`${site}/jobs.json?page=${page}`, { accept: "application/feed+json, application/json" });
@@ -92,7 +95,13 @@ export class TeamtailorAdapter implements SourceAdapter {
       const items = record(parsed)["items"];
       if (!Array.isArray(items)) throw new SourceError("malformed_response", "Teamtailor feed has no items list", false);
       if (!items.length) return { postings, checkpoint: null, complete: true };
-      postings.push(...items.map(item => normalizeTeamtailor(item, config)));
+      const rest = items.slice(skip);
+      const room = context.cap && context.cap > 0 ? context.cap - postings.length : rest.length;
+      const taken = rest.slice(0, room);
+      postings.push(...taken.map(item => normalizeTeamtailor(item, config)));
+      // Never more than the cap: what is left of this page is where the next run starts.
+      if (taken.length < rest.length) return { postings, checkpoint: { page, skip: skip + taken.length }, complete: false };
+      skip = 0;
       if (context.cap && context.cap > 0 && postings.length >= context.cap) return { postings, checkpoint: { page: page + 1 }, complete: false };
     }
     return { postings, checkpoint: { page }, complete: false };

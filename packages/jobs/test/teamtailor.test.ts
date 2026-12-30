@@ -40,6 +40,19 @@ test("Teamtailor discovery stops at the cap and resumes from the next page", asy
   assert.equal(seen[0], "https://acme.teamtailor.com/jobs.json?page=2");
 });
 
+test("Teamtailor discovery never returns more than the cap and resumes inside a page it stopped in", async () => {
+  const adapter = createSourceAdapter("teamtailor");
+  // Three items a page, a cap of 5: page 1 whole, two of page 2, and the third of page 2 next time.
+  const pages: Record<string, number[]> = { "1": [1, 2, 3], "2": [4, 5, 6], "3": [] };
+  const http = { async get(url: string) { return reply({ items: pages[new URL(url).searchParams.get("page")!]!.map(item) }); } };
+  const first = await adapter.discover(config, { cap: 5, http });
+  assert.equal(first.postings.length, 5, "never more than the cap");
+  assert.deepEqual(first.checkpoint, { page: 2, skip: 2 });
+  const second = await adapter.discover(config, { cap: 5, checkpoint: first.checkpoint, http });
+  assert.deepEqual(second.postings.map(posting => posting.externalId), ["884806"], "the rest of page 2, nothing skipped or taken twice");
+  assert.equal(second.complete, true);
+});
+
 test("a Teamtailor career site is its name or its own domain", async () => {
   assert.equal(teamtailorSite("acme"), "https://acme.teamtailor.com");
   assert.equal(teamtailorSite("https://careers.acme.example/jobs"), "https://careers.acme.example");
