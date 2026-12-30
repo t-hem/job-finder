@@ -39,11 +39,6 @@ async function main():Promise<void>{
     }finally{db.close();}
     return;
   }
-  if(command==="backup"&&arg){
-    // Record the backup in the same archive, so health can state when it last happened.
-    const writable=new DatabaseSync(file);
-    try{event(writable,"archive.backup","database","main",{destination:path.resolve(arg)});}finally{writable.close();}
-  }
   const db=new DatabaseSync(file,{readOnly:true});
   try{
     if(Number(db.prepare("PRAGMA user_version").get()!["user_version"])!==SCHEMA_VERSION)throw new Error("Unsupported schema for data command; use the matching app version or migrate through normal startup");
@@ -53,5 +48,11 @@ async function main():Promise<void>{
     }else if(command==="health"){const report=healthOf(db,dir);console.log(JSON.stringify(report,null,2));if(report.status==="failed")process.exitCode=1;}
     else{await createBackup(db,dir,arg!);console.log("Consistent database backup complete; bootstrap secrets excluded.");}
   }finally{db.close();}
+  if(command==="backup"){
+    // Recorded only once the archive is complete, so health never reports a backup that failed.
+    // The record lives in the live database; the archive itself does not hold it.
+    const writable=new DatabaseSync(file);
+    try{event(writable,"archive.backup","database","main",{destination:path.resolve(arg!)});}finally{writable.close();}
+  }
 }
 main().catch(error=>{console.error(error instanceof Error?error.message:"Data operation failed");process.exitCode=1;});

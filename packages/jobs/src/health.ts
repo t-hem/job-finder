@@ -7,7 +7,7 @@ export type Problem = { code: string; severity: "info" | "warn" | "error"; detai
 export type Health = { status: "ok" | "degraded" | "failed"; checkedAt: string; dataDirectory: string; readOnly: boolean;
   database: { file: string; bytes: number; walBytes: number; integrity: string[]; foreignKeyViolations: number; schemaVersion: number };
   disk: { freeBytes: number; totalBytes: number; minimumFreeBytes: number };
-  stages: { counts: Record<string, number>; unconfirmedSubmissions: number };
+  stages: { counts: Record<string, number>; unconfirmedSubmissions: number; inFlightSubmissions: number };
   retention: { policy: "retain-all"; pruned: 0; counts: Record<string, number>; oldestEventAt: string | null; newestEventAt: string | null };
   backup: { lastBackupAt: string | null; archiveEvents: number };
   problems: Problem[] };
@@ -62,6 +62,11 @@ export function healthOf(db: DatabaseSync, dir: string, options: { now?: () => n
   const unconfirmedSubmissions = count(db, "SELECT count(*) AS n FROM application_attempts WHERE state='unknown'");
   if (unconfirmedSubmissions) problems.push({ code: "submission_unconfirmed", severity: "warn",
     detail: `${unconfirmedSubmissions} submission(s) await operator reconciliation; nothing is retried automatically` });
+  // Being sent right now, or left by a service that stopped mid-send (as in a restored copy):
+  // the next start marks those unknown and asks you to reconcile them.
+  const inFlightSubmissions = count(db, "SELECT count(*) AS n FROM application_attempts WHERE state='submitting'");
+  if (inFlightSubmissions) problems.push({ code: "submission_in_flight", severity: "warn",
+    detail: `${inFlightSubmissions} submission(s) were started and not finished: being sent now, or interrupted (marked unknown for reconciliation on the next start)` });
 
   const archiveEvents = count(db, "SELECT count(*) AS n FROM events WHERE kind='archive.backup'");
   const lastBackup = db.prepare("SELECT occurred_at FROM events WHERE kind='archive.backup' ORDER BY id DESC LIMIT 1").get() as Record<string, unknown> | undefined;
@@ -85,7 +90,7 @@ export function healthOf(db: DatabaseSync, dir: string, options: { now?: () => n
     database: { file: databaseFile, bytes: sizeOf(databaseFile), walBytes: sizeOf(`${databaseFile}-wal`) + sizeOf(`${databaseFile}-shm`),
       integrity, foreignKeyViolations, schemaVersion: Number((db.prepare("PRAGMA user_version").get() as Record<string, unknown>)["user_version"]) },
     disk: { freeBytes, totalBytes, minimumFreeBytes },
-    stages: { counts: stageCounts, unconfirmedSubmissions },
+    stages: { counts: stageCounts, unconfirmedSubmissions, inFlightSubmissions },
     retention: { policy: "retain-all", pruned: 0, counts: retentionCounts,
       oldestEventAt: oldestEvent ? String(oldestEvent["occurred_at"]) : null, newestEventAt: newestEvent ? String(newestEvent["occurred_at"]) : null },
     backup: { lastBackupAt, archiveEvents },
