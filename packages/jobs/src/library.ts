@@ -435,6 +435,7 @@ export class Library {
     if (value["schemaVersion"] !== 1) throw new AppError("invalid_import", "Unsupported library export version");
     let profiles = 0, bulletCount = 0, templates = 0;
     const profileMapping = new Map<string, string>();
+    const oldOrders: string[] = [];
     for (const entry of (Array.isArray(value["profiles"]) ? value["profiles"] : [])) {
       const item = asRecord(entry);
       // The import states the bullet set explicitly, so nothing is carried from a local revision.
@@ -442,8 +443,9 @@ export class Library {
       profileMapping.set(String(item["id"] ?? ""), added.id); profiles++;
     }
     for (const entry of (Array.isArray(value["templates"]) ? value["templates"] : [])) {
-      // An export from an earlier version may hold the old "as-listed" order: restored as by relevance.
-      this.addTemplate({ templateId: String(asRecord(entry)["templateId"] ?? ""), data: asRecord(entry)["data"] }, () => undefined); templates++;
+      // An export from an earlier version may hold the old "as-listed" order: restored as by relevance, and said.
+      const templateId = String(asRecord(entry)["templateId"] ?? "");
+      this.addTemplate({ templateId, data: asRecord(entry)["data"] }, section => oldOrders.push(`Template ${templateId} section ${section + 1} asked for order "as-listed", which was never carried out; it is restored as "most-relevant"`)); templates++;
     }
     const grouped = new Map<string, Map<string, { revision: number; bullet: BulletInput }>>();
     for (const entry of (Array.isArray(value["bullets"]) ? value["bullets"] : [])) {
@@ -462,7 +464,8 @@ export class Library {
       catch (error) { throw error instanceof AppError ? new AppError("invalid_import", error.message) : error; }
       bulletCount += list.size;
     }
-    return { profiles, bullets: bulletCount, templates, ...this.summary() };
+    const summary = this.summary();
+    return { profiles, bullets: bulletCount, templates, ...summary, warnings: [...oldOrders, ...summary.warnings] };
   }
 
   /** Each current template's target, and per target how many current bullets are usable. */
