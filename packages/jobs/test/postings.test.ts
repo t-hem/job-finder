@@ -133,3 +133,18 @@ test("snapshot evidence cannot be edited or deleted after the fact", (t) => {
   assert.throws(() => store.db.prepare("INSERT INTO screenshots(hash,image,created_at) VALUES(?,?,?)").run(Buffer.alloc(32), Buffer.from("\x89PNG"), "now"), /CHECK/);
   assert.throws(() => store.db.prepare("INSERT INTO screenshots(hash,image,created_at) VALUES(?,?,?)").run(Buffer.alloc(31), Buffer.from("RIFF\u0000\u0000\u0000\u0000WEBPx"), "now"), /CHECK/);
 });
+
+test("a complete capture is kept even when a partial one with the same text came first", (t) => {
+  const { postings } = fixture(t);
+  const { jobId } = postings.ingest({ adapterId: "fixture", company: "Acme", title: "Analyst", descriptionText: "v1", provenance: "browser", originalUrl: "https://example.com/jobs/10" });
+  const image = Buffer.from("RIFF\u0000\u0000\u0000\u0000WEBPbytes");
+  const snap = (completeness: "partial" | "complete") => postings.recordSnapshot({ jobId, purpose: "discovery", fetchedUrl: "u", finalUrl: "u", descriptionText: "Analyst role text",
+    screenshot: image, captureVersion: "1", capture: {}, completeness });
+  const partial = snap("partial");
+  const complete = snap("complete");
+  assert.equal(complete.created, true, "the complete capture is stored, not masked by the partial one");
+  assert.notEqual(complete.snapshotId, partial.snapshotId);
+  const again = snap("partial");
+  assert.deepEqual([again.created, again.snapshotId], [false, complete.snapshotId], "a later partial capture of the same text is the complete one");
+});
+
