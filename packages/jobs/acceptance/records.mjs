@@ -102,9 +102,11 @@ try{
  assert.equal(record.snapshots[0].description_text,'Posting body text');
 
  // Export it, then reconstruct it offline with no service and no database.
- const exportDir=path.join(root,'export-1');
- const exported=await api(base,`/api/applications/${applicationId}/export`,{directory:exportDir});
+ const exported=await api(base,`/api/applications/${applicationId}/export`,{directory:'export-1'});
  assert.equal(exported.status,200,JSON.stringify(exported.body));
+ const exportDir=exported.body.directory;
+ assert.equal(exportDir,path.join(dir,'exports','export-1'),'a named export lands under data/exports');
+ assert.equal((await api(base,`/api/applications/${applicationId}/export`,{directory:path.join(root,'elsewhere')})).status,400,'an export outside the data directory is refused');
  assert.equal(exported.body.screenshots,1,'the posting screenshot comes out of the database');
  const reconstructed=spawnSync(process.execPath,[path.join(here,'../dist/data-cli.js'),'reconstruct',exportDir],{encoding:'utf8'});
  assert.equal(reconstructed.status,0,reconstructed.stderr);
@@ -123,8 +125,7 @@ try{
  }
  const recordAfter=(await api(base,`/api/applications/${applicationId}/record`)).body;
  assert.deepEqual(recordAfter.resumes.map(r=>r.profile_revision_id),record.resumes.map(r=>r.profile_revision_id),'history stays pinned to the revision it was built from');
- const secondExport=path.join(root,'export-2');
- await api(base,`/api/applications/${applicationId}/export`,{directory:secondExport});
+ const secondExport=(await api(base,`/api/applications/${applicationId}/export`,{directory:'export-2'})).body.directory;
  assert.equal(JSON.parse(fs.readFileSync(path.join(secondExport,'record.json'),'utf8')).resumes[1].profile_revision_id,record.resumes[1].profile_revision_id);
 
  // Health reports the state plainly.

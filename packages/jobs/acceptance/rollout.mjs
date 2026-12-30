@@ -120,9 +120,9 @@ try{
  const record=(await api(base,`/api/applications/${applicationId}/record`)).body;
  assert.equal(record.resumes.length>=1,true);
  assert.equal(record.attempts[0].outcome_json===null?null:JSON.parse(record.attempts[0].outcome_json).outcome,'submitted');
- const exportDir=path.join(root,'export');
- const exported=await api(base,`/api/applications/${applicationId}/export`,{directory:exportDir});
+ const exported=await api(base,`/api/applications/${applicationId}/export`,{directory:'export'});
  assert.equal(exported.status,200,JSON.stringify(exported.body));
+ const exportDir=exported.body.directory;
  const offline=spawnSync(process.execPath,[path.join(here,'../dist/data-cli.js'),'reconstruct',exportDir],{encoding:'utf8'});
  assert.equal(offline.status,0,offline.stderr);
  assert.equal(JSON.parse(offline.stdout).attempts,1,'the export reconstructs with no database');

@@ -470,7 +470,8 @@ per-site revisions (permit/forbid submission, automatic opt-in, daily cap).
 
 `GET /api/health` reports storage health and every known gap (including "no backup has ever
 been recorded"); an interrupted submission is made explicitly unknown and never retried. `GET /api/applications/:id/record` is the complete record and
-`POST /api/applications/:id/export` writes a self-contained directory that
+`POST /api/applications/:id/export` writes a self-contained directory under `data/exports`
+(an optional `directory` names a folder there; a path outside it is refused) that
 `node packages/jobs/dist/data-cli.js reconstruct <dir>` verifies with no database and no
 service. `data-cli.js` also has `health`, `export-application` and
 `restore <archive> <dir> --read-only`, and a read-only restore refuses every write.
