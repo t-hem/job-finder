@@ -84,6 +84,26 @@ export const PROBLEM_EVENTS: Record<string, { level: Level; say: string }> = {
 const NEEDS_YOU_CODES = new Set(["adapter_unknown"]);
 
 /** Called by `event()`: writes the journal line for a problem event, naming the job when there is one. */
+/**
+ * Journal lines for events recorded inside a transaction wait for it: written when it commits,
+ * dropped when it rolls back, so the journal (and Log Monitor) never reports an event the
+ * database does not hold. Only transaction() in database.ts commits them; events are recorded
+ * through it, never inside a hand-written BEGIN.
+ */
+const pendingLines = new WeakMap<DatabaseSync, (() => void)[]>();
+export function afterCommit(db: DatabaseSync, write: () => void): void {
+  if (!db.isTransaction) { write(); return; }
+  const queue = pendingLines.get(db) ?? [];
+  queue.push(write);
+  pendingLines.set(db, queue);
+}
+export function committed(db: DatabaseSync): void {
+  const queue = pendingLines.get(db);
+  pendingLines.delete(db);
+  for (const write of queue ?? []) { try { write(); } catch { /* logging never breaks the work */ } }
+}
+export function rolledBack(db: DatabaseSync): void { pendingLines.delete(db); }
+
 export function journalEvent(db: DatabaseSync, kind: string, subjectType: string, subjectId: string, payload: unknown): void {
   const problem = PROBLEM_EVENTS[kind];
   if (!problem) return;
@@ -102,9 +122,9 @@ export function journalEvent(db: DatabaseSync, kind: string, subjectType: string
   const p = (payload && typeof payload === "object" ? payload : { payload }) as Record<string, unknown>;
   const why = p["detail"] ?? p["error"] ?? p["message"] ?? p["code"];
   const level: Level = problem.level === "error" && NEEDS_YOU_CODES.has(String(p["code"] ?? "")) ? "warning" : problem.level;
-  logProblem(level, kind, `${problem.say}${job}${why ? `: ${String(why).slice(0, 400)}` : ""}`,
+  afterCommit(db, () => logProblem(level, kind, `${problem.say}${job}${why ? `: ${String(why).slice(0, 400)}` : ""}`,
     { event: kind, subjectType, subjectId, ...p },
     // A warning repeats per reason, across applications: a backlog of 100 stale captures is one
     // line every 10 minutes with a count, not 100 lines. Errors stay one line per application.
-    level === "warning" ? `${kind}:${String(why ?? "")}` : `${kind}:${subjectId}:${String(why ?? "")}`);
+    level === "warning" ? `${kind}:${String(why ?? "")}` : `${kind}:${subjectId}:${String(why ?? "")}`));
 }
