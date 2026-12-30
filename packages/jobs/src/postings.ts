@@ -83,8 +83,12 @@ export class Postings {
         const alias = this.db.prepare("SELECT job_id FROM job_aliases WHERE source_id=? AND external_id=?").get(input.sourceId, input.externalId);
         if (alias) jobId = String(alias["job_id"]);
       }
-      if (jobId && input.sourceId && input.externalId)
-        ownListing = Boolean(this.db.prepare("SELECT 1 FROM job_aliases WHERE source_id=? AND external_id=? AND job_id=?").get(input.sourceId, input.externalId, jobId));
+      // The job's own listing is the one from the source that first listed it; a board or
+      // aggregator that lists it later holds an alias too, but is not its authority.
+      if (jobId && input.sourceId && input.externalId) {
+        const first = this.db.prepare("SELECT source_id,external_id FROM job_aliases WHERE job_id=? ORDER BY discovered_at, rowid LIMIT 1").get(jobId);
+        ownListing = first?.["source_id"] === input.sourceId && first?.["external_id"] === input.externalId;
+      }
       // The same ATS posting under another address (apply page, embed, regional host): one job.
       const keys = [...new Set([input.originalUrl, canonicalUrl].flatMap(postingKeys))];
       if (!jobId) for (const key of keys) {
@@ -124,6 +128,8 @@ export class Postings {
         if (before && before.title !== title) {
           this.db.prepare("UPDATE jobs SET title=?, match_key=? WHERE id=?").run(title, matchKey(before.company, title), jobId);
           event(this.db, "posting.retitled", "job", jobId, { from: before.title, to: title, adapterId: input.adapterId }, this.now());
+          // Under its new title it may be another listing's job: asked, as for a new job.
+          this.#flagPossibleDuplicates(jobId, { ...input, company: before.company, title }, time);
         }
       }
       for (const key of keys)
@@ -156,6 +162,9 @@ export class Postings {
         ORDER BY s.captured_at DESC, s.rowid DESC LIMIT 1),json_extract(j.normalized_json,'$.descriptionHtml'),json_extract(j.normalized_json,'$.descriptionText')) AS text
       FROM jobs j WHERE j.match_key=? AND j.id<>? ORDER BY j.discovered_at DESC LIMIT 20`).all(matchKey(input.company, input.title), jobId);
     for (const candidate of candidates) {
+      // A pair already put to you (either way round) is not asked again.
+      const otherId = String(candidate["id"]);
+      if (this.db.prepare("SELECT 1 FROM job_matches WHERE (job_id=? AND other_job_id=?) OR (job_id=? AND other_job_id=?)").get(jobId, otherId, otherId, jobId)) continue;
       if (!locationsCompatible(input.location ?? null, candidate["location"] === null ? null : String(candidate["location"]))) continue;
       const theirs = candidate["text"] === null ? "" : htmlToText(String(candidate["text"]));
       // Either text missing: the text cannot clear it, so the question is asked.

@@ -179,6 +179,27 @@ test("a posting retitled on its own board takes the new title; another site's ti
   assert.equal(job().title, "Senior Backend Engineer", "another source's listing is not the authority");
 });
 
+test("another configured board listing the job is not its authority; a retitle onto another listing's title asks whether they are one job", (t) => {
+  const { store } = fixture(t);
+  const sources = new Sources(store.db, () => 1_800_000_000_000);
+  sources.upsert({ id: "board", adapterId: "fixture", sourceKey: "board", enabled: true, config: { companyName: "Acme", boardId: "board" } });
+  const postings = new Postings(store.db, () => 1_800_000_000_000);
+  const base = { sourceId: "acme", adapterId: "fixture", externalId: "9", company: "Acme", title: "Backend Engineer", originalUrl: "https://acme.example/9", descriptionText: "x", provenance: "source" as const };
+  const { jobId } = postings.ingest({ ...base, location: "New York" });
+  const job = () => store.db.prepare("SELECT title, location FROM jobs WHERE id=?").get(jobId)!;
+  const mirror = { ...base, sourceId: "board", externalId: "b-9", title: "Backend Engineer (via Board)", location: "Anywhere" };
+  postings.ingest(mirror); postings.ingest(mirror);
+  assert.equal(job().title, "Backend Engineer", "a second board's title, even on its second poll, changes nothing");
+  assert.equal(job().location, "New York", "nor its place");
+  // Another listing already holds the new title: the retitle puts the pair to you.
+  const { jobId: other } = postings.ingest({ adapterId: "manual", company: "Acme", title: "Senior Backend Engineer", originalUrl: "https://elsewhere.example/1", descriptionText: "", provenance: "browser" });
+  postings.ingest({ ...base, title: "Senior Backend Engineer" });
+  const pairs = () => store.db.prepare("SELECT count(*) AS n FROM job_matches WHERE (job_id=? AND other_job_id=?) OR (job_id=? AND other_job_id=?)").get(jobId, other, other, jobId)!.n;
+  assert.equal(pairs(), 1);
+  postings.ingest({ ...base, title: "Backend Engineer" }); postings.ingest({ ...base, title: "Senior Backend Engineer" });
+  assert.equal(pairs(), 1, "a pair already asked is not asked again");
+});
+
 test("remote is decided by the place; the description counts only when it says the role is remote", () => {
   const filters = { remote: true };
   const screen = (location: string | null, descriptionText: string) => screenJob({ title: "Software Engineer", descriptionText, location, filters }).decision;
