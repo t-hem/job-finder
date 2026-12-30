@@ -195,17 +195,27 @@ export function codeIn(text: string, length = 8): string | null {
   for (const match of text.matchAll(new RegExp(`code\\b[^A-Za-z0-9]{1,40}([A-Za-z0-9]{${length}})\\b`, "gi"))) if (plausible(match[1]!)) return match[1]!;
   return null;
 }
-const STOP_WORDS = ["inc", "llc", "ltd", "corp", "co", "the", "and", "of", "industries", "technologies", "group", "company"];
-const words = (name: string): string[] => name.toLowerCase().split(/[^a-z0-9]+/).filter(word => word.length >= 2 && !STOP_WORDS.includes(word));
+/** Legal suffixes left off a company's name before it is looked for: "Acme Robotics, Inc." is "acme robotics". */
+const SUFFIXES = new Set(["inc", "llc", "ltd", "limited", "corp", "corporation", "co", "gmbh", "ag", "sa", "plc", "bv", "oy", "ab"]);
+const plain = (text: string): string => ` ${text.toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, " ").trim()} `;
+/** The company's name as it is looked for: plain words, legal suffixes at the end left off. */
+export function companyPhrase(company: string): string {
+  const words = plain(company).trim().split(" ").filter(Boolean);
+  while (words.length > 1 && SUFFIXES.has(words[words.length - 1]!)) words.pop();
+  return words.join(" ");
+}
 /**
- * Whether a message is a Greenhouse code email for this company: a word of the company's name
- * appears in it as a whole word. A name with no usable word matches nothing, so the code is
- * asked of you rather than taken from another company's email.
+ * Whether a message is a Greenhouse code email for this company: the company's whole name
+ * appears, as whole words, in its subject or text (never just the sender's address). A word
+ * of the name on its own ("US" in "US Bank", "In" in "In Touch") is not enough, and a name
+ * with nothing to look for matches no email: the code is then asked of you.
  */
 export function isCodeEmailFor(message: Pick<InboxMessage, "from" | "subject" | "text">, company: string): boolean {
   const all = `${message.from}\n${message.subject}\n${message.text}`.toLowerCase();
   if (!/greenhouse/.test(all) || !/code/.test(all)) return false;
-  return words(company).some(name => new RegExp(`(^|[^a-z0-9])${name}([^a-z0-9]|$)`).test(all));
+  const phrase = companyPhrase(company);
+  if (!phrase || SUFFIXES.has(phrase)) return false;
+  return plain(`${message.subject}\n${message.text}`).includes(` ${phrase} `);
 }
 
 /** The newest code emailed for this company since `since`, skipping codes already tried. */
