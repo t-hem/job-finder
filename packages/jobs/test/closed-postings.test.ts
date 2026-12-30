@@ -61,6 +61,24 @@ test("a job missing from the last two complete scans of every board it is on is 
   assert.deepEqual(closed(), ["Role one-board-unsure"]);
 });
 
+test("a switched-off board does not hold a job open: only the boards still switched on decide", (t) => {
+  const { db, job, scan, closed } = fixture(t);
+  job("also-on-s2", ["s1", "s2"]);
+  scan("s2", 1); scan("s2", 2);            // s2's last scans, before it was switched off
+  db.prepare("UPDATE jobs SET last_seen_at=? WHERE id=(SELECT job_id FROM job_aliases WHERE external_id='also-on-s2' LIMIT 1)").run(at(4));
+  db.prepare("UPDATE sources SET enabled=0 WHERE id='s2'").run();
+  scan("s1", 6); scan("s1", 8);            // s1 left it out twice since it was last seen
+  assert.deepEqual(closed(), ["Role also-on-s2"]);
+  // With every board switched off, their last scans before that decide: s2's held it as listed.
+  db.prepare("UPDATE sources SET enabled=0 WHERE id='s1'").run();
+  assert.deepEqual(closed(), []);
+  // A job whose only board was switched off after its last two scans missed it is still closed.
+  job("gone-then-off", ["s3"]);
+  scan("s3", 6); scan("s3", 8);
+  db.prepare("UPDATE sources SET enabled=0 WHERE id='s3'").run();
+  assert.deepEqual(closed(), ["Role gone-then-off"]);
+});
+
 test("the closed-postings check runs once a day, at the first tick after 4am local time", (t) => {
   const { db } = fixture(t);
   const local = (day: number, hour: number, minute = 0) => new Date(2027, 0, day, hour, minute).getTime();

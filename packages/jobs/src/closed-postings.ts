@@ -13,7 +13,10 @@ import { enterStage } from "./history.js";
  * filter, still counts as seen. A job missing from the last two complete scans of every board
  * it was found on has been taken down: its case is cancelled ("Job posting no longer available"),
  * held ones included. A board whose scans stopped early, or that has had fewer than two complete
- * scans since, closes nothing. Sent cases are never touched.
+ * scans since, closes nothing. When a job is on any board that is switched on, only those boards
+ * count: a switched-off board's scans stopped, so they would hold the cutoff in the past for good.
+ * A job whose boards are all switched off is judged by their last scans before that (a case not
+ * yet started is parked as "board switched off" anyway). Sent cases are never touched.
  */
 export function closedPostingCases(db: DatabaseSync): { applicationId: string; company: string; title: string }[] {
   return db.prepare(`
@@ -22,7 +25,9 @@ export function closedPostingCases(db: DatabaseSync): { applicationId: string; c
         FROM search_runs WHERE state='completed') WHERE rn=2),
     per_job AS (
       SELECT al.job_id, min(sc.created_at) AS cutoff, count(sc.source_id) AS scanned, count(*) AS sources
-      FROM job_aliases al LEFT JOIN second sc ON sc.source_id=al.source_id GROUP BY al.job_id)
+      FROM job_aliases al JOIN sources s ON s.id=al.source_id LEFT JOIN second sc ON sc.source_id=al.source_id
+      WHERE s.enabled=1 OR NOT EXISTS (SELECT 1 FROM job_aliases other JOIN sources os ON os.id=other.source_id WHERE other.job_id=al.job_id AND os.enabled=1)
+      GROUP BY al.job_id)
     SELECT a.id AS applicationId, j.company, j.title FROM applications a JOIN jobs j ON j.id=a.job_id JOIN per_job p ON p.job_id=j.id
     WHERE p.scanned=p.sources AND j.last_seen_at < p.cutoff AND j.discovered_at < p.cutoff
       AND a.state NOT IN(${sqlList(ENDED_STATES)}) AND a.state<>'board_off'
