@@ -91,7 +91,9 @@ try{
  assert.equal(bank.get(q.text.id).answer,null);
  await answerRow('Preferred name',"const i=row.querySelector('input');i.value='Ada';");await saved(q.text.id,'Ada');
  await answerRow('Will you require sponsorship?',"row.querySelector('input[value=No]').click();");await saved(q.radio.id,'No');
- await answerRow('Languages',"row.querySelector('input[value=English]').click();row.querySelector('input[value=Spanish]').click();");await saved(q.boxes.id,['English','Spanish']);
+ // A checkbox list saved with nothing ticked is an answer ("none of these"): the row stops waiting, as on the server.
+ await answerRow('Languages',"");await saved(q.boxes.id,[]);
+ await until(async()=>desktop.evaluate(()=>![...document.querySelectorAll('table.answers tbody tr')].some(r=>r.querySelector('td').textContent.startsWith('Languages'))),'no-box answer leaves the waiting list');
  await answerRow('Country',"const s=row.querySelector('td.answer select');s.value='Canada';");await saved(q.select.id,'Canada');
  await answerRow('I agree',"const s=row.querySelector('td.answer select');s.value='true';");await saved(q.yesNo.id,'true');
  // Saving changes only its own row: each stays in place, no longer marked as waiting.
