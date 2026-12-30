@@ -32,6 +32,12 @@ export type SiteProfile = {
    * a required question. Several are tried in order, the most specific first.
    */
   question?: QuestionLayout | QuestionLayout[];
+  /**
+   * "Choose all that apply" questions whose checkboxes each carry their own name (Ashby names
+   * every box after its option): the group's container and its title, whose `for` attribute
+   * keys the whole group as one question.
+   */
+  checkboxGroup?: { container: string; title: string };
   /** Questions answered by clicking one of the site's buttons over a hidden input (Ashby's Yes/No): the group and its buttons. */
   choiceButtons?: { group: string; option: string };
   /**

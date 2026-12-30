@@ -99,6 +99,9 @@ export const ASHBY_FORM: SiteProfile = {
     // label, not a legend, outside any field-entry container.
     { container: "fieldset", label: ".ashby-application-form-question-title", requiredMarker: ".ashby-application-form-question-title[class*='_required_']" },
   ],
+  // A "choose all that apply" question names each box after its option ("Yes", "Woman"): the
+  // boxes are one question, keyed by the id its title is for.
+  checkboxGroup: { container: "fieldset.ashby-application-form-input-checkbox-group", title: ".ashby-application-form-question-title" },
   // Yes/No questions are two buttons over a hidden checkbox.
   choiceButtons: { group: ".ashby-application-form-input-yesno", option: "button[data-option]" },
   // "Where do you plan on working from" takes one of Ashby's own place suggestions.
