@@ -723,7 +723,9 @@ async function applicationPage(id) {
               ? h('span', { class: 'money-hint' }, `⚠ ${moneyFilled(attempt.manifest).length} salary / pay answer(s) filled in for you: check them below first`) : null),
           attempt?.id === entry.attemptId && attempt.manifest ? filledApplication(attempt.manifest, attempt.resume_id ?? attempt.manifest.resumeVersionId) : null,
           pkg.changesSinceReview ? h('details', {}, h('summary', {}, 'Changes since the last approval'), json(pkg.changesSinceReview)) : null,
-        ] : entry.kind === 'error' ? [
+        ] : entry.kind === 'handoff' ? h('span', { class: 'muted' }, 'Do it, then "Mark resolved and continue" under Application below')
+        : entry.kind === 'confirm-outcome' ? (item.attempt?.state === 'unknown' ? reconcileControls(item.attempt.id) : null)
+        : entry.kind === 'error' ? [
           item.attempt?.state === 'unknown' ? reconcileControls(item.attempt.id)
             : h('button', { class: 'primary', title: 'Fill the form again with the selected résumé, for you to approve and send', onclick: () => void act('Filling the form again', () => api(`/api/work/${id}/retry`, {})) }, 'Fill and send again'),
         ] : entry.kind === 'send' ? h('button', { class: 'primary', onclick: () => {

@@ -378,6 +378,10 @@ function build(db: DatabaseSync, engine: StageEngine, settings: Settings, id: st
         waiting.push({ kind: "questions", detail: String(review["detail"]), ...(found ? { found: { at: found.at, questions: found.questions, formScreenshots: found.formScreenshots } } : {}) });
         continue;
       }
+      // A handoff (a puzzle, a step only you can do) and an unconfirmed send are done, not
+      // approved: they carry no review id, so neither Approve nor a Lazy pass can close them.
+      if (review["subject_type"] === "application-handoff") { waiting.push({ kind: "handoff", detail: String(review["title"]) }); continue; }
+      if (review["subject_type"] === "submission-reconcile") { waiting.push({ kind: "confirm-outcome", detail: String(review["title"]) }); continue; }
       waiting.push({ kind: String(review["subject_type"]), detail: String(review["title"]), reviewId: String(review["id"]), version: Number(review["version"]),
         ...(review["subject_type"] === "resume" ? { resume: resumeReview(db, review) } : {}) });
     }

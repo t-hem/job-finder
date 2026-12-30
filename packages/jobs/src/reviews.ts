@@ -15,6 +15,9 @@ export const LAZY_REASON = "Lazy pass: approved in bulk without individual revie
  * Review items and decisions. An item is something waiting for you; a decision is what was
  * decided about a subject, by you or by an `auto` policy, and is kept forever either way.
  */
+/** Attention items that are done, not decided. */
+const NOT_DECISIONS = ["application-handoff", "submission-reconcile"];
+
 export class Reviews {
   constructor(readonly db: DatabaseSync, private readonly now: () => number = Date.now) {}
 
@@ -52,6 +55,10 @@ export class Reviews {
     return transaction(this.db, () => {
       const row = this.get(id);
       if (!row) throw new AppError("review_missing", "Review item not found", 404);
+      // Only a decision can be approved or denied. A handoff is closed by doing it (Mark resolved),
+      // an unconfirmed send by recording its outcome.
+      if (NOT_DECISIONS.includes(String(row["subject_type"])))
+        throw new AppError("not_a_decision", "This item is not a decision: do what it asks (solve it and mark it resolved, or record the send's outcome)", 409);
       const current = Number(this.db.prepare("SELECT max(revision) AS revision FROM settings_revisions").get()!["revision"]);
       // The client must have seen the current settings and item version (a stale page refreshes
       // and retries); an item opened under older settings stays decidable.
