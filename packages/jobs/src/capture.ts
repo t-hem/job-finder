@@ -1,3 +1,4 @@
+import { proxyArgs, startGuardedProxy, type GuardedProxy } from "./browser-proxy.js";
 import { setTimeout as delay } from "node:timers/promises";
 import puppeteer, { type Browser } from "puppeteer-core";
 import type { SupervisedBrowser } from "./browser.js";
@@ -40,21 +41,24 @@ export interface PageCapture {
 
 export class BrowserPageCapture implements PageCapture {
   private browser: Browser | null = null;
+  private proxy: GuardedProxy | null = null;
   /** A shared SupervisedBrowser keeps the service to one owned Chromium with one profile. */
   constructor(private readonly executablePath: string, private readonly supervised?: SupervisedBrowser) {}
-  private async ensure(): Promise<Browser> {
+  private async ensure(allowPrivate: boolean): Promise<Browser> {
     if (this.supervised) return this.supervised.ensure();
     if (!this.browser || !this.browser.connected) {
+      // Every connection goes through the guarded proxy unless private targets are allowed (local fixtures).
+      if (!allowPrivate) this.proxy ??= await startGuardedProxy();
       this.browser = await puppeteer.launch({
         executablePath: this.executablePath, headless: true,
-        args: [...CHROME_ARGS, "--disable-gpu"],
+        args: [...CHROME_ARGS, "--disable-gpu", ...(this.proxy ? proxyArgs(this.proxy) : [])],
       });
     }
     return this.browser;
   }
   async capture(url: string, options: CaptureOptions): Promise<CaptureOutcome> {
     await assertImportableUrl(url, { allowPrivate: options.allowPrivate });
-    const browser = await this.ensure();
+    const browser = await this.ensure(options.allowPrivate);
     const page = await browser.newPage();
     try {
       await guardBrowserRequests(page, options.allowPrivate);
@@ -101,6 +105,7 @@ export class BrowserPageCapture implements PageCapture {
   async close(): Promise<void> {
     if (this.supervised) return; // the service owns the shared browser's lifetime
     if (this.browser) { await this.browser.close().catch(() => undefined); this.browser = null; }
+    if (this.proxy) { await this.proxy.close(); this.proxy = null; }
   }
 }
 

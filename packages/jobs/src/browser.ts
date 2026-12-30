@@ -1,3 +1,4 @@
+import { proxyArgs, startGuardedProxy, type GuardedProxy } from "./browser-proxy.js";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -73,7 +74,7 @@ export function readOwnership(file: string): BrowserOwnership | null {
   } catch { return null; }
 }
 
-type Launch = (options: { executablePath: string; userDataDir: string; visible: boolean; env?: NodeJS.ProcessEnv }) => Promise<Browser>;
+type Launch = (options: { executablePath: string; userDataDir: string; visible: boolean; env?: NodeJS.ProcessEnv; /** More Chrome arguments (the guarded proxy's). */ args?: string[] }) => Promise<Browser>;
 
 const DESKTOP_KEYS = ["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_SESSION_TYPE", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"];
 /**
@@ -99,9 +100,9 @@ export function desktopEnvironment(read: () => string = () => execFileSync("syst
  * running unsandboxed.
  */
 export const CHROME_ARGS = ["--disable-dev-shm-usage"];
-const launchChromium: Launch = ({ executablePath, userDataDir, visible, env }) => puppeteer.launch({
+const launchChromium: Launch = ({ executablePath, userDataDir, visible, env, args }) => puppeteer.launch({
   executablePath, headless: !visible, userDataDir, defaultViewport: visible ? null : undefined, ...(env ? { env } : {}),
-  args: [...CHROME_ARGS, ...(visible ? [] : ["--disable-gpu"])],
+  args: [...CHROME_ARGS, ...(visible ? [] : ["--disable-gpu"]), ...(args ?? [])],
 });
 
 export class SupervisedBrowser {
@@ -111,8 +112,10 @@ export class SupervisedBrowser {
   private readonly ops: ProcessOps;
   private readonly graceMs: number;
   private readonly launch: Launch;
+  private proxy: GuardedProxy | null = null;
   constructor(private readonly options: { executablePath: string; profileDir: string; ownershipFile: string; now?: () => number; ops?: ProcessOps; graceMs?: number;
     /** A window on the desktop rather than headless. */ visible?: boolean;
+    /** Send every connection through the guarded proxy, refusing private addresses (off only for local fixtures). */ guardNetwork?: boolean;
     /** Test seam for the Chromium launch; production always uses puppeteer. */ launch?: Launch }) {
     this.ops = options.ops ?? defaultProcessOps;
     this.graceMs = options.graceMs ?? 5000;
@@ -142,7 +145,9 @@ export class SupervisedBrowser {
     const env = visible ? desktopEnvironment() : undefined;
     if (env && !env["DISPLAY"] && !env["WAYLAND_DISPLAY"])
       throw new AppError("browser_unavailable", "browserVisible is set but no desktop session is running (log in to the desktop, or turn browserVisible off)", 409);
-    this.browser = await this.launch({ executablePath: this.options.executablePath, userDataDir: this.options.profileDir, visible, ...(env ? { env } : {}) });
+    if (this.options.guardNetwork) this.proxy ??= await startGuardedProxy();
+    this.browser = await this.launch({ executablePath: this.options.executablePath, userDataDir: this.options.profileDir, visible, ...(env ? { env } : {}),
+      ...(this.proxy ? { args: proxyArgs(this.proxy) } : {}) });
     const pid = this.browser.process()?.pid;
     if (pid) {
       const entry: BrowserOwnership = { pid, startedAt: new Date(this.options.now?.() ?? Date.now()).toISOString(),
@@ -155,6 +160,7 @@ export class SupervisedBrowser {
     // A browser still launching would otherwise outlive the close.
     await this.launching?.catch(() => undefined);
     if (this.browser) { await this.browser.close().catch(() => undefined); this.browser = null; }
+    if (this.proxy) { await this.proxy.close(); this.proxy = null; }
     fs.rmSync(this.options.ownershipFile, { force: true });
   }
 }

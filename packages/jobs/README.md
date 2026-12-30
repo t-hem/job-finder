@@ -32,7 +32,11 @@ are described in the operations runbook.
 `browserExecutablePath` points at an installed Chrome; without it URL capture reports
 unavailable (409) and manual text import still works. Chrome runs with its own sandbox.
 `allowPrivateImport` defaults to **false** and refuses loopback/private/link-local targets
-for fetching and browser navigation; only an isolated local fixture sets it true.
+for fetching and for everything the browser loads; only an isolated local fixture sets it
+true. The HTTP client connects with the DNS answer it checked; Chrome is pointed at a small
+proxy inside the service (loopback only) that does the same for every browser connection,
+WebSockets included, so a hostile name server cannot answer public to a check and private to
+Chrome.
 
 `spawnerToken` is Switchboard's shared intake key. The worker needs it to start agent
 sessions; without it, stages wait until you hand them off. It is never returned to a client
