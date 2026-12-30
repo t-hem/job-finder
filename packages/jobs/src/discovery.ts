@@ -31,6 +31,12 @@ export class Discovery {
     this.screening = new Screening(db, now);
   }
 
+  /** Known jobs the board still lists count as seen now, whether or not this page ingested them. */
+  markListed(sourceId: string, externalIds: string[]): void {
+    this.db.prepare(`UPDATE jobs SET last_seen_at=? WHERE id IN (SELECT job_id FROM job_aliases WHERE source_id=? AND external_id IN (SELECT value FROM json_each(?)))`)
+      .run(new Date(this.now()).toISOString(), sourceId, JSON.stringify(externalIds));
+  }
+
   /** A posting as stored from this source, rebuilt from its job record. */
   known(sourceId: string, externalId: string): PostingInput | null {
     const row = this.db.prepare(`SELECT j.company,j.title,j.location,j.canonical_url,j.normalized_json,a.original_url FROM job_aliases a JOIN jobs j ON j.id=a.job_id
@@ -108,6 +114,7 @@ export class Discovery {
           }
         }
         checkpoint = result.checkpoint ?? null;
+        if (result.listed?.length) this.markListed(source.id, result.listed);
         // Persist progress before the next page: a crash mid-scan must not restart it.
         transaction(this.db, () => {
           this.db.prepare("UPDATE search_runs SET checkpoint_json=? WHERE id=?").run(checkpoint === null ? null : JSON.stringify(checkpoint), searchRunId);

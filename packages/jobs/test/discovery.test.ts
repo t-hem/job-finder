@@ -9,7 +9,7 @@ import { Postings } from "../src/postings.js";
 import { Sources } from "../src/sources.js";
 import { Discovery } from "../src/discovery.js";
 import type { HttpClient } from "../src/net.js";
-import type { SourceConfig } from "../src/adapters/source.js";
+import { registerSourceAdapter, type SourceConfig, type SourceAdapter } from "../src/adapters/source.js";
 import "../src/adapters/fixture.js";
 
 const offline: HttpClient = { async get() { throw new Error("discovery fixture must not use the network"); } };
@@ -116,4 +116,39 @@ test("a disabled source refuses discovery", async (t) => {
   const { sources, discovery } = fixture(t, { acme: { companyName: "Acme", boardId: "acme", fixture: { postings: [job("a")] } } });
   sources.upsert({ id: "acme", adapterId: "fixture", sourceKey: "acme", enabled: false, config: { companyName: "Acme", boardId: "acme" } });
   await assert.rejects(discovery.run("acme", { settingsRevision: 1 }), (error: unknown) => (error as { code?: string }).code === "source_disabled");
+});
+
+test("jobs the board still lists count as seen, even outside this run's window", async (t) => {
+  // A board read whole on every call, served one posting per run from an offset, like the
+  // Greenhouse-style adapters with a cap: the window moves, but every listed id is reported.
+  const board = ["a", "b", "c"];
+  registerSourceAdapter("listing-test", () => ({
+    id: "listing-test", version: "1", capabilities: {} as SourceAdapter["capabilities"],
+    normalize: () => { throw new Error("unused"); },
+    async discover(config, context) {
+      const offset = Number((context.checkpoint as { offset?: number } | null)?.offset ?? 0);
+      const postings = board.slice(offset, offset + 1).map(id => ({ externalId: id, originalUrl: `https://acme.example/${id}`, company: "Acme", title: `Role ${id}`, descriptionText: "Body" }));
+      const next = offset + postings.length;
+      return { postings, checkpoint: next < board.length ? { offset: next } : null, complete: next >= board.length, listed: [...board] };
+    },
+  }));
+  let clock = 1_800_000_000_000;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jobs-discovery-"));
+  const store = new SettingsStore(path.join(dir, "jobs.sqlite"));
+  t.after(() => { store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const postings = new Postings(store.db, () => clock);
+  const sources = new Sources(store.db, () => clock);
+  sources.upsert({ id: "acme", adapterId: "listing-test", sourceKey: "acme", config: { companyName: "Acme", boardId: "acme" }, enabled: true });
+  const discovery = new Discovery(store.db, sources, postings, offline, () => clock);
+  await discovery.run("acme", { settingsRevision: 1 });
+  assert.equal(store.db.prepare("SELECT count(*) AS n FROM jobs").get()!.n, 3);
+
+  clock += 6 * 3_600_000;
+  board.splice(1, 1); // "b" is taken down
+  await discovery.run("acme", { settingsRevision: 1, cap: 1 }); // reads only "a"'s window
+  const seen = Object.fromEntries((store.db.prepare("SELECT title,last_seen_at FROM jobs").all() as { title: string; last_seen_at: string }[])
+    .map(row => [row.title, Date.parse(row.last_seen_at)]));
+  assert.equal(seen["Role c"], clock, "a listed job outside the window is still seen");
+  assert.equal(seen["Role a"], clock);
+  assert.equal(seen["Role b"], clock - 6 * 3_600_000, "a job the board no longer lists is not");
 });

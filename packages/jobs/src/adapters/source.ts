@@ -53,6 +53,12 @@ export type DiscoverResult = {
   checkpoint?: unknown;
   /** False when pagination stopped early (cap or rate limit); a partial scan closes nothing. */
   complete: boolean;
+  /**
+   * Every external id the board lists right now, for adapters that read the whole board on each
+   * call. Known jobs among them count as seen even when this page (an offset window, or a title
+   * filter) left them out, so the closed-posting check never mistakes them for taken down.
+   */
+  listed?: string[];
 };
 
 export type SourceContext = {

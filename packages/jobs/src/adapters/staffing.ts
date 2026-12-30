@@ -239,7 +239,9 @@ export class StaffingAdapter implements SourceAdapter {
       if (posting) postings.push(posting);
     }
     const complete = index >= wanted.length;
-    return { postings, checkpoint: complete ? null : { offset: index }, complete };
+    // Every listed id, the title filter's leftovers included: narrowing the filter must not read as
+    // the board taking those jobs down.
+    return { postings, checkpoint: complete ? null : { offset: index }, complete, listed: all.map(entry => entry.id) };
   }
 }
 

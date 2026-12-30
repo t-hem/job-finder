@@ -91,7 +91,7 @@ export class RipplingAdapter implements SourceAdapter {
       if (detail) postings.push(normalizeRippling(job, detail, config));
     }
     const next = offset + take;
-    return { postings, checkpoint: next < jobs.length ? { offset: next } : null, complete: next >= jobs.length };
+    return { postings, checkpoint: next < jobs.length ? { offset: next } : null, complete: next >= jobs.length, listed: jobs.map(job => job.uuid) };
   }
 }
 
