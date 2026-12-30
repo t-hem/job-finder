@@ -151,6 +151,14 @@ test("a listing with a send cannot be the one skipped, and taking a skipped one 
   services.screening.requeue(second.jobId, store.current().revision);
   assert.equal(state(), "open");
   assert.ok((await work(first.applicationId)).waiting.some((entry: { matchId?: string }) => entry.matchId === matchId), "asked again on the other listing too");
+
+  // Skipped again, then screened again by you through the API: the same reset applies.
+  assert.equal((await app.inject({ method: "POST", url: `/api/work/${second.applicationId}/duplicates/${matchId}`, payload: { same: true } })).statusCode, 200);
+  assert.equal(state(), "same");
+  const screened = await app.inject({ method: "POST", url: `/api/jobs/${second.jobId}/screen` });
+  assert.equal(screened.statusCode, 200, screened.body);
+  assert.equal(JSON.parse(screened.body).decision, "eligible", "screened again by you: back in the queue");
+  assert.equal(state(), "open", "a revived skipped listing re-opens the question");
   await app.close();
 });
 
