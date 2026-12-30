@@ -64,7 +64,7 @@ export class BreezyAdapter implements SourceAdapter {
     const limit = context.cap && context.cap > 0 ? context.cap : all.length;
     const postings = all.slice(offset, offset + limit);
     const next = offset + postings.length;
-    return { postings, checkpoint: next < all.length ? { offset: next } : null, complete: next >= all.length };
+    return { postings, checkpoint: next < all.length ? { offset: next } : null, complete: next >= all.length, listed: all.map(posting => posting.externalId) };
   }
 }
 

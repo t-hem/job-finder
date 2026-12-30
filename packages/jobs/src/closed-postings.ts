@@ -8,7 +8,9 @@ import { enterStage } from "./history.js";
 
 /**
  * Closed postings. Discovery reads every posting on each board, every few hours, and a complete
- * scan touches each job it lists. A job missing from the last two complete scans of every board
+ * scan touches each job it lists. Adapters that read the whole board on every call also report
+ * every id it lists, so a known job outside a capped run's window, or left out by a narrowed title
+ * filter, still counts as seen. A job missing from the last two complete scans of every board
  * it was found on has been taken down: its case is cancelled ("Job posting no longer available"),
  * held ones included. A board whose scans stopped early, or that has had fewer than two complete
  * scans since, closes nothing. Sent cases are never touched.

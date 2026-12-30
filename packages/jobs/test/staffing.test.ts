@@ -64,6 +64,7 @@ test("discovery follows the sitemap, skips titles the filters refuse, and reuses
     { http, known: id => id === "JP-3" ? stored : null });
   assert.deepEqual(result.postings.map(posting => posting.externalId), ["JP-1", "JP-3"], "the manager title is skipped; the closed posting is dropped");
   assert.equal(result.complete, true);
+  assert.deepEqual(result.listed, ["JP-1", "JP-2", "JP-3", "JP-4"], "a title the filter refuses is still listed, so narrowing the filter never reads as a closed posting");
   assert.ok(!calls.includes(`${base}/job/JP-2/Engagement-Manager`), "a refused title is never fetched");
   assert.ok(!calls.includes(`${base}/job/JP-3/Java-Engineer`), "a stored posting is not fetched again");
   await assert.rejects(createSourceAdapter("staffing").discover({ sourceKey: "x", companyName: "X", boardId: "nowhere" }, { http }), /No staffing site named nowhere/);
