@@ -35,6 +35,17 @@ test("reviews bind immutable inputs, reject repeats and do not dispatch approved
   assert.equal(store.db.prepare("SELECT reason FROM review_decisions WHERE subject_id='other'").get()!["reason"],AUTO_REASON);
 });
 
+test("a handoff or an unconfirmed send cannot be approved or denied: it stays open for you to do",t=>{
+  const {store,reviews,input}=fixture(t);
+  for(const subjectType of ["application-handoff","submission-reconcile"]){
+    const id=reviews.open({...input,subjectType,subjectId:`app-${subjectType}`});
+    for(const decision of ["approve","deny"] as const)
+      assert.throws(()=>reviews.decide(id,{expectedVersion:1,expectedSettingsRevision:1,decision,reason:"lazy pass"}),(error:unknown)=>(error as {code?:string}).code==="not_a_decision");
+    assert.equal(store.db.prepare("SELECT state FROM attention_items WHERE id=?").get(id)!["state"],"open");
+  }
+  assert.equal(store.db.prepare("SELECT count(*) AS n FROM review_decisions").get()!["n"],0);
+});
+
 test("a newer subject version supersedes the open one, stale clients refresh, and failed audit rolls back",t=>{
   const {store,reviews,input}=fixture(t);
   const old=reviews.open(input),current=reviews.open({...input,subjectVersion:"two"});
