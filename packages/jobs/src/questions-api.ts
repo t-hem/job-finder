@@ -14,7 +14,16 @@ const answerSchema = { anyOf: [{ type: "string", maxLength: 20_000 }, { type: "a
  * They run one at a time, and only while jobs are enabled and not paused: otherwise they wait
  * for you to continue them from their page. Returns what was continued.
  */
-export async function continueAnswered(services: Services): Promise<string[]> {
+export function continueAnswered(services: Services): Promise<string[]> {
+  // One pass at a time per service, whoever asks (the worker or a saved answer): two passes at
+  // once both saw the same open handoff, and the second failed to continue what the first had.
+  const previous = passes.get(services) ?? Promise.resolve();
+  const pass = previous.catch(() => undefined).then(() => continuePass(services));
+  passes.set(services, pass.catch(() => undefined));
+  return pass;
+}
+const passes = new WeakMap<Services, Promise<unknown>>();
+async function continuePass(services: Services): Promise<string[]> {
   const { db, store, now } = services;
   const settings = store.current().value;
   if (!settings.enabled || settings.paused) return [];
@@ -41,9 +50,8 @@ export async function continueAnswered(services: Services): Promise<string[]> {
 /** The answer bank: list, add, answer, remove. */
 export function questionsRoutes(app: FastifyInstance, services: Services): void {
   const bank = () => new QuestionBank(services.db, services.now);
-  let continuing: Promise<unknown> = Promise.resolve();
   // Answering can unblock applications; that work runs after the response, one pass at a time.
-  const kick = () => { continuing = continuing.then(() => continueAnswered(services)).catch(() => undefined); };
+  const kick = () => { continueAnswered(services).catch(() => undefined); };
 
   // Each question with its per-company or per-application answers (and those waiting).
   app.get("/api/questions", async () => {
