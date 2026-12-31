@@ -111,7 +111,7 @@ export function greenhousePosting(url: string): { board: string; jobId: string }
   return board && jobId && /^\d+$/.test(jobId) ? { board, jobId } : null;
 }
 
-type ApiField = { name?: unknown; type?: unknown; values?: unknown };
+type ApiField = { name?: unknown; type?: unknown; values?: unknown; /** The question's own wording. */ question?: string };
 /**
  * Greenhouse's public questions API names every field's type and, for dropdowns, its options;
  * the page shows them only once a dropdown is opened. The answer bank asks with these.
@@ -128,20 +128,26 @@ export async function describeGreenhouse(fields: FormField[], formUrl: string, c
   const byName = new Map<string, ApiField>();
   for (const group of groups) for (const question of Array.isArray(group) ? group : []) {
     const entry = record(question);
+    const wording = text(entry["label"]) ?? undefined;
     for (const field of Array.isArray(entry["fields"]) ? entry["fields"] as ApiField[] : []) {
-      if (typeof field.name === "string") byName.set(field.name, field);
+      if (typeof field.name === "string") byName.set(field.name, { ...field, question: wording });
     }
     // A demographic question has no fields: the page names its input by the question's id, and
     // its choices are `answer_options`.
     if (!Array.isArray(entry["fields"]) && (typeof entry["id"] === "number" || typeof entry["id"] === "string") && Array.isArray(entry["answer_options"]))
-      byName.set(String(entry["id"]), { name: String(entry["id"]), type: entry["type"], values: entry["answer_options"] });
+      byName.set(String(entry["id"]), { name: String(entry["id"]), type: entry["type"], values: entry["answer_options"], question: wording });
   }
   return fields.map(field => {
     const api = byName.get(field.name);
     const options = Array.isArray(api?.values) ? api.values.map(value => text(record(value)["label"])).filter((label): label is string => Boolean(label)) : [];
-    if (api?.type === "multi_value_single_select" && options.length) return { ...field, type: "select", options };
-    if (api?.type === "multi_value_multi_select" && options.length) return { ...field, type: "checkboxes", options };
-    return field;
+    // A lone box ("I acknowledge") is labelled on the page by its own text, not its question: the
+    // question is asked as Greenhouse words it whenever the page shows only an option, or nothing.
+    const plain = (value: string) => value.replace(/\s*\*\s*$/, "").trim().toLowerCase();
+    const asked = api?.question && (!plain(field.label) || options.some(option => plain(option) === plain(field.label)))
+      ? { label: api.question } : {};
+    if (api?.type === "multi_value_single_select" && options.length) return { ...field, ...asked, type: "select", options };
+    if (api?.type === "multi_value_multi_select" && options.length) return { ...field, ...asked, type: "checkboxes", options };
+    return { ...field, ...asked };
   });
 }
 

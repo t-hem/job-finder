@@ -21,3 +21,25 @@ test("Greenhouse demographic questions get their choices from answer_options, ke
     ["first_name", "text", null],
   ]);
 });
+
+test("a lone Greenhouse checkbox is asked with its question, not the box's own text", async () => {
+  const api = { questions: [
+    { label: "I acknowledge and agree to the processing of my personal data.", required: true,
+      fields: [{ name: "question_2[]", type: "multi_value_multi_select", values: [{ label: "I acknowledge" }] }] },
+    { label: "By checking this box, you consent to being considered for other roles.", required: false,
+      fields: [{ name: "question_3[]", type: "multi_value_multi_select", values: [{ label: "Yes" }] }] },
+    { label: "Website", fields: [{ name: "question_4", type: "input_text" }] },
+  ] };
+  const context = { allowPrivate: false, http: { get: async () => ({ status: 200, body: JSON.stringify(api), headers: {} }) } } as unknown as ApplicationContext;
+  const fields: FormField[] = [
+    { name: "question_2[]", label: "I acknowledge *", type: "checkbox", required: true },
+    { name: "question_3[]", label: "Yes", type: "checkbox", required: false },
+    { name: "question_4", label: "Your website", type: "text", required: false },
+  ];
+  const described = await describeGreenhouse(fields, "https://job-boards.greenhouse.io/okta/jobs/1", context);
+  assert.deepEqual(described.map(field => [field.label, field.type, field.options ?? null]), [
+    ["I acknowledge and agree to the processing of my personal data.", "checkboxes", ["I acknowledge"]],
+    ["By checking this box, you consent to being considered for other roles.", "checkboxes", ["Yes"]],
+    ["Your website", "text", null],
+  ], "a label the page gives a real question keeps it");
+});
