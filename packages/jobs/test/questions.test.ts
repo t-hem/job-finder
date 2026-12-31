@@ -110,6 +110,9 @@ test("an application waiting on answers carries on by itself once they are in, a
 
   const listed = (await app.inject({ url: "/api/questions", headers })).json();
   assert.equal(listed.unanswered, 2);
+  const job = store.db.prepare("SELECT company, title FROM jobs WHERE id=?").get(jobId) as { company: string; title: string };
+  const sponsorship = (listed.questions as { question: string; askedBy: unknown }[]).find(question => question.question === "Will you require sponsorship?")!;
+  assert.deepEqual(sponsorship.askedBy, { applicationId, company: job.company, title: job.title }, "each question names the application that asked it, to open from the Answers page");
   const work = (await app.inject({ url: `/api/work/${applicationId}`, headers })).json();
   const waiting = work.waiting as { kind: string; reviewId?: string }[];
   assert.deepEqual(waiting.map(entry => entry.kind), ["questions"]);

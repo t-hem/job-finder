@@ -48,7 +48,15 @@ export function questionsRoutes(app: FastifyInstance, services: Services): void 
   // Each question with its per-company or per-application answers (and those waiting).
   app.get("/api/questions", async () => {
     const questions = bank();
-    return { questions: questions.list().map(question => ({ ...question, scoped: questions.scopedAnswers(question.id).filter(entry => entry.scope === question.scope) })),
+    // The application whose form first asked each question, to open it from there.
+    const origin = services.db.prepare("SELECT j.company, j.title FROM applications a JOIN jobs j ON j.id=a.job_id WHERE a.id=?");
+    const askedBy = (id: string | null | undefined) => {
+      if (!id) return null;
+      const row = origin.get(id) as { company: string; title: string } | undefined;
+      return row ? { applicationId: id, company: row.company, title: row.title } : null;
+    };
+    return { questions: questions.list().map(question => ({ ...question, askedBy: askedBy(question.seenIn?.applicationId),
+      scoped: questions.scopedAnswers(question.id).filter(entry => entry.scope === question.scope) })),
       // Per-application answers are given on the application's page and counted there.
       unanswered: questions.unansweredCount({ perApplication: false }) };
   });

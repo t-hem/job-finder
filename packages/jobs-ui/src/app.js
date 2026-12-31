@@ -1541,7 +1541,10 @@ async function answersPage() {
       actions = [remove];
     }
     return tr = h('tr', { class: wasNeeded ? 'unanswered' : '' },
-      h('td', {}, h('div', {}, question.question), h('div', { class: 'muted' }, `${question.answerType}${question.options.length ? ` · ${question.options.length} options` : ''} · ${where}`), scope),
+      h('td', {}, h('div', {}, question.question), h('div', { class: 'muted' }, `${question.answerType}${question.options.length ? ` · ${question.options.length} options` : ''} · ${where}`),
+        // The application whose form first asked it: open the case from here.
+        question.askedBy ? h('div', { class: 'muted' }, 'First asked by ', h('a', { href: `#/app/${question.askedBy.applicationId}` }, `${question.askedBy.company} — ${question.askedBy.title}`)) : null,
+        scope),
       h('td', { class: 'answer' }, answerCell),
       h('td', {}, h('div', { class: 'row' }, actions)));
   });
