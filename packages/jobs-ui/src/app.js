@@ -215,20 +215,15 @@ async function advance(item, reason, settingsRevision) {
   if (await approveWaiting(item, reason, settingsRevision)) return true;
   const send = item.waiting.find(entry => entry.kind === 'send');
   if (!send) return false;
-  const result = await api(`/api/attempts/${send.attemptId}/submit`, {});
-  // A stale capture was taken again: the posting is gone (cancelled) or the draft is being rebuilt.
-  if (result.cancelled || result.requeued) return true;
-  if (result.blocked) throw new Error(`not sent: ${result.blocked.detail}`);
-  if (result.outcome && result.outcome !== 'submitted') throw new Error(`send finished as ${result.outcome}${result.detail ? `: ${result.detail}` : ''}`);
-  // The site took it, but the attempt had already been closed: nothing was recorded, so it is not counted as sent.
-  if (result.outcome === 'submitted' && result.state !== 'submitted') throw new Error(sentButNotRecorded(result));
+  // Queued for the background send job, which sends them one at a time (closing this page stops nothing).
+  await api(`/api/attempts/${send.attemptId}/queue-send`, { reason });
   return true;
 }
 const stepCounts = list => ({ approve: list.filter(item => item.waiting.some(entry => entry.reviewId || entry.kind === 'application-approval')).length,
   send: list.filter(item => !item.waiting.some(entry => entry.reviewId || entry.kind === 'application-approval') && item.waiting.some(entry => entry.kind === 'send')).length });
 const stepQuestion = (list, how) => { const { approve, send } = stepCounts(list);
   if (!approve && !send) return `Nothing${how.replace(/^ for/, ' among')} is waiting on an approval or a send. Continue anyway?`;
-  return `${[approve ? `Approve ${approve}` : null, send ? `SEND ${send} to the employer${send === 1 ? '' : 's'} now` : null].filter(Boolean).join(' and ')}${how}?${send ? ' A sent application cannot be taken back.' : ''}`; };
+  return `${[approve ? `Approve ${approve}` : null, send ? `SEND ${send} to the employer${send === 1 ? '' : 's'} (the background send job sends them one at a time)` : null].filter(Boolean).join(' and ')}${how}?${send ? ' A sent application cannot be taken back.' : ''}`; };
 const cancelItem = (item, reason) => api(`/api/work/${item.id}/cancel`, { reason });
 /** Asks for the reason, then cancels. Returns null if you changed your mind. */
 const askCancelReason = (what = 'this application') => {
@@ -262,6 +257,7 @@ function waitingLine(item) {
     entry.kind === 'choose-kind' ? [' ', h('a', { href: `#/app/${item.id}` }, 'Choose one and press Start')] : null));
   // A send in progress (it may be waiting on an emailed code): nothing to do but wait.
   if (item.sending) return h('span', {}, pill('sending', 'good'), ' Sending to the employer…');
+  if (item.stage?.stage === 'waiting_on_send') return h('span', {}, pill('queued', 'good'), ' ', item.stage.detail ?? 'Waiting on the background send job');
   if (item.agent) return h('span', { class: 'muted' }, `An agent is working on it: ${item.agent.state}${item.agent.sessions ? ` · session ${item.agent.sessions}` : ''} · ${item.agent.toolCalls} tool calls`);
   if (STARTABLE.includes(item.state)) return h('span', { class: 'muted' }, 'In the queue: the background job starts it (or press Start)');
   if (item.blockReason) return h('span', { class: 'muted' }, item.blockReason);
@@ -269,7 +265,7 @@ function waitingLine(item) {
 }
 
 // The pipeline's stages, furthest along first: the list's default order.
-const STAGE_ORDER = ['ready_to_send', 'approve', 'needs_input', 'answer', 'resume_review', 'edit', 'assemble', 'ready_to_prepare', 'screened', 'captured', 'new'];
+const STAGE_ORDER = ['waiting_on_send', 'ready_to_send', 'approve', 'needs_input', 'answer', 'resume_review', 'edit', 'assemble', 'ready_to_prepare', 'screened', 'captured', 'new'];
 const stageRank = item => { const at = STAGE_ORDER.indexOf(item.stage?.stage); return at < 0 ? STAGE_ORDER.length : at; };
 // What an application can be waiting on you for, in full: an error first, then nearest to sending.
 const WAITING_LABELS = { error: 'Error (needs a look)', send: 'Approved and ready to send', 'application-approval': 'Approve the filled application', resume: 'Review résumé',

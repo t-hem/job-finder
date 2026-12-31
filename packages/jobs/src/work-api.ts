@@ -1,3 +1,4 @@
+import { WAITING_ON_SEND } from "./send-queue.js";
 import { event } from "./events.js";
 import { cancelCase, ENDED_STATES, hasSend, sqlList } from "./cases.js";
 import { enterStage } from "./history.js";
@@ -420,7 +421,8 @@ function build(db: DatabaseSync, engine: StageEngine, settings: Settings, id: st
     if (reason.startsWith("start_failed:")) waiting.push({ kind: "start-failed", detail: reason.slice("start_failed:".length).trim() });
     if (attempt?.["state"] === "draft") waiting.push({ kind: "application-approval", detail: "Approve the filled application", attemptId: String(attempt["id"]),
       manifestHash: String((JSON.parse(String(attempt["manifest_json"])) as Row)["manifestHash"]) });
-    if (attempt?.["state"] === "approved") waiting.push({ kind: "send", detail: "Approved and ready to send", attemptId: String(attempt["id"]) });
+    // Queued for the send job, it waits on nothing of yours.
+    if (attempt?.["state"] === "approved" && application["current_stage"] !== WAITING_ON_SEND) waiting.push({ kind: "send", detail: "Approved and ready to send", attemptId: String(attempt["id"]) });
     if (agent?.idle) waiting.push({ kind: "agent-idle", detail: `${agent.label}: no tool call since ${agent.lastActivityAt}`, stageRunId: agent.id });
     if (agent && agent.state === "pending" && agent.dispatchFailures) waiting.push({ kind: "agent-failed", detail: `${agent.label}: ${agent.lastError}`, stageRunId: agent.id });
   }

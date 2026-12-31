@@ -18,6 +18,7 @@ import type { ApplicationAdapter, CodeHandoff, FormSession, SubmitOutcome } from
 import type { HttpClient } from "../src/net.js";
 import type { Settings } from "../src/settings.js";
 import { ResumeTexts, hashKey } from "../src/texts.js";
+import { drainSends, queueSend, queuedSends, WAITING_ON_SEND } from "../src/send-queue.js";
 import { ResumeFiles } from "../src/resume-pdf.js";
 
 const offline: HttpClient = { async get() { throw new Error("fixture adapter must not use the network"); } };
@@ -524,4 +525,37 @@ test("the send's session keeps the optional steps: revealed questions are filled
   const f = await prepared(t, { adapter: () => new RevealingAdapter({ outcome: "submitted" }), createSession: () => session });
   assert.equal((await f.submission.submit(f.attemptId, { actor: "operator" })).state, "submitted");
   assert.deepEqual(used, ["newFields", "submit", "pageScreenshots"]);
+});
+
+test("a queued send waits on the send job, which sends it once; one refused comes back to you with why", async (t) => {
+  const f = await prepared(t);
+  const db = f.store.db;
+  const stage = () => db.prepare("SELECT current_stage, block_reason FROM applications WHERE id=?").get(f.applicationId) as Record<string, unknown>;
+  queueSend(db, f.attemptId, "lazy pass", NOW);
+  queueSend(db, f.attemptId, "lazy pass", NOW);
+  assert.equal(stage().current_stage, WAITING_ON_SEND);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM stage_history WHERE application_id=? AND stage=?").get(f.applicationId, WAITING_ON_SEND)!.n, 1, "queuing twice queues once");
+  assert.deepEqual(queuedSends(db).map(entry => entry.attemptId), [f.attemptId]);
+  assert.equal(adapterOf(f).calls, 0, "queuing sends nothing by itself");
+  const sent = await drainSends({ db, now: () => NOW }, attemptId => f.submission.submit(attemptId, { actor: "send job" }), new AbortController().signal);
+  assert.equal(sent, 1);
+  assert.equal(adapterOf(f).calls, 1);
+  assert.equal(stage().current_stage, "submitted");
+  assert.deepEqual(queuedSends(db), []);
+  assert.throws(() => queueSend(db, f.attemptId, "you", NOW), /only an approved one/);
+
+  // Paused: the gate refuses it, so it is not sent and waits on you again.
+  const g = await prepared(t);
+  queueSend(g.store.db, g.attemptId, "you", NOW);
+  g.settings({ paused: true });
+  await drainSends({ db: g.store.db, now: () => NOW }, attemptId => g.submission.submit(attemptId, { actor: "send job" }), new AbortController().signal);
+  assert.equal(adapterOf(g).calls, 0);
+  const back = g.store.db.prepare("SELECT stage, detail FROM stage_history WHERE application_id=? ORDER BY id DESC LIMIT 1").get(g.applicationId) as Record<string, unknown>;
+  assert.equal(back.stage, "ready_to_send");
+  assert.match(String(back.detail), /^Not sent: /);
+  assert.deepEqual(queuedSends(g.store.db), []);
+  // A stopped service starts no more sends.
+  queueSend(g.store.db, g.attemptId, "you", NOW);
+  const stopped = new AbortController(); stopped.abort();
+  assert.equal(await drainSends({ db: g.store.db, now: () => NOW }, async () => { throw new Error("must not send"); }, stopped.signal), 0);
 });
