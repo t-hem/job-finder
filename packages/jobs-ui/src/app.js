@@ -1496,7 +1496,9 @@ async function answersPage() {
       const suggested = question.answer === null && question.suggestion;
       const editor = answerEditor(suggested ? { ...question, answer: question.suggestion.answer } : question);
       const from = ids => ids.map(id => `#${id}`).join(', ');
+      const lazy = question.answerSource?.by === 'llm' && question.answerSource.savedBy === 'lazy';
       const origin = question.answerSource?.by === 'match' ? `Filled from the same question asked elsewhere (${from(question.answerSource.from)})`
+        : lazy ? null
         : question.answerSource?.by === 'llm' ? `The model's suggestion (from ${from(question.answerSource.from)}), saved by you` : null;
       let badge = null;
       if (suggested) {
@@ -1504,6 +1506,9 @@ async function answersPage() {
         badge = h('div', { class: 'suggested' }, h('strong', {}, 'Auto-filled by the model'), ` from ${from(question.suggestion.from)}`,
           question.suggestion.note ? h('span', { class: 'muted' }, ` · ${question.suggestion.note}`) : null, ' — check it and Save. ', clear);
       }
+      // Lazy approved: used to fill forms, never to answer other questions, until you Save it as yours.
+      if (lazy) badge = h('div', { class: 'suggested' }, h('strong', {}, 'Lazy approved'), ` · the model's suggestion from ${from(question.answerSource.from)}, not checked.`,
+        h('span', { class: 'muted' }, ' It fills forms but is not used to answer other questions. Save it to make it yours.'));
       answerCell = [badge, editor.el, origin ? h('div', { class: 'muted' }, origin) : null];
       actions = [h('button', { class: 'primary', onclick: () => { const answer = editor.read();
         void inPlace('Answer saved', () => api(`/api/questions/${question.id}/answer`, { answer }, 'PUT'),
@@ -1551,7 +1556,12 @@ async function answersPage() {
       h('button', { title: 'Offer every unanswered question to the model again, with the answers saved since', onclick: () => void act(null, async () => {
         const { queued } = await api('/api/questions/suggest-again', {});
         toast(`${queued} question(s) will be offered to the model again in the background`);
-      }) }, 'Ask the model again')),
+      }) }, 'Ask the model again'),
+      suggestions ? h('button', { title: 'Save every answer the model auto-filled, unchecked. Each is marked lazy approved: it fills forms, but is never used to answer other questions until you Save it yourself.',
+        onclick: () => void act(null, async () => {
+          const { approved } = await api('/api/questions/lazy-approve', {});
+          toast(`${approved} auto-filled answer(s) lazy approved`);
+        }) }, `Lazy approve (${suggestions})`) : null),
     suggestions ? h('p', {}, `${suggestions} answer(s) at the top were auto-filled by the model from your other answers. They are not used until you Save them.`) : null,
     h('table', { class: 'answers' }, h('thead', {}, h('tr', {}, h('th', {}, 'Question'), h('th', {}, 'Answer'), h('th', {}, ''))), h('tbody', {}, rows)),
     rows.length ? null : h('p', { class: 'empty' }, answersView === 'needed' ? 'Every question has an answer.' : 'No questions yet. They appear as application forms ask them.'),

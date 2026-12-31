@@ -94,3 +94,43 @@ test("a type-ahead answer with a US state's two letters is also looked for with 
   assert.deepEqual(suggestionWordings("Iowa City, IA"), ["iowa city, ia", "iowa city, iowa"]);
   assert.deepEqual(suggestionWordings("DePaul University"), ["depaul university"]);
 });
+
+test("lazy approve saves every suggestion unchecked; a lazy answer fills forms but is never a reference until you save it", async t => {
+  const { store, bank: questions } = bank(t);
+  const checked = questions.add({ question: "Will you require visa sponsorship?", answerType: "select", options: ["Yes", "No"] }).question;
+  questions.answer(checked.id, "No");
+  const notice = questions.add({ question: "Notice period", answerType: "select", options: ["Immediately", "2 weeks"] }).question;
+  questions.suggest(notice.id, { answer: "2 weeks", model: "m", from: [checked.id], note: null, runId: "r", at: "2026-12-29T12:00:00Z" });
+  const gender = questions.add({ question: "Gender", answerType: "select", options: ["Male", "Female"] }).question;
+  questions.suggest(gender.id, { answer: "Male", model: "m", from: [checked.id], note: null, runId: "r", at: "2026-12-29T12:00:00Z" });
+
+  assert.deepEqual(questions.lazyApprove().sort(), [notice.id, gender.id].sort());
+  const lazy = questions.get(gender.id)!;
+  assert.equal(lazy.answer, "Male", "it is the answer now: forms are filled with it");
+  assert.equal(lazy.suggestion, null);
+  assert.deepEqual(lazy.answerSource, { by: "llm", model: "m", from: [checked.id], savedBy: "lazy" });
+  assert.equal(questions.lazyApprove().length, 0, "nothing waits any more");
+
+  // Not copied to the same question asked elsewhere.
+  const resolution = questions.resolve([{ name: "g", label: "What is your gender?", type: "radio", required: true, options: ["Male", "Female"] }],
+    {}, { adapterId: "ashby", host: "jobs.ashbyhq.com", applicationId: null }, { applicationId: "a1", company: "Acme" });
+  assert.deepEqual(resolution.unanswered.map(need => need.field), ["g"], "a lazy answer is not matched onto another question");
+
+  // Not shown to the model as an answer it may use, and not accepted as a source.
+  const other = resolution.unanswered[0]!.questionId;
+  const requests: { messages: { content: string }[] }[] = [];
+  const send = (async (_url: string, init: { body: string }) => {
+    requests.push(JSON.parse(init.body));
+    const reply = { answers: [{ id: other, status: "answered", answer: ["Male"], from: [gender.id], note: "from the lazy one" }] };
+    return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(reply) } }] }), { status: 200 });
+  }) as unknown as typeof fetch;
+  await suggestAnswers({ db: store.db, key: "test-key", send, ids: [other] });
+  const offered = JSON.parse(requests[0]!.messages[1]!.content) as { answered: { id: number }[] };
+  assert.deepEqual(offered.answered.map(q => q.id), [checked.id], "only the answer you checked is a reference");
+  assert.equal(questions.get(other)!.suggestion, null, "a suggestion citing a lazy answer is dropped");
+
+  // Saving it as it is makes it yours: still the model's answer, now checked, and a reference.
+  const confirmed = questions.answer(gender.id, "Male");
+  assert.deepEqual(confirmed.answerSource, { by: "llm", model: "m", from: [checked.id], savedBy: "you" });
+  assert.equal(questions.autoFill(other)!.answer, "Male", "now it is copied to the same question");
+});

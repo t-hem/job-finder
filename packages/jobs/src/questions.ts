@@ -43,7 +43,23 @@ export type Question = { id: number; question: string; answerType: AnswerType; o
   answerSource: AnswerOrigin | null;
   /** The model's suggestion, waiting for you to save it (or clear it); null when there is none. */
   suggestion: Suggestion | null };
-export type AnswerOrigin = { by: "you" } | { by: "match"; from: number[] } | { by: "llm"; model: string; from: number[]; savedBy: "you" };
+/**
+ * Where a saved answer came from. A model suggestion is saved by you one at a time, or "lazy":
+ * all at once with Lazy approve, unchecked. A lazy answer fills forms, but is never a reference
+ * for answering other questions (see isReference), so a misreading cannot spread.
+ */
+export type AnswerOrigin = { by: "you" } | { by: "match"; from: number[] } | { by: "llm"; model: string; from: number[]; savedBy: "you" | "lazy" };
+/** Whether an answer was lazy approved: saved from the model's suggestion without being checked. */
+export function lazyApproved(question: Pick<Question, "answerSource">): boolean {
+  return question.answerSource?.by === "llm" && question.answerSource.savedBy === "lazy";
+}
+/**
+ * Whether an answered question may be used to answer others (by the model's suggestions or by
+ * matching the same question asked elsewhere): it holds everywhere and was not lazy approved.
+ */
+export function isReference(question: Question): boolean {
+  return question.answer !== null && question.scope === "everywhere" && !lazyApproved(question);
+}
 export type Suggestion = { answer: Answer; model: string; from: number[]; note: string | null; runId: string; at: string };
 /** What a form is being filled for: the company and application a scoped answer belongs to. */
 export type Target = { applicationId: string; company: string; title?: string };
@@ -267,7 +283,12 @@ export class QuestionBank {
     if (!current) throw new AppError("question_missing", "No such question", 404);
     const value = answer === null ? null : validAnswer(current, answer);
     const suggested = current.suggestion && value !== null && origin.by === "you" && JSON.stringify(current.suggestion.answer) === JSON.stringify(value);
-    const source: AnswerOrigin | null = value === null ? null : suggested ? { by: "llm", model: current.suggestion!.model, from: current.suggestion!.from, savedBy: "you" } : origin;
+    // Saving a lazy approved answer as it is confirms it: it is still the model's, now checked by you.
+    const confirmed = !suggested && value !== null && origin.by === "you" && current.answerSource?.by === "llm" && lazyApproved(current)
+      && JSON.stringify(current.answer) === JSON.stringify(value);
+    const source: AnswerOrigin | null = value === null ? null
+      : suggested ? { by: "llm", model: current.suggestion!.model, from: current.suggestion!.from, savedBy: "you" }
+      : confirmed && current.answerSource?.by === "llm" ? { ...current.answerSource, savedBy: "you" } : origin;
     const time = new Date(this.now()).toISOString();
     this.db.prepare("UPDATE questions SET answer_json=?,answer_source_json=?,suggestion_json=CASE WHEN ? IS NULL THEN suggestion_json ELSE NULL END,updated_at=?,answered_at=? WHERE id=?")
       .run(value === null ? null : JSON.stringify(value), source === null ? null : JSON.stringify(source), value === null ? null : 1, time, value === null ? null : time, id);
@@ -282,7 +303,8 @@ export class QuestionBank {
   autoFill(id: number): Question | null {
     const question = this.get(id);
     if (!question || question.answer !== null || question.scope !== "everywhere") return null;
-    const answered = (this.db.prepare("SELECT * FROM questions WHERE answer_json IS NOT NULL AND scope='everywhere'").all() as Record<string, unknown>[]).map(row);
+    // Lazy approved answers are not references: only what you checked is copied elsewhere.
+    const answered = (this.db.prepare("SELECT * FROM questions WHERE answer_json IS NOT NULL AND scope='everywhere'").all() as Record<string, unknown>[]).map(row).filter(isReference);
     const found = inferAnswer(question, answered);
     if (!found) return null;
     try { return this.answer(id, found.answer, { by: "match", from: found.from }); }
@@ -300,6 +322,25 @@ export class QuestionBank {
     try { validAnswer(question, suggestion.answer); } catch { return false; }
     this.db.prepare("UPDATE questions SET suggestion_json=?,updated_at=? WHERE id=?").run(JSON.stringify(suggestion), new Date(this.now()).toISOString(), id);
     return true;
+  }
+  /**
+   * Lazy approve: saves every waiting model suggestion as its question's answer, unchecked, each
+   * marked as lazy approved (so it fills forms but is never used to answer other questions).
+   * Returns the ids saved; a suggestion that is no longer a valid answer is left waiting.
+   */
+  lazyApprove(): number[] {
+    const waiting = this.db.prepare("SELECT id FROM questions WHERE suggestion_json IS NOT NULL AND answer_json IS NULL ORDER BY id").all() as { id: number }[];
+    const saved: number[] = [];
+    for (const { id } of waiting) {
+      const question = this.get(Number(id));
+      if (!question?.suggestion) continue;
+      try {
+        this.answer(question.id, question.suggestion.answer, { by: "llm", model: question.suggestion.model, from: question.suggestion.from, savedBy: "lazy" });
+        saved.push(question.id);
+      } catch { /* no longer a valid answer for it: it stays a suggestion for you */ }
+    }
+    if (saved.length) event(this.db, "questions.lazy_approved", "question", "bank", { count: saved.length, questionIds: saved }, this.now());
+    return saved;
   }
   clearSuggestion(id: number): Question {
     if (!Number(this.db.prepare("UPDATE questions SET suggestion_json=NULL WHERE id=?").run(id).changes)) throw new AppError("question_missing", "No such question", 404);
