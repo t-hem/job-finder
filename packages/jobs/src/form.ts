@@ -590,7 +590,8 @@ export class PuppeteerFormSession implements FormSession {
         await input.click({ count: 3 });
         await page.keyboard.press("Backspace");
         await input.type(value, { delay: 40 });
-        shown = await page.waitForFunction(`[...document.querySelectorAll(${JSON.stringify(option)})].some(el => el.getClientRects().length)`, { timeout: 15_000 })
+        // A suggestion with words in it: an empty placeholder (the list opening while it searches) is not one.
+        shown = await page.waitForFunction(`[...document.querySelectorAll(${JSON.stringify(option)})].some(el => el.getClientRects().length && el.textContent.trim())`, { timeout: 15_000 })
           .then(() => true, () => false);
       }
       if (!shown) throw new SourceError("autocomplete_no_match", `The site suggested nothing for ${field} = ${JSON.stringify(value)} (typed 3 times)`, false);
