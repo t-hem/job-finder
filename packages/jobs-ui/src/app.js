@@ -138,7 +138,7 @@ function showChallenges(challenges) {
     return h('form', { class: 'row', onsubmit: event => {
       event.preventDefault();
       button.disabled = true; button.textContent = 'Stopping…';
-      void api(`/api/applications/${c.applicationId}/not-sent`, { reason: why.value || 'the site did not take it' })
+      void api(`/api/applications/${c.applicationId}/not-sent`, { reason: why.value })
         .then(() => toast('Stopped: nothing was sent. Apply on the site yourself, then record it on the case.'), error => {
           toast(error.message, true); button.disabled = false; button.textContent = 'Not sent: I\'ll apply myself';
         });

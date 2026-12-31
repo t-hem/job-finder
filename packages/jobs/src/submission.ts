@@ -186,9 +186,11 @@ export class SubmissionService {
    */
   #applyYourself(attemptId: string, applicationId: string, detail: string): void {
     const db = this.deps.db, at = this.now(), time = new Date(at).toISOString();
-    const why = detail.replace(/^You said it was not sent: /, "");
+    // Your reason as you gave it; an adapter that ends a send itself gives only its message.
+    const why = this.#stopped.get(attemptId) ?? detail;
     transaction(db, () => {
-      if (!Number(db.prepare("UPDATE application_attempts SET state='cancelled' WHERE id=? AND state='approved'").run(attemptId).changes)) return;
+      // From a draft (sent through the API without approval) as from an approved attempt.
+      if (!Number(db.prepare("UPDATE application_attempts SET state='cancelled' WHERE id=? AND state IN('approved','draft')").run(attemptId).changes)) return;
       db.prepare("UPDATE applications SET state='needs_input', block_reason=?, updated_at=? WHERE id=?").run(`${APPLY_YOURSELF}: ${why}`.slice(0, 500), time, applicationId);
       enterStage(db, { applicationId, stage: "apply_yourself", by: "you", detail: `Not sent (${why}): apply on the site yourself, then record it here`.slice(0, 500), at });
       event(db, "application.apply_yourself", "application", applicationId, { attemptId, reason: why }, at);
