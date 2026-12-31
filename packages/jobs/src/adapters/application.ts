@@ -38,6 +38,12 @@ export type SiteProfile = {
    * keys the whole group as one question.
    */
   checkboxGroup?: { container: string; title: string };
+  /**
+   * Radio groups whose inputs are named afresh on each load (Ashby prefixes each name with a
+   * per-load id): the group's container and its title, whose `for` attribute keys the group and
+   * whose text is its question.
+   */
+  radioGroup?: { container: string; title: string };
   /** Questions answered by clicking one of the site's buttons over a hidden input (Ashby's Yes/No): the group and its buttons. */
   choiceButtons?: { group: string; option: string };
   /**
