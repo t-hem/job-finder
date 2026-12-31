@@ -40,6 +40,7 @@ ${card('Are you legally authorized to work in Canada?', ['Yes', 'No'].map(v => `
 </ul>
 <input type="hidden" name="cards[${LANGS}][baseTemplate]" value="{}">
 <div id="h-captcha" class="h-captcha" data-sitekey="fixture"><iframe title="Widget containing checkbox for hCaptcha security challenge" src="about:blank" style="display:none"></iframe></div>
+<iframe class="enclave" src="about:blank#hcaptcha-enclave.html" style="position:fixed;top:0;left:0;width:800px;height:600px;border:0;pointer-events:none;background:transparent"></iframe>
 <iframe id="puzzle" title="Main content of the hCaptcha challenge" src="about:blank" style="display:none;width:400px;height:520px"></iframe>
 <button type="button" id="btn-submit" class="postings-btn template-btn-submit">Submit application</button>
 </form></div>
@@ -80,6 +81,8 @@ async function post() {
   const file = document.querySelector('[name=resume]').files[0];
   const payload = { fields, file: file ? { name: file.name, sha256: hex(await crypto.subtle.digest('SHA-256', await file.arrayBuffer())) } : null };
   await fetch(location.pathname, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+  // Slow to move on: the page is read while hCaptcha's helper frame is still there.
+  await new Promise(resolve => setTimeout(resolve, 1500));
   location.href = location.pathname.replace(/apply$/, 'thanks');
 }
 </script></body></html>`;
