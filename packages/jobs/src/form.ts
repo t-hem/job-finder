@@ -277,9 +277,12 @@ const READ_FORM = String.raw`(profile) => {
     seen.set(field.name, group); fields.push(group);
   }
   // Options are offered as a person reads them, when every one has a label; a label listed twice
-  // is offered once, and choosing it chooses each option it names.
+  // is offered once, and choosing it chooses each option it names. Options whose values do not
+  // tell them apart (radios with no value each read "on") are offered by the labels they have:
+  // one with no label is nothing a person could choose by name.
   for (const group of seen.values()) {
-    if (group.labels.every(Boolean)) { group.options = [...new Set(group.labels)]; group.byLabel = true; }
+    const alike = new Set(group.options).size < group.options.length;
+    if (group.labels.every(Boolean) || (alike && group.labels.some(Boolean))) { group.options = [...new Set(group.labels.filter(Boolean))]; group.byLabel = true; }
   }
   return fields.map(({ groupLabel, value, optionLabel, labels, ...field }) => field);
 }`;
