@@ -187,13 +187,18 @@ const READ_FORM = String.raw`(profile) => {
   // An attribute selector for a value read from the page, escaped so a quote or other character in a
   // field's name or id still makes a valid selector.
   const byAttr = (attr, value) => "[" + attr + "=\"" + CSS.escape(value) + "\"]";
+  // The group a box or radio belongs to, where the site names it by its title: the title, and the
+  // stable id its "for" gives (the inputs' own names may change on each load).
+  const titledGroup = el => {
+    const group = el.matches("input[type='checkbox']") ? profile.checkboxGroup : el.matches("input[type='radio']") ? profile.radioGroup : null;
+    const box = group && el.closest(group.container), title = box && box.querySelector(group.title);
+    const id = title && title.getAttribute("for");
+    return id && /^[\w.:-]+$/.test(id) ? { id, title, selector: group.container + ":has(" + group.title + byAttr("for", id) + ") input[type='" + el.type + "']" } : null;
+  };
   function keyOf(el) {
-    // A box in a "choose all that apply" group is keyed by the group, not by its own name.
-    if (profile.checkboxGroup && el.matches("input[type='checkbox']")) {
-      const box = el.closest(profile.checkboxGroup.container), title = box && box.querySelector(profile.checkboxGroup.title);
-      const id = title && title.getAttribute("for");
-      if (id && /^[\w.:-]+$/.test(id)) return { key: id, selector: profile.checkboxGroup.container + ":has(" + profile.checkboxGroup.title + byAttr("for", id) + ") input[type='checkbox']" };
-    }
+    // A box in a "choose all that apply" group, or a radio in a titled group, is keyed by the group.
+    const titled = titledGroup(el);
+    if (titled) return { key: titled.id, selector: titled.selector };
     for (const attr of profile.keys || []) {
       for (let node = el, depth = 0; node && node !== document.body && depth < 8; node = node.parentElement, depth++) {
         const value = node.getAttribute(attr);
@@ -263,7 +268,7 @@ const READ_FORM = String.raw`(profile) => {
       required: !(el.getAttribute("role") === "combobox" && el.value) && (el.required || el.getAttribute("aria-required") === "true" || marked(label) || !!(asked && asked.required)),
       options: options.length ? options : undefined, accept: accept.length ? accept : undefined,
       // A group's question: its fieldset legend, else the site's question text.
-      groupLabel: clean(legend && textOf(legend)) || clean(labelledBy(group)) || clean(asked && asked.text), value: el.getAttribute("value") || "on",
+      groupLabel: clean(legend && textOf(legend)) || clean(titledGroup(el) && textOf(titledGroup(el).title)) || clean(labelledBy(group)) || clean(asked && asked.text), value: el.getAttribute("value") || "on",
       optionLabel: type === "radio" || type === "checkbox" ? optionLabel(el) : "", byLabel: selectByText || undefined };
   }).filter(Boolean);
   // Radio buttons, and checkboxes sharing a name, are one question with options.
