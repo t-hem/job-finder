@@ -55,7 +55,9 @@ const CHALLENGE_SCRIPT = `(() => {
   const sources = [...document.querySelectorAll("script[src], iframe")].map(el => el.src || "").concat([...document.querySelectorAll("iframe")].map(f => f.title || ""));
   const vendor = (vendors.find(([, pattern]) => sources.some(src => pattern.test(src))) || [null])[0];
   const shown = frame => {
-    if (/[?&]size=invisible/.test(frame.src || "")) return false;
+    // An invisible check, or hCaptcha's helper frames (its "enclave", full-page sized but never a
+    // puzzle anyone sees), is not a puzzle on screen.
+    if (/[?&]size=invisible|hcaptcha-enclave/.test(frame.src || "")) return false;
     const box = frame.getBoundingClientRect();
     if (box.width < 30 || box.height < 30) return false;
     for (let el = frame; el; el = el.parentElement) {
