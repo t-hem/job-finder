@@ -14,23 +14,30 @@ import { LAZY_REASON } from "./reviews.js";
  * effective policy and the evidence all pass at that moment.
  */
 /**
- * Sends one attempt now, as you or the send job. A posting captured too long ago is taken
- * again: a posting that is gone cancels the case; otherwise the application goes back to be
- * prepared from the new capture (its draft is rebuilt and reviewed again) instead of waiting on you.
+ * Sends one attempt now, as you or the send job. A posting captured too long ago, or whose form
+ * has no submit control any more (a closed posting's form page sends you to the board's error
+ * page), is taken again: a posting that is gone cancels the case; otherwise the application goes
+ * back to be prepared from the new capture (its draft is rebuilt and reviewed again) instead of
+ * waiting on you.
  */
 export async function sendAttempt(services: Services, attemptId: string, actor: string) {
   const { db, now, submission, createSession } = services;
   if (!createSession) throw new AppError("browser_unavailable", "No supervised browser is configured; submissions cannot be sent", 409);
   const clock = now ?? Date.now;
   const result = await submission.submit(attemptId, { actor });
-  if (result.blocked?.code !== "stale_capture") return result;
+  const code = result.blocked?.code;
+  if (code !== "stale_capture" && code !== "submit_control_missing") return result;
   const applicationId = String(db.prepare("SELECT application_id FROM application_attempts WHERE id=?").get(attemptId)!["application_id"]);
-  const refreshed = await ensureCapture(services, applicationId, clock);
+  const refreshed = await ensureCapture(services, applicationId, clock, code === "submit_control_missing");
   if ("cancelled" in refreshed) return { ...result, cancelled: refreshed.cancelled };
   db.prepare("UPDATE applications SET block_reason=NULL, updated_at=? WHERE id=?").run(new Date(clock()).toISOString(), applicationId);
-  enterStage(db, { applicationId, stage: "ready_to_prepare", by: "system", detail: "The posting capture was stale: taken again, so the draft is prepared again from it", at: clock() });
-  event(db, "application.requeued", "application", applicationId, { reason: "stale_capture", attemptId }, clock());
-  return { ...result, requeued: true };
+  // Why, in words: in the case's history and in what the Send button tells you.
+  const why = code === "stale_capture"
+    ? "The posting capture was stale: taken again, so the draft is prepared again from it"
+    : "The form had no submit control, but the posting is still up: taken again, so the draft is prepared again from it";
+  enterStage(db, { applicationId, stage: "ready_to_prepare", by: "system", at: clock(), detail: why });
+  event(db, "application.requeued", "application", applicationId, { reason: code, attemptId }, clock());
+  return { ...result, requeued: true, why };
 }
 
 export function submissionRoutes(app: FastifyInstance, services: Services): void {
