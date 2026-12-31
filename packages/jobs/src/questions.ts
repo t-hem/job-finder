@@ -329,7 +329,9 @@ export class QuestionBank {
    * Returns the ids saved; a suggestion that is no longer a valid answer is left waiting.
    */
   lazyApprove(): number[] {
-    const waiting = this.db.prepare("SELECT id FROM questions WHERE suggestion_json IS NOT NULL AND answer_json IS NULL ORDER BY id").all() as { id: number }[];
+    // Only questions that hold everywhere: a suggestion left on one re-scoped to a company or an
+    // application would be saved as an answer nothing reads (those are answered per company or application).
+    const waiting = this.db.prepare("SELECT id FROM questions WHERE suggestion_json IS NOT NULL AND answer_json IS NULL AND scope='everywhere' ORDER BY id").all() as { id: number }[];
     const saved: number[] = [];
     for (const { id } of waiting) {
       const question = this.get(Number(id));

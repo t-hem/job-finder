@@ -110,6 +110,12 @@ test("lazy approve saves every suggestion unchecked; a lazy answer fills forms b
   assert.equal(lazy.suggestion, null);
   assert.deepEqual(lazy.answerSource, { by: "llm", model: "m", from: [checked.id], savedBy: "lazy" });
   assert.equal(questions.lazyApprove().length, 0, "nothing waits any more");
+  // A suggestion left on a question re-scoped to a company is not saved: nothing would read it.
+  const why = questions.add({ question: "Why us?", answerType: "text" }).question;
+  questions.suggest(why.id, { answer: "Anvils", model: "m", from: [checked.id], note: null, runId: "r", at: "2026-12-29T12:00:00Z" });
+  questions.setScope(why.id, "company");
+  assert.deepEqual(questions.lazyApprove(), []);
+  assert.equal(questions.get(why.id)!.answer, null);
 
   // Not copied to the same question asked elsewhere.
   const resolution = questions.resolve([{ name: "g", label: "What is your gender?", type: "radio", required: true, options: ["Male", "Female"] }],

@@ -1464,7 +1464,7 @@ async function answersPage() {
   // The model's suggestions first: filled in, waiting for you to save them.
   const listed = answersView === 'needed' ? questions.filter(needsYou) : questions;
   const shown = [...listed.filter(q => q.suggestion && q.answer === null), ...listed.filter(q => !(q.suggestion && q.answer === null))];
-  const suggestions = shown.filter(q => q.suggestion && q.answer === null).length;
+  const suggestions = shown.filter(q => q.suggestion && q.answer === null && q.scope === 'everywhere').length;
   const setView = view => { answersView = view; sessionStorage.setItem('jobs.answersView', view); void render(); };
   // Saving or removing changes only that row: answers typed in other boxes stay where they are.
   // New questions or answers from elsewhere show on the next visit or refresh.
