@@ -125,7 +125,11 @@ export interface FormSession {
  * is called once when the session starts waiting (the window is brought forward); `done` once
  * when it stops, solved or not. With `waitMs` 0 nobody is asked and nothing waits.
  */
-export type ChallengeHandoff = { waitMs: number; waiting(): void; done(solved: boolean): void };
+/** The code of a send you ended while it waited on a puzzle: you apply to that one yourself. */
+export const STOPPED_BY_YOU = "not_sent_apply_yourself";
+export type ChallengeHandoff = { waitMs: number; waiting(): void; done(solved: boolean): void;
+  /** Why you said it was not sent (the site flagged it, say), once you have: the wait ends then. */
+  stopped?(): string | null };
 /**
  * Asks you for a code the site emailed you, while the send waits. `ask` resolves with the code
  * you enter, or null when none came within `waitMs`; `error` is the site's message about the

@@ -14,7 +14,7 @@ import { SubmissionService } from "../src/submission.js";
 import { Policies } from "../src/policies.js";
 import { NothingSentError, SourceError } from "../src/errors.js";
 import type { findCode, InboxConfig } from "../src/inbox.js";
-import type { ApplicationAdapter, CodeHandoff, FormSession, SubmitOutcome } from "../src/adapters/application.js";
+import { STOPPED_BY_YOU, type ApplicationAdapter, type ChallengeHandoff, type CodeHandoff, type FormSession, type SubmitOutcome } from "../src/adapters/application.js";
 import type { HttpClient } from "../src/net.js";
 import type { Settings } from "../src/settings.js";
 import { ResumeTexts, hashKey } from "../src/texts.js";
@@ -42,7 +42,7 @@ class ScriptedAdapter implements ApplicationAdapter {
   async submit(): Promise<SubmitOutcome> { this.calls++; return typeof this.behaviour === "function" ? await this.behaviour() : this.behaviour; }
 }
 
-function fixture(t: TestContext, options: { settings?: Partial<Settings>; adapter?: (adapter: ApplicationAdapter) => ApplicationAdapter; createSession?: () => FormSession; pdf?: boolean; codeWaitMs?: number;
+function fixture(t: TestContext, options: { settings?: Partial<Settings>; adapter?: (adapter: ApplicationAdapter) => ApplicationAdapter; createSession?: () => FormSession; pdf?: boolean; codeWaitMs?: number; challengeWaitMs?: number;
   codeInbox?: () => InboxConfig | null; findCode?: typeof findCode } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jobs-submit-"));
   const store = new SettingsStore(path.join(dir, "jobs.sqlite"));
@@ -75,7 +75,7 @@ function fixture(t: TestContext, options: { settings?: Partial<Settings>; adapte
 
   const holder: { adapter: ApplicationAdapter } = { adapter: new ScriptedAdapter({ outcome: "submitted", confirmationText: "Thank you", externalId: "REF-1" }) };
   let injected: ApplicationAdapter | null = null;
-  const submission = new SubmissionService({ store, db: store.db, dir, http: offline, now: () => NOW, createSession: options.createSession, codeWaitMs: options.codeWaitMs,
+  const submission = new SubmissionService({ store, db: store.db, dir, http: offline, now: () => NOW, createSession: options.createSession, codeWaitMs: options.codeWaitMs, challengeWaitMs: options.challengeWaitMs,
     codeInbox: options.codeInbox, findCode: options.findCode, inboxPollMs: 5,
     createAdapter: () => {
       if (!options.adapter) return holder.adapter;
@@ -455,6 +455,37 @@ test("a send waiting for an emailed code asks you for it, types what you enter, 
   assert.deepEqual(f.submission.liveCodes(), []);
   const stored = JSON.stringify(f.store.db.prepare("SELECT * FROM events WHERE subject_id=?").all(f.applicationId));
   assert.ok(stored.includes("application.code_entered") && !stored.includes("abcd1234"), "the code itself is never stored");
+});
+
+/** A puzzle no one can solve (the site flagged the application): waits until you say it was not sent. */
+class FlaggedAdapter extends ScriptedAdapter {
+  override async submit(_input: unknown, context?: { challenge?: ChallengeHandoff }): Promise<SubmitOutcome> {
+    this.calls++;
+    const handoff = context!.challenge!;
+    handoff.waiting();
+    for (;;) {
+      const stopped = handoff.stopped?.();
+      if (stopped) { handoff.done(false); throw new NothingSentError(STOPPED_BY_YOU, `You said it was not sent: ${stopped}`, false); }
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+  }
+}
+
+test("a send you say was not sent ends at once, and the application waits for you to apply yourself", async (t) => {
+  const f = await prepared(t, { adapter: () => new FlaggedAdapter({ outcome: "submitted" }), challengeWaitMs: 60_000 });
+  queueSend(f.store.db, f.attemptId, "lazy pass", NOW);
+  const draining = drainSends({ db: f.store.db, now: () => NOW }, id => f.submission.submit(id, { actor: "send job" }), new AbortController().signal);
+  while (!f.submission.liveChallenges().length) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.throws(() => f.submission.notSent("someone-else", "flagged"), /No send for this application/);
+  f.submission.notSent(f.applicationId, "flagged as spam");
+  assert.equal(await draining, 1);
+  const db = f.store.db;
+  assert.equal(db.prepare("SELECT state FROM application_attempts WHERE id=?").get(f.attemptId)!.state, "cancelled", "the approval is withdrawn: nothing sends it again");
+  const application = db.prepare("SELECT state,block_reason,current_stage FROM applications WHERE id=?").get(f.applicationId)!;
+  assert.deepEqual([application.state, application.block_reason, application.current_stage], ["needs_input", "apply_yourself: flagged as spam", "apply_yourself"]);
+  assert.deepEqual(queuedSends(db), [], "out of the send queue, not back in ready to send");
+  assert.deepEqual(f.submission.liveChallenges(), []);
+  assert.equal(adapterOf(f).calls, 1);
 });
 
 test("a send waiting longer than the grace period for its code is not swept, and its outcome is recorded", async (t) => {

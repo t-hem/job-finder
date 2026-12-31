@@ -119,16 +119,35 @@ async function refreshHeader() {
 
 // A send waiting for a person to solve a CAPTCHA puzzle in the browser window. It is live: the
 // send carries on by itself once the puzzle is solved, so this is checked every few seconds.
+// Redrawn only when the sends change, so a reason being typed is never wiped by the refresh.
 const alerted = new Set();
+let challengesShown = '';
 function showChallenges(challenges) {
   const banner = $('challenge-banner');
+  const key = JSON.stringify([challenges.map(c => c.attemptId), 'Notification' in window && Notification.permission]);
+  if (key === challengesShown) return;
+  challengesShown = key;
   banner.hidden = challenges.length === 0;
   if (!challenges.length) { banner.replaceChildren(); return; }
   const time = iso => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  // When the site will not take it (flagged as spam, an error after solving), say so: the send
+  // ends now instead of at the end of the wait, and you apply to that one on the site yourself.
+  const notSent = c => {
+    const why = h('input', { type: 'text', placeholder: 'Why (e.g. flagged as spam)', size: 24 });
+    const button = h('button', { type: 'submit', title: 'Ends this send now. Nothing is sent, and the application waits for you to apply on the site yourself.' }, 'Not sent: I\'ll apply myself');
+    return h('form', { class: 'row', onsubmit: event => {
+      event.preventDefault();
+      button.disabled = true; button.textContent = 'Stopping…';
+      void api(`/api/applications/${c.applicationId}/not-sent`, { reason: why.value || 'the site did not take it' })
+        .then(() => toast('Stopped: nothing was sent. Apply on the site yourself, then record it on the case.'), error => {
+          toast(error.message, true); button.disabled = false; button.textContent = 'Not sent: I\'ll apply myself';
+        });
+    } }, h('a', { href: `#/app/${c.applicationId}` }, `${c.company} — ${c.title}`), ` (waiting until ${time(c.until)}) `, why, button);
+  };
   banner.replaceChildren(
     h('strong', {}, 'Solve a CAPTCHA puzzle in the job-finder browser window. '),
-    ...challenges.map(c => h('span', {}, h('a', { href: `#/app/${c.applicationId}` }, `${c.company} — ${c.title}`), ` (waiting until ${time(c.until)}). `)),
     'The application sends itself once it is solved; if it is not, nothing is sent.',
+    ...challenges.map(notSent),
     'Notification' in window && Notification.permission === 'default'
       ? h('button', { onclick: () => void Notification.requestPermission().then(() => showChallenges(challenges)) }, 'Alert me on this computer') : null);
   for (const c of challenges) {
@@ -265,10 +284,10 @@ function waitingLine(item) {
 }
 
 // The pipeline's stages, furthest along first: the list's default order.
-const STAGE_ORDER = ['waiting_on_send', 'ready_to_send', 'approve', 'needs_input', 'answer', 'resume_review', 'edit', 'assemble', 'ready_to_prepare', 'screened', 'captured', 'new'];
+const STAGE_ORDER = ['apply_yourself', 'waiting_on_send', 'ready_to_send', 'approve', 'needs_input', 'answer', 'resume_review', 'edit', 'assemble', 'ready_to_prepare', 'screened', 'captured', 'new'];
 const stageRank = item => { const at = STAGE_ORDER.indexOf(item.stage?.stage); return at < 0 ? STAGE_ORDER.length : at; };
 // What an application can be waiting on you for, in full: an error first, then nearest to sending.
-const WAITING_LABELS = { error: 'Error (needs a look)', send: 'Approved and ready to send', 'application-approval': 'Approve the filled application', resume: 'Review résumé',
+const WAITING_LABELS = { error: 'Error (needs a look)', 'apply-yourself': 'Apply on the site yourself', send: 'Approved and ready to send', 'application-approval': 'Approve the filled application', resume: 'Review résumé',
   questions: 'Answer questions', screening: 'Screening could not decide', 'choose-kind': 'Choose the kind of résumé', 'start-failed': 'Start failed', 'agent-failed': 'Agent could not be sent',
   'agent-idle': 'Agent gone quiet', 'possible-duplicate': 'Possible duplicate' };
 const WAITING_ORDER = Object.keys(WAITING_LABELS);
@@ -733,7 +752,8 @@ async function applicationPage(id) {
               ? h('span', { class: 'money-hint' }, `⚠ ${moneyFilled(attempt.manifest).length} salary / pay answer(s) filled in for you: check them below first`) : null),
           attempt?.id === entry.attemptId && attempt.manifest ? filledApplication(attempt.manifest, attempt.resume_id ?? attempt.manifest.resumeVersionId) : null,
           pkg.changesSinceReview ? h('details', {}, h('summary', {}, 'Changes since the last approval'), json(pkg.changesSinceReview)) : null,
-        ] : entry.kind === 'handoff' ? h('span', { class: 'muted' }, 'Do it, then "Mark resolved and continue" under Application below')
+        ] : entry.kind === 'apply-yourself' ? h('span', { class: 'muted' }, 'Apply on the site yourself, then "I applied by hand" under Application below')
+        : entry.kind === 'handoff' ? h('span', { class: 'muted' }, 'Do it, then "Mark resolved and continue" under Application below')
         : entry.kind === 'confirm-outcome' ? (item.attempt?.state === 'unknown' ? reconcileControls(item.attempt.id) : null)
         : entry.kind === 'error' ? [
           item.attempt?.state === 'unknown' ? reconcileControls(item.attempt.id)
