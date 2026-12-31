@@ -31,11 +31,13 @@ export async function sendAttempt(services: Services, attemptId: string, actor: 
   const refreshed = await ensureCapture(services, applicationId, clock, code === "submit_control_missing");
   if ("cancelled" in refreshed) return { ...result, cancelled: refreshed.cancelled };
   db.prepare("UPDATE applications SET block_reason=NULL, updated_at=? WHERE id=?").run(new Date(clock()).toISOString(), applicationId);
-  enterStage(db, { applicationId, stage: "ready_to_prepare", by: "system", at: clock(), detail: code === "stale_capture"
+  // Why, in words: in the case's history and in what the Send button tells you.
+  const why = code === "stale_capture"
     ? "The posting capture was stale: taken again, so the draft is prepared again from it"
-    : "The form had no submit control, but the posting is still up: taken again, so the draft is prepared again from it" });
+    : "The form had no submit control, but the posting is still up: taken again, so the draft is prepared again from it";
+  enterStage(db, { applicationId, stage: "ready_to_prepare", by: "system", at: clock(), detail: why });
   event(db, "application.requeued", "application", applicationId, { reason: code, attemptId }, clock());
-  return { ...result, requeued: true };
+  return { ...result, requeued: true, why };
 }
 
 export function submissionRoutes(app: FastifyInstance, services: Services): void {

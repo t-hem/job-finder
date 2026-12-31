@@ -743,7 +743,7 @@ async function applicationPage(id) {
           if (confirm('Send this application to the employer now?')) void act(null, async () => {
             const result = await api(`/api/attempts/${entry.attemptId}/submit`, {});
             if (result.cancelled) { toast(`Not sent: ${result.cancelled}. The case was cancelled.`); return result; }
-            if (result.requeued) { toast('Not sent: the posting capture was old. It was taken again and the form is being filled again for you to approve.'); return result; }
+            if (result.requeued) { toast(`Not sent. ${result.why}, for you to approve.`); return result; }
             if (result.blocked) throw new Error(`Not sent: ${result.blocked.detail}`);
             // "Sent" only when it was recorded as sent: a send the site took after its attempt was closed is not.
             if (result.outcome === 'submitted' && result.state !== 'submitted') toast(`Not recorded: ${sentButNotRecorded(result)}.`, true);
