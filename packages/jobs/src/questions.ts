@@ -192,7 +192,10 @@ export class QuestionBank {
     if (!current) throw new AppError("question_missing", "No such question", 404);
     if (!SCOPES.includes(scope)) throw new AppError("invalid_scope", "A scope is everywhere, company or application", 400);
     if (current.scope === scope) return current;
-    this.db.prepare("UPDATE questions SET scope=?,updated_at=? WHERE id=?").run(scope, new Date(this.now()).toISOString(), id);
+    // The model only suggests answers that hold everywhere: scoped elsewhere, a waiting suggestion
+    // could be neither shown, saved nor offered again, so it goes.
+    this.db.prepare("UPDATE questions SET scope=?,updated_at=?,suggestion_json=CASE WHEN ?='everywhere' THEN suggestion_json END WHERE id=?")
+      .run(scope, new Date(this.now()).toISOString(), scope, id);
     event(this.db, "question.scoped", "question", String(id), { question: current.question, from: current.scope, to: scope }, this.now());
     return this.get(id)!;
   }
