@@ -15,6 +15,10 @@ const { atsService, resumeText, answerAs } = await import('./ats-support.mjs');
 
 const PHONE = '4b71793a-c95c-4cc9-9d06-02e6ef7c5777', YEARS = '3080cfba-13cc-4441-94b9-159da1278e66', WHY = '0086e069-bc0c-467b-8d38-c3f023146e79';
 const SIDE = 'cd6d83fc-f7b7-4c26-8102-34f04f18c4bd', SIDE_Q = 'Do you have any side businesses or board positions?';
+// Radios with no value of their own (each reads "on"), named by their labels; one has none.
+const HUB = '7d2605b9-0000-4000-8000-00000000hub0', HUB_Q = 'Which office could you work from 3+ days per week?', HUB_NAME = `0f3252ac-0000-4000-8000-000000000001_${HUB}`;
+const hubs = (options) => `<fieldset class="ashby-application-form-input-radio-group"><label class="_heading_x _required_f7cvd_91 ashby-application-form-question-title" for="${HUB}">${HUB_Q}</label>`
+  + options.map((option, i) => `<div class="ashby-application-form-input-radio-group-option"><span><input type="radio" id="${HUB_NAME}-labeled-radio-${i}" name="${HUB_NAME}"></span><label for="${HUB_NAME}-labeled-radio-${i}">${option}</label></div>`).join('') + '</fieldset>';
 // A "choose all that apply" question as live Ashby draws it: each box is named after its option.
 const boxes = (field, title, options) => `<fieldset class="_container_x _fieldEntry_x ashby-application-form-input-checkbox-group"><label class="_heading_x _required_f7cvd_91 ashby-application-form-question-title" for="${field}">${title}</label>`
   + options.map((option, i) => `<div class="ashby-application-form-input-checkbox-group-option"><span><input type="checkbox" id="form_${field}-labeled-checkbox-${i}" name="${option}"></span><label for="form_${field}-labeled-checkbox-${i}" class="ashby-application-form-input-checkbox-group-option-label">${option}</label></div>`).join('') + '</fieldset>';
@@ -30,6 +34,7 @@ ${entry('_systemfield_location', 'Where do you plan on working from (for payroll
 ${entry('_systemfield_resume', 'Resume', '<div class="ashby-application-form-input-file"><input type="file" id="_systemfield_resume" style="display:none"><button class="dropzone">Upload File</button></div>')}
 ${entry(YEARS, 'Do you have a minimum of 7 years of experience building software?&nbsp;', `<div class="_yesno_x ashby-application-form-input-yesno"><button aria-pressed="false" data-option="yes">Yes</button><button aria-pressed="false" data-option="no">No</button><input type="checkbox" name="${YEARS}" style="display:none"></div>`)}
 ${boxes(SIDE, SIDE_Q, ['No', 'Yes'])}
+${hubs(['San Francisco', 'New York', 'Other - Remote', ''])}
 ${entry(WHY, 'Why do you want to work here?', `<textarea class="ashby-application-form-input-textarea" id="${WHY}" name="${WHY}" required></textarea>`)}
 <button class="_button_x _submitButton_x ashby-application-form-submit-button"><span>Submit Application</span></button>
 </div>
@@ -57,7 +62,8 @@ document.addEventListener('click', event => {
   const box = event.target.closest('fieldset input[type=checkbox]');
   if (box) setTimeout(() => { state.answers[box.id.split('_')[1].split('-labeled')[0]] = [...box.closest('fieldset').querySelectorAll('input:checked')].map(b => b.name); });
   const radio = event.target.closest('input[type=radio]');
-  if (radio) state.answers[radio.name] = radio.value;
+  // A radio with no value reads "on": what was chosen is its label.
+  if (radio) state.answers[radio.name] = radio.hasAttribute('value') ? radio.value : document.querySelector('label[for="' + radio.id + '"]').textContent;
   const option = event.target.closest('[data-option]');
   if (option) {
     for (const b of option.parentElement.querySelectorAll('[data-option]')) b.setAttribute('aria-pressed', String(b === option));
@@ -106,10 +112,13 @@ try {
   const waiting = await api(`/api/applications/${apps.sent}/prepare`, { adapterId: 'ashby', formUrl, answers });
   assert.equal(waiting.body.code, 'unanswered_questions', JSON.stringify(waiting.body));
   const asked = Object.fromEntries(bank.list().map(q => [q.question, q]));
-  assert.deepEqual(Object.keys(asked).sort(), ['Do you have a minimum of 7 years of experience building software?', SIDE_Q, 'SMS', 'Why do you want to work here?'],
+  assert.deepEqual(Object.keys(asked).sort(), ['Do you have a minimum of 7 years of experience building software?', SIDE_Q, 'SMS', HUB_Q, 'Why do you want to work here?'].sort(),
     'the Yes/No buttons are a question, the boxes named after their options are one, the consent radios carry their own heading, and the résumé (an unnamed, hidden input) is not a question');
   assert.deepEqual([asked[SIDE_Q].answerType, asked[SIDE_Q].options], ['checkboxes', ['No', 'Yes']], 'one question with its options, not a question per box');
   answerAs(bank, asked[SIDE_Q], ['No']);
+  assert.deepEqual([asked[HUB_Q].answerType, asked[HUB_Q].options], ['radio', ['San Francisco', 'New York', 'Other - Remote']],
+    'radios that all read "on" are offered by their labels; the one with no label is not an option');
+  answerAs(bank, asked[HUB_Q], 'Other - Remote');
   assert.deepEqual([asked['Do you have a minimum of 7 years of experience building software?'].answerType, asked['Do you have a minimum of 7 years of experience building software?'].options], ['radio', ['Yes', 'No']]);
   assert.doesNotMatch(waiting.body.detail, /SMS/, 'the consent is optional');
   bank.answer(asked['Do you have a minimum of 7 years of experience building software?'].id, 'Yes');
@@ -122,6 +131,7 @@ try {
   assert.equal(filled._systemfield_location, 'Toronto, Ontario, Canada', 'the unnamed place box, keyed by its question');
   assert.equal(filled[YEARS], 'Yes', 'the pressed Yes button');
   assert.equal(filled[SIDE], JSON.stringify(['No']), 'the No box is ticked, keyed by its question');
+  assert.equal(filled[HUB_NAME], 'Other - Remote', 'the radio chosen by its label');
   assert.equal(draft.body.manifest.uploads[0].field, '_systemfield_resume', 'the résumé went to the field labelled Resume');
   assert.equal(posts.length, 0, 'preparing never sends');
 
@@ -131,7 +141,7 @@ try {
   assert.equal(posts.length, 1);
   // What the app itself recorded from the events it saw, exactly as React would.
   assert.deepEqual(posts[0].answers, { _systemfield_name: 'Ada Lovelace', _systemfield_email: 'ada@example.test', [PHONE]: '+1 416 555 0100',
-    _systemfield_location: 'Toronto, Ontario, Canada', [YEARS]: 'yes', [SIDE]: ['No'], [WHY]: 'Because the fixtures are excellent.' });
+    _systemfield_location: 'Toronto, Ontario, Canada', [YEARS]: 'yes', [SIDE]: ['No'], [HUB_NAME]: 'Other - Remote', [WHY]: 'Because the fixtures are excellent.' });
   assert.equal(posts[0].resume.sha256, createHash('sha256').update(resumeText).digest('hex'), 'the exact résumé');
   assert.match(await service.receipt(sent.body.receiptHash), /successfully submitted/, 'the in-place confirmation is the receipt');
   console.log('ashby acceptance: ALL PASS');
