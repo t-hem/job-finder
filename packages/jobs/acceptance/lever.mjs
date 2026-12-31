@@ -121,7 +121,7 @@ const seed = name => {
   store.db.prepare('UPDATE applications SET selected_resume_id=? WHERE id=?').run(`resume-${name}`, id);
   return id;
 };
-const apps = { sent: seed('sent'), solved: seed('solved'), unsolved: seed('unsolved'), headless: seed('headless') };
+const apps = { sent: seed('sent'), solved: seed('solved'), unsolved: seed('unsolved'), flagged: seed('flagged'), headless: seed('headless') };
 const browser = new SupervisedBrowser({ executablePath: chrome, ...browserPaths(dir) });
 const config = { port: 0, token: 'lever-acceptance-token', allowedOrigins: [], allowPrivateImport: true };
 // A visible browser waits for a person (shortened here); a headless one never does.
@@ -225,6 +225,23 @@ try {
   assert.equal(expired.body.state, 'approved', 'nothing was sent, so it can be sent again');
   assert.equal(record.posts.length, 2, 'the puzzle stopped the post');
   assert.deepEqual(await live(), []);
+
+  // The site will not take it (flagged as spam): you say so, the send ends at once, nothing is
+  // posted, and the application waits for you to apply yourself, its approval withdrawn.
+  const flaggedAttempt = await prepared('flagged');
+  const flaggedStarted = Date.now();
+  const flagging = api(`/api/attempts/${flaggedAttempt}/submit`, {});
+  for (let i = 0; i < 60 && !(await live()).length; i++) await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal((await api(`/api/applications/${apps.flagged}/not-sent`, { reason: 'flagged as spam' })).status, 200);
+  const flagged = await flagging;
+  assert.equal(flagged.body.blocked?.code, 'not_sent_apply_yourself', JSON.stringify(flagged.body));
+  assert.ok(Date.now() - flaggedStarted < WAIT_MS, 'it did not wait out the puzzle');
+  assert.equal(flagged.body.state, 'cancelled');
+  assert.equal(record.posts.length, 2, 'nothing was posted');
+  assert.deepEqual(await live(), []);
+  const flaggedCase = store.db.prepare('SELECT state, block_reason, current_stage FROM applications WHERE id=?').get(apps.flagged);
+  assert.deepEqual({ ...flaggedCase }, { state: 'needs_input', block_reason: 'apply_yourself: flagged as spam', current_stage: 'apply_yourself' });
+  assert.equal((await api(`/api/applications/${apps.flagged}/not-sent`, { reason: 'again' })).status, 404, 'only a waiting send can be ended');
 
   // Headless, nobody can see the window: it stops at once.
   const headlessAttempt = await prepared('headless', call(headless));

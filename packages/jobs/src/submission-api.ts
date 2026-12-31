@@ -68,6 +68,11 @@ export function submissionRoutes(app: FastifyInstance, services: Services): void
     schema: { body: { type: "object", additionalProperties: false, required: ["code"], properties: { code: { type: "string", minLength: 1, maxLength: 40 } } } },
   }, async req => submission.enterCode(req.params.id, req.body.code));
 
+  /** You say a send waiting on a puzzle was not sent, and why: it ends now, and you apply yourself. */
+  app.post<{ Params: { id: string }; Body: { reason: string } }>("/api/applications/:id/not-sent", {
+    schema: { body: { type: "object", additionalProperties: false, required: ["reason"], properties: { reason: { type: "string", maxLength: 500 } } } },
+  }, async req => submission.notSent(req.params.id, req.body.reason));
+
   app.post<{ Params: { id: string } }>("/api/attempts/:id/submit", async req => sendAttempt(services, req.params.id, "operator"));
   /** Queues an approved application for the background send job (a bulk send, or a lazy pass). */
   app.post<{ Params: { id: string }; Body: { reason?: string } }>("/api/attempts/:id/queue-send", {

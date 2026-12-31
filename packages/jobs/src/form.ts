@@ -3,7 +3,7 @@ import { NothingSentError, SourceError } from "./errors.js";
 import { assertImportableUrl } from "./net.js";
 import { guardBrowserRequests } from "./browser-network.js";
 import { webpScreenshot } from "./screenshots.js";
-import type { ChallengeHandoff, CodeHandoff, FormField, FormInspection, FormSession, ObservedForm, SiteProfile, SubmitConfirmation } from "./adapters/application.js";
+import { STOPPED_BY_YOU, type ChallengeHandoff, type CodeHandoff, type FormField, type FormInspection, type FormSession, type ObservedForm, type SiteProfile, type SubmitConfirmation } from "./adapters/application.js";
 type Page = import("puppeteer-core").Page;
 
 /** Narrow browser-side interop: these callbacks are serialized into the page, not run in Node. */
@@ -787,6 +787,14 @@ export class PuppeteerFormSession implements FormSession {
           handoff.waiting();
           await page.bringToFront().catch(() => undefined);
           deadline = Date.now() + handoff.waitMs;
+        }
+        // You said it was not sent (the site flagged it as spam, say): the wait ends now. Still on
+        // the pressed page, nothing was posted; past it, what happened is for you to confirm.
+        const stopped = asked ? handoff!.stopped?.() : null;
+        if (stopped) {
+          finish(false);
+          if (unposted) throw new NothingSentError(STOPPED_BY_YOU, `You said it was not sent: ${stopped}`, false);
+          return { finalUrl: page.url(), confirmationText: null, externalId: null, result: null };
         }
         if (Date.now() > deadline) {
           if (asked && unposted) {

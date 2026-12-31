@@ -11,7 +11,7 @@ import { reviewPolicy } from "./applications.js";
 import { AUTO_REASON } from "./reviews.js";
 import type { HttpClient } from "./net.js";
 import { Policies, type Policy } from "./policies.js";
-import { createApplicationAdapter, type ApplicationAdapter, type ChallengeHandoff, type CodeHandoff, type FormSession, type SubmitOutcome } from "./adapters/application.js";
+import { createApplicationAdapter, STOPPED_BY_YOU, type ApplicationAdapter, type ChallengeHandoff, type CodeHandoff, type FormSession, type SubmitOutcome } from "./adapters/application.js";
 import { MAX_CAPTURE_AGE_MS, releaseUpload, resumeFileUpload, resumeUpload } from "./evidence.js";
 import { ResumeFiles } from "./resume-pdf.js";
 import type { FileUpload } from "./adapters/application.js";
@@ -26,6 +26,8 @@ export const SUBMISSION_GRACE_MS = 10 * 60 * 1000;
 export const CHALLENGE_WAIT_MS = 8 * 60 * 1000;
 /** A send waiting on a person at the browser window right now. Lives only as long as the send. */
 export type LiveChallenge = { applicationId: string; attemptId: string; company: string; title: string; formUrl: string; since: string; until: string };
+/** The code of a send you ended while it waited on a puzzle (the site flagged it, say). */
+export const APPLY_YOURSELF = "apply_yourself";
 /** A send waiting for the code the site emailed you; `error` is the site's message about the last code tried. */
 export type LiveCode = LiveChallenge & { error: string | null; /** Whether the code inbox is being read for it, and what went wrong reading it. */ inbox: { reading: boolean; error: string | null } };
 /** How often a waiting send looks in the code inbox. */
@@ -166,13 +168,31 @@ export class SubmissionService {
         db.prepare("UPDATE applications SET state=?, block_reason=?, updated_at=? WHERE id=?").run(previousState === "approved" ? "approved" : "review_required", `${code}: ${detail}`.slice(0, 500), new Date(this.now()).toISOString(), applicationId);
       });
       event(db, "application.send_failed", "application", applicationId, { attemptId, code, detail }, this.now());
+      if (code === STOPPED_BY_YOU) this.#applyYourself(attemptId, applicationId, detail);
       const currentState = String(db.prepare("SELECT state FROM application_attempts WHERE id=?").get(attemptId)!["state"]);
       return { attemptId, state: currentState, outcome: null, receiptHash: null, externalId: null, blocked: { code, detail } };
     } finally {
+      this.#stopped.delete(attemptId);
       await tracked?.session.close().catch(() => undefined);
       releaseUpload(resume);
     }
     return this.#recordOutcome(attemptId, applicationId, result);
+  }
+
+  /**
+   * A send you ended (the site flagged it): its approval is withdrawn and the application waits
+   * for you to apply on the site yourself. Nothing prepares or sends it again by itself: it is
+   * not approved, and preparing skips an application that needs you.
+   */
+  #applyYourself(attemptId: string, applicationId: string, detail: string): void {
+    const db = this.deps.db, at = this.now(), time = new Date(at).toISOString();
+    const why = detail.replace(/^You said it was not sent: /, "");
+    transaction(db, () => {
+      if (!Number(db.prepare("UPDATE application_attempts SET state='cancelled' WHERE id=? AND state='approved'").run(attemptId).changes)) return;
+      db.prepare("UPDATE applications SET state='needs_input', block_reason=?, updated_at=? WHERE id=?").run(`${APPLY_YOURSELF}: ${why}`.slice(0, 500), time, applicationId);
+      enterStage(db, { applicationId, stage: "apply_yourself", by: "you", detail: `Not sent (${why}): apply on the site yourself, then record it here`.slice(0, 500), at });
+      event(db, "application.apply_yourself", "application", applicationId, { attemptId, reason: why }, at);
+    });
   }
 
   /** Records exactly what the send produced; an unconfirmed outcome opens reconciliation. */
@@ -256,6 +276,19 @@ export class SubmissionService {
    * however recently. One jobs service per data directory is assumed.
    */
   readonly #live = new Map<string, LiveChallenge>();
+  /** Why you said a waiting send was not sent, by attempt: read by the send, which then ends. */
+  readonly #stopped = new Map<string, string>();
+  /**
+   * You say a send waiting on a puzzle was not sent (the site flagged it as spam, say): it ends
+   * now rather than at the end of the wait, and the application is left for you to apply to
+   * yourself, out of the automation.
+   */
+  notSent(applicationId: string, reason: string): { stopping: true } {
+    const live = [...this.#live.values()].find(entry => entry.applicationId === applicationId);
+    if (!live) throw new AppError("no_challenge", "No send for this application is waiting on a puzzle", 404);
+    this.#stopped.set(live.attemptId, reason.trim() || "the site did not take it");
+    return { stopping: true };
+  }
   /** Sends waiting right now for a person to solve a puzzle in the browser window. */
   liveChallenges(): LiveChallenge[] { return [...this.#live.values()]; }
   #handoff(attemptId: string, applicationId: string, formUrl: string): ChallengeHandoff {
@@ -268,6 +301,7 @@ export class SubmissionService {
           since: new Date(this.now()).toISOString(), until: new Date(this.now() + waitMs).toISOString() });
         event(this.deps.db, "application.challenge_waiting", "application", applicationId, { attemptId, waitMs }, this.now());
       },
+      stopped: () => this.#stopped.get(attemptId) ?? null,
       done: solved => {
         if (!this.#live.delete(attemptId)) return;
         event(this.deps.db, "application.challenge_done", "application", applicationId, { attemptId, solved }, this.now());

@@ -1,4 +1,5 @@
 import { WAITING_ON_SEND } from "./send-queue.js";
+import { APPLY_YOURSELF } from "./submission.js";
 import { event } from "./events.js";
 import { cancelCase, ENDED_STATES, hasSend, sqlList } from "./cases.js";
 import { enterStage } from "./history.js";
@@ -418,6 +419,8 @@ function build(db: DatabaseSync, engine: StageEngine, settings: Settings, id: st
       waiting.push({ kind: "screening", detail: `Screening could not decide${reason ? `: ${reason}` : ""}. Start it or cancel it.` });
     // An error waits on you, with what went wrong.
     if (state === "error") waiting.push({ kind: "error", detail: String(application["state_reason"] ?? "Something went wrong"), code: String(application["state_code"] ?? "") });
+    // You ended its send (the site flagged it): you apply on the site yourself.
+    if (reason.startsWith(`${APPLY_YOURSELF}:`)) waiting.push({ kind: "apply-yourself", detail: reason.slice(APPLY_YOURSELF.length + 1).trim() });
     if (reason.startsWith("start_failed:")) waiting.push({ kind: "start-failed", detail: reason.slice("start_failed:".length).trim() });
     if (attempt?.["state"] === "draft") waiting.push({ kind: "application-approval", detail: "Approve the filled application", attemptId: String(attempt["id"]),
       manifestHash: String((JSON.parse(String(attempt["manifest_json"])) as Row)["manifestHash"]) });
