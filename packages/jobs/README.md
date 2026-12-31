@@ -286,9 +286,12 @@ every answer that holds everywhere, asking for a fixed JSON shape: per question 
 the questions it came from, or "unsure". An answer outside the question's options, or one the
 model says came from nothing, is dropped. The rest wait at the top of the Answers page,
 filled in and marked "Auto-filled by the model", until you Save (recorded as the model's,
-saved by you) or Clear them; they are never sent before that. Each question is offered once;
-"Ask the model again" offers the unanswered ones again. Requests and replies are kept in
-`answer_suggestion_runs`.
+saved by you) or Clear them; they are never sent before that. "Lazy approve" saves every waiting
+suggestion at once, unchecked, each marked "Lazy approved": it fills forms like any answer, but
+is never a reference for answering other questions (neither offered to the model nor copied by
+the same-question match), so a misreading cannot spread. Saving a lazy approved answer yourself
+makes it yours, and a reference. Each question is offered once; "Ask the model again" offers the
+unanswered ones again. Requests and replies are kept in `answer_suggestion_runs`.
 
 **Scopes and the answering agent** (`answering.ts`, the `scoped_answers` table). Each question has
 a scope, and a new one gets it from its wording (`defaultScope`); you can change it on the

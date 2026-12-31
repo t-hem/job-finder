@@ -23,6 +23,8 @@ label { display: block; margin: 8px 0; }
 label.inline { display: inline-flex; gap: 6px; align-items: center; margin: 0 12px 0 0; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 10px 0; }
 .tabs { display: flex; gap: 4px; flex-wrap: wrap; margin: 8px 0 12px; }
+/* Beside other buttons in a row, the tabs take the row's spacing, so all sit on one line. */
+.row > .tabs { margin: 0; }
 .tabs button.active { background: #2b3441; border-color: #8ab4ff; }
 table { width: 100%; border-collapse: collapse; }
 th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #262d38; vertical-align: top; }

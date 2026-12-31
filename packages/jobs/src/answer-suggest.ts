@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { paced } from "./adapters/spawner.js";
 import { logProblem } from "./journal.js";
-import { QuestionBank, type Answer, type Question } from "./questions.js";
+import { QuestionBank, isReference, type Answer, type Question } from "./questions.js";
 
 /**
  * The model's suggestions for unanswered questions, from the answers already in the bank. What
@@ -77,7 +77,8 @@ export async function suggestAnswers(input: { db: DatabaseSync; key: string | un
   const ids = input.ids ?? questionsToSuggest(db);
   const asked = ids.map(id => bank.get(id)).filter((q): q is Question => q !== null && q.answer === null && q.scope === "everywhere");
   if (!asked.length) return { asked: 0, suggested: 0, runId: null, outcome: "nothing" };
-  const answered = bank.list().filter(q => q.answer !== null && q.scope === "everywhere");
+  // Only answers you checked are references: a lazy approved one may be a misreading.
+  const answered = bank.list().filter(isReference);
   if (!answered.length) return { asked: 0, suggested: 0, runId: null, outcome: "nothing" };
 
   const request = {

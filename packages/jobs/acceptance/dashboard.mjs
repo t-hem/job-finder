@@ -101,6 +101,21 @@ try{
  await until(async()=>desktop.$eval('#answer-count',e=>e.hidden),'badge clears');
  await clickText(desktop,'.tabs button','All (5)');
  await until(async()=>desktop.evaluate(()=>document.querySelectorAll('table.answers tbody tr').length===5),'all answers listed');
+ // The tabs and the buttons beside them sit on one line.
+ const centres=await desktop.evaluate(()=>[...document.querySelector('.tabs').parentElement.querySelectorAll('button')].map(b=>{const r=b.getBoundingClientRect();return Math.round(r.top+r.height/2);}));
+ assert.equal(new Set(centres).size,1,`tab and button centres differ: ${centres}`);
+ // Lazy approve saves the model's waiting suggestion unchecked, marked as lazy approved.
+ const notice=bank.add({question:'Notice period',answerType:'select',options:['Immediately','2 weeks']}).question;
+ bank.suggest(notice.id,{answer:'2 weeks',model:'m',from:[q.select.id],note:null,runId:'r',at:new Date().toISOString()});
+ await desktop.reload();
+ await clickText(desktop,'.row button','Lazy approve (1)');
+ await saved(notice.id,'2 weeks');
+ assert.equal(bank.get(notice.id).answerSource.savedBy,'lazy');
+ await until(async()=>desktop.evaluate(()=>[...document.querySelectorAll('table.answers tbody tr')].some(r=>r.textContent.startsWith('Notice period')&&r.textContent.includes('Lazy approved'))),'lazy approved badge');
+ assert.equal(await desktop.evaluate(()=>[...document.querySelectorAll('.row button')].some(b=>b.textContent.startsWith('Lazy approve'))),false,'nothing left to lazy approve');
+ bank.remove(notice.id);
+ await desktop.reload();
+ await until(async()=>desktop.evaluate(()=>document.querySelectorAll('table.answers tbody tr').length===5),'back to five');
  // A per-company question the agent declined waits on you under its company; answering it
  // there keeps it for that company only. Its scope can be changed from its row.
  const why=bank.add({question:'Why do you want to work here?',answerType:'textarea'}).question;

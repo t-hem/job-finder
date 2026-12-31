@@ -109,6 +109,12 @@ export function questionsRoutes(app: FastifyInstance, services: Services): void 
   app.delete<{ Params: { id: string } }>("/api/questions/:id/suggestion", async req => ({ question: bank().clearSuggestion(Number(req.params.id)) }));
   // Every unanswered question is offered to the model again (after you have answered more, say).
   app.post("/api/questions/suggest-again", async () => ({ queued: askAgain(services.db) }));
+  // Every waiting suggestion saved at once, marked lazy approved; applications waiting on them carry on.
+  app.post("/api/questions/lazy-approve", async () => {
+    const saved = bank().lazyApprove();
+    if (saved.length) kick();
+    return { approved: saved.length };
+  });
   app.delete<{ Params: { id: string } }>("/api/questions/:id", async (req, reply) => {
     bank().remove(Number(req.params.id));
     return reply.code(204).send();
