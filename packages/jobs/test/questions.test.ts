@@ -107,9 +107,19 @@ test("an application waiting on answers carries on by itself once they are in, a
     payload: { adapterId: "fixture", formUrl: "https://forms.example/apply", answers: {}, adapterOptions: { fields } } });
   assert.equal(prepared.json().state, "needs_input");
   assert.equal(prepared.json().code, "unanswered_questions");
+  // A second posting asking the same questions, so two applications wait on them.
+  const second = postings.ingest({ adapterId: "fixture", company: "Bolt", title: "Engineer", originalUrl: "https://bolt.example/1", descriptionText: "Body", provenance: "browser" }).jobId;
+  const secondSnapshot = postings.recordSnapshot({ jobId: second, purpose: "discovery", fetchedUrl: "u2", finalUrl: "u2", descriptionText: "Posting",
+    screenshot: Buffer.from("RIFF\u0000\u0000\u0000\u0000WEBPfixture"), captureVersion: "browser:1", capture: {}, completeness: "complete" }).snapshotId;
+  store.db.prepare(`INSERT INTO resume_versions(id,job_snapshot_id,profile_revision_id,template_revision_id,parent_resume_id,stage_run_id,phase,source_json,selected_bullets_json,edits_json,text_hash,created_at)
+    VALUES('resume-2',?,?,?,NULL,NULL,'render','{}','[]','{}',?,?)`).run(secondSnapshot, profile.id, template.id, hashKey(new ResumeTexts(store.db).put("resume text")), new Date(NOW).toISOString());
+  const secondId = String(store.db.prepare("SELECT id FROM applications WHERE job_id=?").get(second)!.id);
+  store.db.prepare("UPDATE applications SET selected_resume_id='resume-2' WHERE id=?").run(secondId);
+  assert.equal((await app.inject({ url: `/api/applications/${secondId}/prepare`, method: "POST", headers,
+    payload: { adapterId: "fixture", formUrl: "https://forms.example/apply", answers: {}, adapterOptions: { fields } } })).json().code, "unanswered_questions");
 
   const listed = (await app.inject({ url: "/api/questions", headers })).json();
-  assert.equal(listed.unanswered, 2);
+  assert.equal(listed.unanswered, 2, "two questions, however many applications wait on them");
   const job = store.db.prepare("SELECT company, title FROM jobs WHERE id=?").get(jobId) as { company: string; title: string };
   const sponsorship = (listed.questions as { question: string; askedBy: unknown }[]).find(question => question.question === "Will you require sponsorship?")!;
   assert.deepEqual(sponsorship.askedBy, { applicationId, company: job.company, title: job.title }, "each question names the application that asked it, to open from the Answers page");
@@ -128,7 +138,12 @@ test("an application waiting on answers carries on by itself once they are in, a
 
   const current = store.current();
   store.update(current.revision, { ...current.value, enabled: true, paused: false });
-  assert.deepEqual(await continueAnswered(services), [applicationId]);
+  // Two passes at once (the worker and a saved answer): one continues it, the other finds it done.
+  const failed = () => (store.db.prepare("SELECT count(*) n FROM events WHERE kind='application.continue_failed'").get() as { n: number }).n;
+  // The first pass reads both, continues one and, while preparing it, a second pass starts.
+  const both = await Promise.all([continueAnswered(services), continueAnswered(services)]);
+  assert.deepEqual(both.flat().sort(), [applicationId, secondId].sort(), "each continued once");
+  assert.equal(failed(), 0, "the second pass does not fail on the handoff the first resolved");
   const attempt = store.db.prepare("SELECT state,manifest_json FROM application_attempts WHERE application_id=?").get(applicationId)!;
   assert.equal(attempt.state, "draft");
   assert.deepEqual(JSON.parse(String(attempt.manifest_json)).answers, { name: "Ada Lovelace", sponsorship: "no" }, "filled from the bank");
