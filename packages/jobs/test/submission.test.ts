@@ -465,7 +465,7 @@ class FlaggedAdapter extends ScriptedAdapter {
     handoff.waiting();
     for (;;) {
       const stopped = handoff.stopped?.();
-      if (stopped) { handoff.done(false); throw new NothingSentError(STOPPED_BY_YOU, `You said it was not sent: ${stopped}`, false); }
+      if (stopped) { handoff.done(false); throw new NothingSentError(STOPPED_BY_YOU, "Ended while waiting on the puzzle", false); }
       await new Promise(resolve => setTimeout(resolve, 5));
     }
   }
