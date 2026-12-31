@@ -190,12 +190,13 @@ const READ_FORM = String.raw`(profile) => {
   // field's name or id still makes a valid selector.
   const byAttr = (attr, value) => "[" + attr + "=\"" + CSS.escape(value) + "\"]";
   // The group a box or radio belongs to, where the site names it by its title: the title, and the
-  // stable id its "for" gives (the inputs' own names may change on each load).
+  // stable id its "for" gives (the inputs' own names may change on each load). Ashby ends a
+  // "choose all that apply" id with [] (question_7511624007[]); the selector escapes it.
   const titledGroup = el => {
     const group = el.matches("input[type='checkbox']") ? profile.checkboxGroup : el.matches("input[type='radio']") ? profile.radioGroup : null;
     const box = group && el.closest(group.container), title = box && box.querySelector(group.title);
     const id = title && title.getAttribute("for");
-    return id && /^[\w.:-]+$/.test(id) ? { id, title, selector: group.container + ":has(" + group.title + byAttr("for", id) + ") input[type='" + el.type + "']" } : null;
+    return id && /^[\w.:-]+(?:\[\])?$/.test(id) ? { id, title, selector: group.container + ":has(" + group.title + byAttr("for", id) + ") input[type='" + el.type + "']" } : null;
   };
   function keyOf(el) {
     // A box in a "choose all that apply" group, or a radio in a titled group, is keyed by the group.

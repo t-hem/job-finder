@@ -14,7 +14,8 @@ if (!chrome) { console.log('SKIP: set JOBS_BROWSER_EXECUTABLE to run the Ashby a
 const { atsService, resumeText, answerAs } = await import('./ats-support.mjs');
 
 const PHONE = '4b71793a-c95c-4cc9-9d06-02e6ef7c5777', YEARS = '3080cfba-13cc-4441-94b9-159da1278e66', WHY = '0086e069-bc0c-467b-8d38-c3f023146e79';
-const SIDE = 'cd6d83fc-f7b7-4c26-8102-34f04f18c4bd', SIDE_Q = 'Do you have any side businesses or board positions?';
+// Live Ashby ends a "choose all that apply" question's id with [] (question_7511624007[]).
+const SIDE = 'cd6d83fc-f7b7-4c26-8102-34f04f18c4bd[]', SIDE_Q = 'Do you have any side businesses or board positions?';
 // Radios with no value of their own (each reads "on"), named by their labels; one has none.
 // Their names start with an id the page makes afresh on each load; the title's "for" stays.
 const HUB = '7d2605b9-0000-4000-8000-00000000hub0', HUB_Q = 'Which office could you work from 3+ days per week?', HUB_NAME = `LOADID_${HUB}`;
