@@ -7,7 +7,7 @@
 // contacts Ashby. Build first: npm run build && JOBS_BROWSER_EXECUTABLE=<chrome> node acceptance/ashby.mjs
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 const chrome = process.env.JOBS_BROWSER_EXECUTABLE;
 if (!chrome) { console.log('SKIP: set JOBS_BROWSER_EXECUTABLE to run the Ashby acceptance'); process.exit(0); }
@@ -16,7 +16,8 @@ const { atsService, resumeText, answerAs } = await import('./ats-support.mjs');
 const PHONE = '4b71793a-c95c-4cc9-9d06-02e6ef7c5777', YEARS = '3080cfba-13cc-4441-94b9-159da1278e66', WHY = '0086e069-bc0c-467b-8d38-c3f023146e79';
 const SIDE = 'cd6d83fc-f7b7-4c26-8102-34f04f18c4bd', SIDE_Q = 'Do you have any side businesses or board positions?';
 // Radios with no value of their own (each reads "on"), named by their labels; one has none.
-const HUB = '7d2605b9-0000-4000-8000-00000000hub0', HUB_Q = 'Which office could you work from 3+ days per week?', HUB_NAME = `0f3252ac-0000-4000-8000-000000000001_${HUB}`;
+// Their names start with an id the page makes afresh on each load; the title's "for" stays.
+const HUB = '7d2605b9-0000-4000-8000-00000000hub0', HUB_Q = 'Which office could you work from 3+ days per week?', HUB_NAME = `LOADID_${HUB}`;
 const hubs = (options) => `<fieldset class="ashby-application-form-input-radio-group"><label class="_heading_x _required_f7cvd_91 ashby-application-form-question-title" for="${HUB}">${HUB_Q}</label>`
   + options.map((option, i) => `<div class="ashby-application-form-input-radio-group-option"><span><input type="radio" id="${HUB_NAME}-labeled-radio-${i}" name="${HUB_NAME}"></span><label for="${HUB_NAME}-labeled-radio-${i}">${option}</label></div>`).join('') + '</fieldset>';
 // A "choose all that apply" question as live Ashby draws it: each box is named after its option.
@@ -63,7 +64,7 @@ document.addEventListener('click', event => {
   if (box) setTimeout(() => { state.answers[box.id.split('_')[1].split('-labeled')[0]] = [...box.closest('fieldset').querySelectorAll('input:checked')].map(b => b.name); });
   const radio = event.target.closest('input[type=radio]');
   // A radio with no value reads "on": what was chosen is its label.
-  if (radio) state.answers[radio.name] = radio.hasAttribute('value') ? radio.value : document.querySelector('label[for="' + radio.id + '"]').textContent;
+  if (radio) state.answers[radio.closest('fieldset') ? radio.closest('fieldset').querySelector('label[for]').getAttribute('for') : radio.name] = radio.hasAttribute('value') ? radio.value : document.querySelector('label[for="' + radio.id + '"]').textContent;
   const option = event.target.closest('[data-option]');
   if (option) {
     for (const b of option.parentElement.querySelectorAll('[data-option]')) b.setAttribute('aria-pressed', String(b === option));
@@ -94,7 +95,7 @@ document.querySelector('.ashby-application-form-submit-button').addEventListener
 
 const posts = [];
 const server = http.createServer((request, response) => {
-  if (request.method === 'GET' && /\/application$/.test(request.url)) { response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); return response.end(form); }
+  if (request.method === 'GET' && /\/application$/.test(request.url)) { response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); return response.end(form.replaceAll('LOADID', randomUUID())); }
   if (request.method === 'POST' && request.url === '/submit') {
     let body = ''; request.on('data', c => { body += c; });
     return request.on('end', () => { posts.push(JSON.parse(body)); response.writeHead(200); response.end('{}'); });
@@ -131,7 +132,7 @@ try {
   assert.equal(filled._systemfield_location, 'Toronto, Ontario, Canada', 'the unnamed place box, keyed by its question');
   assert.equal(filled[YEARS], 'Yes', 'the pressed Yes button');
   assert.equal(filled[SIDE], JSON.stringify(['No']), 'the No box is ticked, keyed by its question');
-  assert.equal(filled[HUB_NAME], 'Other - Remote', 'the radio chosen by its label');
+  assert.equal(filled[HUB], 'Other - Remote', 'the radio chosen by its label, keyed by its title (its name changes on each load)');
   assert.equal(draft.body.manifest.uploads[0].field, '_systemfield_resume', 'the résumé went to the field labelled Resume');
   assert.equal(posts.length, 0, 'preparing never sends');
 
@@ -141,7 +142,7 @@ try {
   assert.equal(posts.length, 1);
   // What the app itself recorded from the events it saw, exactly as React would.
   assert.deepEqual(posts[0].answers, { _systemfield_name: 'Ada Lovelace', _systemfield_email: 'ada@example.test', [PHONE]: '+1 416 555 0100',
-    _systemfield_location: 'Toronto, Ontario, Canada', [YEARS]: 'yes', [SIDE]: ['No'], [HUB_NAME]: 'Other - Remote', [WHY]: 'Because the fixtures are excellent.' });
+    _systemfield_location: 'Toronto, Ontario, Canada', [YEARS]: 'yes', [SIDE]: ['No'], [HUB]: 'Other - Remote', [WHY]: 'Because the fixtures are excellent.' });
   assert.equal(posts[0].resume.sha256, createHash('sha256').update(resumeText).digest('hex'), 'the exact résumé');
   assert.match(await service.receipt(sent.body.receiptHash), /successfully submitted/, 'the in-place confirmation is the receipt');
   console.log('ashby acceptance: ALL PASS');
