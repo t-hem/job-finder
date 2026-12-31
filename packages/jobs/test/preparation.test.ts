@@ -285,3 +285,15 @@ test("a question an earlier answer reveals is answered from the bank; without an
   assert.equal(manifest.answers["race"], "Two or more races", "the send fills it from the approved answers");
   assert.equal(manifest.answerSources["race"]!.kind, "bank");
 });
+
+test("a form refusing an answer while filling waits on you with why; a passing failure is still thrown", async (t) => {
+  const { store, preparation, applicationId } = fixture(t);
+  const refuse = { code: "autocomplete_no_match", message: "\"Springfield, Illinois\" is not one of the site's suggestions for candidate-location: " };
+  const outcome = await preparation.prepare(run(applicationId, { refuse }, { name: "Ada", workAuth: "yes" }));
+  assert.equal(outcome.state, "blocked");
+  assert.equal(outcome.code, "autocomplete_no_match");
+  const row = store.db.prepare("SELECT state,block_reason FROM applications WHERE id=?").get(applicationId)!;
+  assert.equal(row.state, "needs_input");
+  assert.match(String(row.block_reason), /^autocomplete_no_match: "Springfield, Illinois" is not one of the site's suggestions/);
+  await assert.rejects(preparation.prepare(run(applicationId, { refuse: { code: "timeout", message: "slow", retryable: true } }, { name: "Ada", workAuth: "yes" })), /slow/);
+});

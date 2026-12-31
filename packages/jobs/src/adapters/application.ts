@@ -169,7 +169,9 @@ export class FixtureApplicationAdapter implements ApplicationAdapter {
   readonly id = "fixture";
   readonly version = "1";
   readonly capabilities: ApplicationCapabilities = { prepare: true, fill: true, upload: true, submit: false, reconcile: false };
-  constructor(private readonly options: { fields?: FormField[]; captcha?: boolean; automationForbidden?: boolean; finalUrl?: string } = {}) {}
+  constructor(private readonly options: { fields?: FormField[]; captcha?: boolean; automationForbidden?: boolean; finalUrl?: string;
+    /** The form refuses an answer while filling, as a site does (no such option, no matching suggestion). */
+    refuse?: { code: string; message: string; retryable?: boolean } } = {}) {}
   async inspect(formUrl: string): Promise<FormInspection> {
     return {
       formUrl, finalUrl: this.options.finalUrl ?? formUrl,
@@ -179,6 +181,7 @@ export class FixtureApplicationAdapter implements ApplicationAdapter {
     };
   }
   async prepare(input: { inspection: FormInspection; answers: Record<string, string>; resume: FileUpload }): Promise<PreparedForm> {
+    if (this.options.refuse) throw new SourceError(this.options.refuse.code, this.options.refuse.message, this.options.refuse.retryable === true);
     const filled: PreparedForm["filled"] = [];
     const uploads: FileUpload[] = [];
     const missing: string[] = [];

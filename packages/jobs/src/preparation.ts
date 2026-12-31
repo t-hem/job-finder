@@ -4,7 +4,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { SettingsStore } from "./store.js";
 import { transaction } from "./database.js";
 import { event } from "./events.js";
-import { AppError } from "./errors.js";
+import { AppError, SourceError } from "./errors.js";
 import { ResumeTexts } from "./texts.js";
 import { AUTO_REASON, Reviews } from "./reviews.js";
 import { reviewPolicy } from "./applications.js";
@@ -183,7 +183,15 @@ export class PreparationService {
         fields.push(...more); Object.assign(answers, found.answers); Object.assign(sources, found.sources); revealed.push(...found.unanswered);
         return { answers: found.answers, unanswered: found.unanswered.filter(need => need.required).map(need => need.field) };
       };
-      const prepared = await adapter.prepare({ inspection, answers: resolved.answers, resume: upload, answerMore }, context);
+      let prepared: Awaited<ReturnType<typeof adapter.prepare>>;
+      try { prepared = await adapter.prepare({ inspection, answers: resolved.answers, resume: upload, answerMore }, context); }
+      catch (error) {
+        // The form refused an answer (no such option, no matching suggestion): it waits on you with
+        // why, like any other block, rather than failing where nothing shows it (a continue after
+        // new answers had already closed its handoff). A passing failure is still thrown, to retry.
+        if (error instanceof SourceError && !error.retryable) return blocked(error.code, error.message);
+        throw error;
+      }
       if (prepared.resumeUnplaced?.length) return blocked("resume_unplaced", resumeUnplacedDetail(prepared.resumeUnplaced));
       if (prepared.missing.length) return blocked("unsupported_required_fields", `Required fields could not be filled: ${prepared.missing.join(", ")}`);
       if (prepared.unanswered?.length) {
