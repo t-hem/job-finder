@@ -19,6 +19,8 @@ import type { HttpClient } from "../src/net.js";
 import type { Settings } from "../src/settings.js";
 import { ResumeTexts, hashKey } from "../src/texts.js";
 import { drainSends, queueSend, queuedSends, WAITING_ON_SEND } from "../src/send-queue.js";
+import { createServices } from "../src/services.js";
+import { sendAttempt } from "../src/submission-api.js";
 import { ResumeFiles } from "../src/resume-pdf.js";
 
 const offline: HttpClient = { async get() { throw new Error("fixture adapter must not use the network"); } };
@@ -558,4 +560,29 @@ test("a queued send waits on the send job, which sends it once; one refused come
   queueSend(g.store.db, g.attemptId, "you", NOW);
   const stopped = new AbortController(); stopped.abort();
   assert.equal(await drainSends({ db: g.store.db, now: () => NOW }, async () => { throw new Error("must not send"); }, stopped.signal), 0);
+});
+
+test("a form with no submit control has its posting taken again: a closed posting cancels the case, one still up is prepared again", async (t) => {
+  for (const closed of [true, false]) {
+    const f = await prepared(t);
+    const page = closed
+      ? { finalUrl: "https://job-boards.greenhouse.io/embed/job_board?for=acme&error=true", text: "The job you are looking for is no longer open. Current Job Openings" }
+      : { finalUrl: "https://acme.example/1", text: "Engineer at Acme. Body of the posting, still up." };
+    const capture = { async capture(url: string) { return { fetchedUrl: url, finalUrl: page.finalUrl, descriptionText: page.text, title: null, screenshot: Buffer.from("RIFF\u0000\u0000\u0000\u0000WEBPagain"),
+      completeness: "complete" as const, warning: null, captureJson: { method: "browser" as const, captureVersion: "1", scrolls: 0, textLength: page.text.length, screenshotBytes: 16, screenshotFormat: "webp" as const, screenshotTruncated: false } }; } };
+    const services = createServices({ port: 7796, token: "send-fixture-token-0123456789", allowedOrigins: [] }, f.store, f.dir,
+      { http: offline, now: () => NOW, capture: capture as never, createSession: (() => ({})) as never });
+    services.submission.submit = async attemptId => ({ attemptId, state: "approved", outcome: null, receiptHash: null, externalId: null,
+      blocked: { code: "submit_control_missing", detail: "The form has no submit control; nothing was sent" } });
+    const result = await sendAttempt(services, f.attemptId, "send job") as Record<string, unknown>;
+    const application = f.store.db.prepare("SELECT state, current_stage FROM applications WHERE id=?").get(f.applicationId) as Record<string, unknown>;
+    if (closed) {
+      assert.match(String(result.cancelled), /no longer|error page/);
+      assert.equal(application.state, "cancelled");
+      assert.equal(f.store.db.prepare("SELECT state FROM application_attempts WHERE id=?").get(f.attemptId)!.state, "cancelled");
+    } else {
+      assert.equal(result.requeued, true);
+      assert.equal(application.current_stage, "ready_to_prepare");
+    }
+  }
 });
