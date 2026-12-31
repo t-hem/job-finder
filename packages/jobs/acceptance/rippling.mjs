@@ -12,7 +12,7 @@ const chrome = process.env.JOBS_BROWSER_EXECUTABLE;
 if (!chrome) { console.log('SKIP: set JOBS_BROWSER_EXECUTABLE to run the Rippling acceptance'); process.exit(0); }
 const { atsService } = await import('./ats-support.mjs');
 
-const page = () => {
+const page = (refuse = false) => {
   const r = () => Math.random().toString(36).slice(2, 12); // names and ids differ on every load
   const field = (testid, label, extra = '') => { const id = 'field-' + r(); return `<div data-testid="${testid}"><label id="${id}-label">${label}</label>
     <input data-input="${testid}" data-testid="input-${testid}" id="${id}" aria-labelledby="${id}-label" name="${r()}" ${extra}></div>`; };
@@ -64,6 +64,8 @@ document.querySelector('[data-testid=input-resume]').addEventListener('change', 
 });
 document.querySelector('form').addEventListener('submit', async e => {
   e.preventDefault();
+  // A required question the draft did not fill: the site says so under it and posts nothing.
+  if (${refuse}) { document.querySelector('[data-testid=location]').insertAdjacentHTML('beforeend', '<div><span>This field is required</span></div>'); return; }
   state.phoneCode = document.querySelector('[data-testid=phone_number-code] input').value;
   await fetch('/submit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(state) });
   document.body.innerHTML = '<h1>Thank you for applying!</h1>';
@@ -72,9 +74,10 @@ document.querySelector('form').addEventListener('submit', async e => {
 };
 
 const posts = [];
+let refuse = false;
 const server = http.createServer((request, response) => {
   const url = new URL(request.url, 'http://127.0.0.1');
-  if (url.pathname === '/acme/jobs/96601a74-e7b6-469d-8c69-6fdfd1c83bc0/apply') { response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); return response.end(page()); }
+  if (url.pathname === '/acme/jobs/96601a74-e7b6-469d-8c69-6fdfd1c83bc0/apply') { response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); return response.end(page(refuse)); }
   if (request.method === 'POST' && url.pathname === '/submit') {
     let body = ''; request.on('data', c => { body += c; });
     return request.on('end', () => { posts.push(JSON.parse(body)); response.writeHead(200); response.end('{}'); });
@@ -105,6 +108,14 @@ try {
   assert.equal(draft.body.manifest.uploads[0].field, 'resume', 'the unnamed résumé input is found by its test id');
 
   await service.approve(draft.body, apps.sent);
+  // The site's own "This field is required" after Apply: refused before sending, not an unknown outcome.
+  refuse = true;
+  const refused = await service.send(draft.body.attemptId);
+  refuse = false;
+  assert.equal(refused.body.blocked?.code, 'form_invalid', JSON.stringify(refused.body));
+  assert.match(refused.body.blocked.detail, /This field is required/);
+  assert.equal(refused.body.state, 'approved', 'nothing was sent, so the approval stands');
+  assert.equal(posts.length, 0);
   const sent = await service.send(draft.body.attemptId); // a fresh load: every name has changed
   assert.equal(sent.body.outcome, 'submitted', JSON.stringify(sent.body));
   assert.equal(posts.length, 1);
