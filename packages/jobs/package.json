@@ -9,7 +9,7 @@
     "pretest": "node scripts/check-runtime.cjs",
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --test --import tsx test/*.test.ts",
+    "test": "node --test --test-concurrency=6 --import tsx test/*.test.ts",
     "start": "node dist/index.js",
     "dev": "tsx src/index.ts",
     "inbox-check": "node scripts/inbox-check.mjs"
