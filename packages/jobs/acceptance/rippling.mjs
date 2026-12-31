@@ -26,6 +26,7 @@ const page = (refuse = false) => {
   ${field('email', 'Email', 'aria-required="true"')}
   <div data-testid="phone_number-code"><div data-testid="select-controller"><input data-input="select-search-input" data-testid="input-select-search-input" role="combobox" aria-label="Search" aria-required="true" name="${r()}" value="+1 US"></div></div>
   ${field('phone_number', 'Phone number', 'aria-required="true"')}
+  <div><span>This field is required</span></div>
   <div data-testid="location"><label id="loc-label">Location (city only)</label><div><div><input data-testid="input-undefined" aria-label="textbox" aria-labelledby="loc-label" aria-required="true" aria-autocomplete="list" name="${r()}"><div role="listbox" id="loc-list"></div></div></div></div>
   ${select('eeoc.race', 'Please identify your race', ['Asian', 'Black or African American', 'White', 'Decline to self identify'])}
   <button type="submit" data-testid="Apply">Apply</button>
@@ -68,6 +69,8 @@ document.querySelector('form').addEventListener('submit', async e => {
   if (${refuse}) { document.querySelector('[data-testid=location]').insertAdjacentHTML('beforeend', '<div><span>This field is required</span></div>'); return; }
   state.phoneCode = document.querySelector('[data-testid=phone_number-code] input').value;
   await fetch('/submit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(state) });
+  // Slow to thank you: the page is read while the message left from filling still shows.
+  await new Promise(resolve => setTimeout(resolve, 1500));
   document.body.innerHTML = '<h1>Thank you for applying!</h1>';
 });
 </script></body></html>`;

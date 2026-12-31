@@ -452,6 +452,18 @@ export function suggestionWordings(value: string): string[] {
 /** A required field's own error message, the same on most forms, for a site that names no error element. */
 const REQUIRED_ERROR = String(/^(?:this (?:field|question) is required|(?:this )?field is required|required field|please (?:fill (?:in|out)|complete) this field)\.?$/i);
 const REQUIRED_ERROR_ELEMENTS = "div, span, p, small, li, label";
+/**
+ * The visible field errors on the page, each with its question (the field's label, a few levels
+ * up): the site's own error elements, or (generic) leaf elements whose whole text is a required
+ * field's message. Called with the selector and whether it is generic.
+ */
+const FORM_ERRORS_SCRIPT = `((selector, generic) => [...document.querySelectorAll(selector)]
+  .filter(el => el.offsetParent !== null && el.innerText.trim() && (!generic || (!el.children.length && ${REQUIRED_ERROR}.test(el.textContent.trim()))))
+  .map(el => {
+    let at = el, label = null;
+    for (let up = 0; up < 4 && at && !label; up++) { at = at.parentElement; label = at?.querySelector("label")?.innerText?.replace(/\\*\\s*$/, "").trim() || null; }
+    return (label ? label + ": " : "") + el.innerText.trim();
+  }))`;
 
 export class PuppeteerFormSession implements FormSession {
   private page: import("puppeteer-core").Page | null = null;
@@ -705,6 +717,10 @@ export class PuppeteerFormSession implements FormSession {
     const pressedAt = page.url();
     const onNavigated = (frame: unknown) => { if (frame === page.mainFrame()) left = true; };
     page.on("framenavigated", onNavigated);
+    // The field errors already showing before the press (left by checks as fields were filled):
+    // only one the press brings up says the site refused the form.
+    const formErrors = `${FORM_ERRORS_SCRIPT}(${JSON.stringify(this.site.formError ?? REQUIRED_ERROR_ELEMENTS)}, ${!this.site.formError})`;
+    const before = new Set(this.site.confirmation ? await page.evaluate(formErrors).catch(() => []) as string[] : []);
     try {
     try { await control.click(); } finally { await control.dispose().catch(() => undefined); }
     await Promise.race([navigated, page.waitForNetworkIdle({ idleTime: 600, timeout }).catch(() => undefined)]);
@@ -728,11 +744,7 @@ export class PuppeteerFormSession implements FormSession {
           codeError: ${this.site.emailCode?.error ? `document.querySelector(${JSON.stringify(this.site.emailCode.error)})?.innerText?.trim() || null` : "null"},
           // Each visible field error with its question: the field's label, a few levels up. A site
           // that names no error element is read for the words every form uses ("This field is required").
-          formErrors: ${`[...document.querySelectorAll(${JSON.stringify(this.site.formError ?? REQUIRED_ERROR_ELEMENTS)})]${this.site.formError ? "" : `.filter(el => !el.children.length && ${REQUIRED_ERROR}.test(el.textContent.trim()))`}`}.filter(el => el.offsetParent !== null && el.innerText.trim()).slice(0, 5).map(el => {
-            let at = el, label = null;
-            for (let up = 0; up < 4 && at && !label; up++) { at = at.parentElement; label = at?.querySelector("label")?.innerText?.replace(/\\*\s*$/, "").trim() || null; }
-            return (label ? label + ": " : "") + el.innerText.trim();
-          }) }))()`).catch(() => null) as
+          formErrors: ${formErrors} }))()`).catch(() => null) as
           { confirmed: boolean; text: string | null; challenge: boolean; code: number; codeError: string | null; formErrors: string[] } | null;
         if (state?.confirmed) { finish(true); finishCode(true); return { finalUrl: page.url(), confirmationText: state.text || null, externalId: null, result: null }; }
         // Only on the page that was pressed: after a navigation the form was posted, and a
@@ -760,8 +772,9 @@ export class PuppeteerFormSession implements FormSession {
           continue;
         }
         // The site's own validation stopped the form on this page: it was never posted.
-        if (state?.formErrors?.length && unposted && !state.code && !state.challenge)
-          throw new NothingSentError("form_invalid", `The site refused the form before sending it: ${state.formErrors.join("; ")}`, false);
+        const refused = (state?.formErrors ?? []).filter(error => !before.has(error)).slice(0, 5);
+        if (refused.length && unposted && !state!.code && !state!.challenge)
+          throw new NothingSentError("form_invalid", `The site refused the form before sending it: ${refused.join("; ")}`, false);
         if (state?.challenge && unsent && !asked) {
           if (!handoff) {
             if (!unposted) return { finalUrl: page.url(), confirmationText: null, externalId: null, result: null };
