@@ -5,12 +5,34 @@ import type { Services } from "./services.js";
 import { ensureCapture } from "./start.js";
 import { enterStage } from "./history.js";
 import { event } from "./events.js";
+import { queueSend } from "./send-queue.js";
+import { LAZY_REASON } from "./reviews.js";
 
 /**
  * Sending, reconciliation and site policy. `POST /api/attempts/:id/submit` is the only route
  * in the service that performs an external write, and it refuses unless every gate, the
  * effective policy and the evidence all pass at that moment.
  */
+/**
+ * Sends one attempt now, as you or the send job. A posting captured too long ago is taken
+ * again: a posting that is gone cancels the case; otherwise the application goes back to be
+ * prepared from the new capture (its draft is rebuilt and reviewed again) instead of waiting on you.
+ */
+export async function sendAttempt(services: Services, attemptId: string, actor: string) {
+  const { db, now, submission, createSession } = services;
+  if (!createSession) throw new AppError("browser_unavailable", "No supervised browser is configured; submissions cannot be sent", 409);
+  const clock = now ?? Date.now;
+  const result = await submission.submit(attemptId, { actor });
+  if (result.blocked?.code !== "stale_capture") return result;
+  const applicationId = String(db.prepare("SELECT application_id FROM application_attempts WHERE id=?").get(attemptId)!["application_id"]);
+  const refreshed = await ensureCapture(services, applicationId, clock);
+  if ("cancelled" in refreshed) return { ...result, cancelled: refreshed.cancelled };
+  db.prepare("UPDATE applications SET block_reason=NULL, updated_at=? WHERE id=?").run(new Date(clock()).toISOString(), applicationId);
+  enterStage(db, { applicationId, stage: "ready_to_prepare", by: "system", detail: "The posting capture was stale: taken again, so the draft is prepared again from it", at: clock() });
+  event(db, "application.requeued", "application", applicationId, { reason: "stale_capture", attemptId }, clock());
+  return { ...result, requeued: true };
+}
+
 export function submissionRoutes(app: FastifyInstance, services: Services): void {
   const { store, db, now, submission, createSession } = services;
   app.get("/api/policies", async () => ({ policies: new Policies(db, now).list(), scopes: db.prepare("SELECT DISTINCT scope_key FROM source_policies ORDER BY scope_key").all().map(row => String((row as Record<string, unknown>)["scope_key"])) }));
@@ -39,21 +61,13 @@ export function submissionRoutes(app: FastifyInstance, services: Services): void
     schema: { body: { type: "object", additionalProperties: false, required: ["code"], properties: { code: { type: "string", minLength: 1, maxLength: 40 } } } },
   }, async req => submission.enterCode(req.params.id, req.body.code));
 
-  app.post<{ Params: { id: string } }>("/api/attempts/:id/submit", async req => {
+  app.post<{ Params: { id: string } }>("/api/attempts/:id/submit", async req => sendAttempt(services, req.params.id, "operator"));
+  /** Queues an approved application for the background send job (a bulk send, or a lazy pass). */
+  app.post<{ Params: { id: string }; Body: { reason?: string } }>("/api/attempts/:id/queue-send", {
+    schema: { body: { type: "object", additionalProperties: false, properties: { reason: { type: "string", maxLength: 500 } } } },
+  }, async req => {
     if (!createSession) throw new AppError("browser_unavailable", "No supervised browser is configured; submissions cannot be sent", 409);
-    const clock = now ?? Date.now;
-    const result = await submission.submit(req.params.id, { actor: "operator" });
-    if (result.blocked?.code !== "stale_capture") return result;
-    // The posting was captured too long ago: it is taken again now. A posting that is gone
-    // cancels the case; otherwise the application goes back to be prepared from the new capture
-    // (its draft is rebuilt and reviewed again) instead of waiting on you.
-    const applicationId = String(db.prepare("SELECT application_id FROM application_attempts WHERE id=?").get(req.params.id)!["application_id"]);
-    const refreshed = await ensureCapture(services, applicationId, clock);
-    if ("cancelled" in refreshed) return { ...result, cancelled: refreshed.cancelled };
-    db.prepare("UPDATE applications SET block_reason=NULL, updated_at=? WHERE id=?").run(new Date(clock()).toISOString(), applicationId);
-    enterStage(db, { applicationId, stage: "ready_to_prepare", by: "system", detail: "The posting capture was stale: taken again, so the draft is prepared again from it", at: clock() });
-    event(db, "application.requeued", "application", applicationId, { reason: "stale_capture", attemptId: req.params.id }, clock());
-    return { ...result, requeued: true };
+    return queueSend(db, req.params.id, req.body?.reason === LAZY_REASON ? "lazy pass" : "you", (now ?? Date.now)());
   });
 
   app.post<{ Params: { id: string }; Body: { outcome: "submitted" | "rejected"; detail: string; externalId?: string | null; receiptText?: string } }>("/api/attempts/:id/reconcile", {

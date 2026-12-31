@@ -11,6 +11,8 @@ import { dailyClosedCheck, syncSwitchedOffBoards } from "./closed-postings.js";
 import { refreshPostingPay } from "./salary.js";
 import { suggestAnswers } from "./answer-suggest.js";
 import { QuestionBank } from "./questions.js";
+import { drainSends } from "./send-queue.js";
+import { sendAttempt } from "./submission-api.js";
 
 /**
  * The service's background loop. It holds the scheduler lease, and each tick it runs one
@@ -27,6 +29,7 @@ export class JobsWorker {
   private discovery: Promise<unknown> | null = null;
   private continuing: Promise<unknown> | null = null;
   private suggesting: Promise<unknown> | null = null;
+  private sending: Promise<unknown> | null = null;
   private filledOnce = false;
   private lastDiscovery = 0;
   private readonly stopping = new AbortController();
@@ -74,6 +77,10 @@ export class JobsWorker {
       // Unanswered questions: first what the bank already answers in other words (once at start;
       // after that as forms add questions and as you save answers), then the model's suggestions
       // for the rest, a batch at a time, each question asked about once.
+      // Sends queued in bulk go one at a time, each with every gate checked as it goes.
+      if (!this.sending && this.services.createSession) this.sending = drainSends({ db: this.services.db, now: this.now },
+        attemptId => sendAttempt(this.services, attemptId, "send job"), this.stopping.signal)
+        .catch(error => logFailure("send-queue", "The send job failed", error)).finally(() => { this.sending = null; });
       if (!this.filledOnce) {
         this.filledOnce = true;
         try { new QuestionBank(this.services.db, this.now).autoFillAll(); } catch (error) { logFailure("answers", "Filling answers from the bank failed", error); }
@@ -102,7 +109,7 @@ export class JobsWorker {
   }
 
   /** Test seam: resolves once the discovery cycle in flight has settled. */
-  async idle(): Promise<void> { await this.discovery; await this.continuing; await this.suggesting; }
+  async idle(): Promise<void> { await this.discovery; await this.continuing; await this.suggesting; await this.sending; }
 
   async stop(): Promise<void> {
     this.stopping.abort();
