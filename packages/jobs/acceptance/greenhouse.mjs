@@ -13,6 +13,8 @@ if (!chrome) { console.log('SKIP: set JOBS_BROWSER_EXECUTABLE to run the Greenho
 const { atsService, resumeText, answerAs } = await import('./ats-support.mjs');
 
 const SPONSOR = 'question_111', LANGS = 'question_222', WHY = 'question_333';
+// A lone required box the API calls a multiple choice with one option (Cloudflare's "Acknowledge/Confirm").
+const ACK = 'question_444[]', ACK_Q = 'I confirm that everything in this application is accurate.', ACK_BOX = 'Acknowledge/Confirm';
 const sponsorOptions = ['No', 'Yes, H-1B transfer', 'Yes, new sponsorship'], langOptions = ['English', 'French', 'Spanish'];
 // A React-Select widget: the options are drawn only when it is opened.
 const select = (id, label, multi) => `<div class="field"><label id="${id}-label" for="${id}">${label}<span aria-hidden="true">*</span></label>
@@ -26,6 +28,7 @@ const form = `<!doctype html><html><body><h1>Apply</h1>
 <div class="field"><label for="resume">Resume/CV<span>*</span></label><button type="button">Attach</button><input type="file" id="resume" style="display:none"></div>
 ${select(SPONSOR, 'Will you now or in the future require sponsorship?', false)}
 ${select(LANGS, 'Which languages do you speak?', true)}
+<div class="field"><input type="checkbox" id="ack" name="${ACK}" value="1" aria-required="true"><label for="ack">${ACK_BOX}</label></div>
 <div class="field"><label for="${WHY}">Why GitLab?<span>*</span></label><textarea id="${WHY}" aria-required="true"></textarea></div>
 <button type="submit" class="btn btn--pill">Submit application</button>
 </form>
@@ -40,6 +43,7 @@ for (const el of document.querySelectorAll('input[type=text], input[type=tel], t
 const state = { answers: {}, resume: null };
 document.addEventListener('input', event => {
   const el = event.target;
+  if (el.type === 'checkbox') { state.answers[el.name] = el.checked; return; }
   if (el.classList.contains('select__input') || el.type === 'search' || el.type === 'file') return;
   const now = native(el).get.call(el);
   if (tracked.get(el) === now) return; // React: not a change
@@ -87,6 +91,7 @@ const questionsApi = { id: 123, title: 'Engineer', questions: [
   { label: 'First Name', required: true, fields: [{ name: 'first_name', type: 'input_text', values: [] }] },
   { label: 'Will you now or in the future require sponsorship?', required: true, fields: [{ name: SPONSOR, type: 'multi_value_single_select', values: sponsorOptions.map((label, value) => ({ label, value })) }] },
   { label: 'Which languages do you speak?', required: true, fields: [{ name: LANGS, type: 'multi_value_multi_select', values: langOptions.map((label, value) => ({ label, value })) }] },
+  { label: ACK_Q, required: true, fields: [{ name: ACK, type: 'multi_value_multi_select', values: [{ label: ACK_BOX, value: 1 }] }] },
 ], location_questions: [], compliance: [] };
 
 const posts = [];
@@ -115,13 +120,15 @@ try {
   assert.equal(waiting.body.code, 'unanswered_questions', JSON.stringify(waiting.body));
   assert.ok(apiCalls >= 1, 'the questions API was read');
   const asked = Object.fromEntries(bank.list().map(q => [q.question, q]));
-  assert.deepEqual(Object.keys(asked).sort(), ['Phone', 'Which languages do you speak?', 'Why GitLab?', 'Will you now or in the future require sponsorship?'],
+  assert.deepEqual(Object.keys(asked).sort(), ['Phone', 'Which languages do you speak?', 'Why GitLab?', 'Will you now or in the future require sponsorship?', ACK_Q].sort(),
     'the phone widget\'s country search is not a question, and the résumé is not one either');
   const sponsor = asked['Will you now or in the future require sponsorship?'], langs = asked['Which languages do you speak?'];
   assert.deepEqual([sponsor.answerType, sponsor.options], ['select', sponsorOptions], 'the dropdown asks with the options the API names');
   assert.deepEqual([langs.answerType, langs.options], ['checkboxes', langOptions]);
   bank.answer(sponsor.id, 'Yes, H-1B transfer');
   bank.answer(langs.id, ['English', 'Spanish']);
+  assert.deepEqual([asked[ACK_Q].answerType, asked[ACK_Q].options], ['checkboxes', [ACK_BOX]], 'the lone box is asked as the API words it, with its one option');
+  bank.answer(asked[ACK_Q].id, [ACK_BOX]);
   answerAs(bank, asked['Why GitLab?'], 'Open source, all remote.');
 
   const draft = await prepare();
@@ -130,13 +137,14 @@ try {
   assert.equal(filled[SPONSOR], 'Yes, H-1B transfer', 'the widget shows the chosen option');
   assert.equal(filled[LANGS], JSON.stringify(['English', 'Spanish']));
   assert.equal(filled.first_name, 'Ada');
+  assert.equal(filled[ACK], 'true', 'the lone box answered with its one option is ticked');
   assert.equal(posts.length, 0, 'preparing never sends');
 
   await service.approve(draft.body, apps.sent);
   const sent = await service.send(draft.body.attemptId);
   assert.equal(sent.body.outcome, 'submitted', JSON.stringify(sent.body));
   assert.equal(posts.length, 1);
-  assert.deepEqual(posts[0].answers, { first_name: 'Ada', email: 'ada@example.test', [SPONSOR]: 'Yes, H-1B transfer', [LANGS]: ['English', 'Spanish'], [WHY]: 'Open source, all remote.' },
+  assert.deepEqual(posts[0].answers, { first_name: 'Ada', email: 'ada@example.test', [SPONSOR]: 'Yes, H-1B transfer', [LANGS]: ['English', 'Spanish'], [WHY]: 'Open source, all remote.', [ACK]: true },
     'what the app recorded from the events it saw');
   assert.equal(posts[0].resume.sha256, createHash('sha256').update(resumeText).digest('hex'), 'the exact résumé');
   assert.match(await service.receipt(sent.body.receiptHash), /Thank you for applying/);

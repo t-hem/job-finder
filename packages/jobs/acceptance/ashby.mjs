@@ -13,6 +13,8 @@ const chrome = process.env.JOBS_BROWSER_EXECUTABLE;
 if (!chrome) { console.log('SKIP: set JOBS_BROWSER_EXECUTABLE to run the Ashby acceptance'); process.exit(0); }
 const { atsService, resumeText, answerAs } = await import('./ats-support.mjs');
 
+// A form's own location question (ElevenLabs' "Location") on the same place box, under its own id.
+const LOC = '6f1b584f-0000-4000-8000-0000000000c0', LOC_Q = 'Location';
 const PHONE = '4b71793a-c95c-4cc9-9d06-02e6ef7c5777', YEARS = '3080cfba-13cc-4441-94b9-159da1278e66', WHY = '0086e069-bc0c-467b-8d38-c3f023146e79';
 // Live Ashby ends a "choose all that apply" question's id with [] (question_7511624007[]).
 const SIDE = 'cd6d83fc-f7b7-4c26-8102-34f04f18c4bd[]', SIDE_Q = 'Do you have any side businesses or board positions?';
@@ -32,7 +34,8 @@ const form = `<!doctype html><html><body>
 ${entry('_systemfield_name', 'Legal Name', '<input class="ashby-application-form-input-text" id="_systemfield_name" name="_systemfield_name" required>')}
 ${entry('_systemfield_email', 'Email', '<input type="email" class="ashby-application-form-input-text" id="_systemfield_email" name="_systemfield_email" required>')}
 ${entry(PHONE, 'Phone', `<input type="tel" id="${PHONE}" name="${PHONE}" required><ul><li class="_consentRadioGroupItem_q1pga_22"><p>SMS</p><label><input type="radio" name="smsConsent" value="given"> Yes</label><label><input type="radio" name="smsConsent" value="notGiven"> No</label></li></ul>`)}
-${entry('_systemfield_location', 'Where do you plan on working from (for payroll tax purposes)?', '<div><input class="ashby-application-form-input-autocomplete" role="combobox" placeholder="Start typing..."><div id="popup"></div></div>')}
+${entry('_systemfield_location', 'Where do you plan on working from (for payroll tax purposes)?', '<div><input class="ashby-application-form-input-autocomplete" role="combobox" placeholder="Start typing..."><div class="popup"></div></div>')}
+${entry(LOC, LOC_Q, '<div><input class="ashby-application-form-input-autocomplete" role="combobox" placeholder="Start typing..."><div class="popup"></div></div>')}
 ${entry('_systemfield_resume', 'Resume', '<div class="ashby-application-form-input-file"><input type="file" id="_systemfield_resume" style="display:none"><button class="dropzone">Upload File</button></div>')}
 ${entry(YEARS, 'Do you have a minimum of 7 years of experience building software?&nbsp;', `<div class="_yesno_x ashby-application-form-input-yesno"><button aria-pressed="false" data-option="yes">Yes</button><button aria-pressed="false" data-option="no">No</button><input type="checkbox" name="${YEARS}" style="display:none"></div>`)}
 ${boxes(SIDE, SIDE_Q, ['No', 'Yes'])}
@@ -73,16 +76,18 @@ document.addEventListener('click', event => {
   }
 });
 const places = ['Toronto, Ontario, Canada', 'Toronto Islands, Ontario, Canada', 'Toronto, Ohio, United States'];
-const place = document.querySelector('.ashby-application-form-input-autocomplete');
-place.addEventListener('input', () => setTimeout(() => {
-  const typed = place.value.toLowerCase().split(',')[0];
-  document.getElementById('popup').innerHTML = '';
-  for (const p of places.filter(p => typed && p.toLowerCase().startsWith(typed))) {
-    const result = document.createElement('div'); result.className = '_result_x ashby-application-form-input-autocomplete-popup-result'; result.role = 'option'; result.textContent = p;
-    result.addEventListener('click', () => { proto.set.call(place, p); state.answers._systemfield_location = p; document.getElementById('popup').innerHTML = ''; });
-    document.getElementById('popup').appendChild(result);
-  }
-}, 200));
+for (const place of document.querySelectorAll('.ashby-application-form-input-autocomplete')) {
+  const popup = place.parentElement.querySelector('.popup'), field = place.closest('[data-field-path]').dataset.fieldPath;
+  place.addEventListener('input', () => setTimeout(() => {
+    const typed = place.value.toLowerCase().split(',')[0];
+    popup.innerHTML = '';
+    for (const p of places.filter(p => typed && p.toLowerCase().startsWith(typed))) {
+      const result = document.createElement('div'); result.className = '_result_x ashby-application-form-input-autocomplete-popup-result'; result.role = 'option'; result.textContent = p;
+      result.addEventListener('click', () => { proto.set.call(place, p); state.answers[field] = p; popup.innerHTML = ''; });
+      popup.appendChild(result);
+    }
+  }, 200));
+}
 document.getElementById('_systemfield_resume').addEventListener('change', async event => {
   const file = event.target.files[0];
   const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
@@ -114,7 +119,7 @@ try {
   const waiting = await api(`/api/applications/${apps.sent}/prepare`, { adapterId: 'ashby', formUrl, answers });
   assert.equal(waiting.body.code, 'unanswered_questions', JSON.stringify(waiting.body));
   const asked = Object.fromEntries(bank.list().map(q => [q.question, q]));
-  assert.deepEqual(Object.keys(asked).sort(), ['Do you have a minimum of 7 years of experience building software?', SIDE_Q, 'SMS', HUB_Q, 'Why do you want to work here?'].sort(),
+  assert.deepEqual(Object.keys(asked).sort(), ['Do you have a minimum of 7 years of experience building software?', SIDE_Q, 'SMS', HUB_Q, 'Why do you want to work here?', LOC_Q].sort(),
     'the Yes/No buttons are a question, the boxes named after their options are one, the consent radios carry their own heading, and the résumé (an unnamed, hidden input) is not a question');
   assert.deepEqual([asked[SIDE_Q].answerType, asked[SIDE_Q].options], ['checkboxes', ['No', 'Yes']], 'one question with its options, not a question per box');
   answerAs(bank, asked[SIDE_Q], ['No']);
@@ -125,6 +130,7 @@ try {
   assert.doesNotMatch(waiting.body.detail, /SMS/, 'the consent is optional');
   bank.answer(asked['Do you have a minimum of 7 years of experience building software?'].id, 'Yes');
   answerAs(bank, asked['Why do you want to work here?'], 'Because the fixtures are excellent.');
+  answerAs(bank, asked[LOC_Q], 'Toronto, Ohio, United States');
 
   const draft = await api(`/api/applications/${apps.sent}/prepare`, { adapterId: 'ashby', formUrl, answers });
   assert.equal(draft.body.state, 'draft', JSON.stringify(draft.body));
@@ -132,6 +138,7 @@ try {
   assert.equal(filled._systemfield_name, 'Ada Lovelace');
   assert.equal(filled._systemfield_location, 'Toronto, Ontario, Canada', 'the unnamed place box, keyed by its question');
   assert.equal(filled[YEARS], 'Yes', 'the pressed Yes button');
+  assert.equal(filled[LOC], 'Toronto, Ohio, United States', 'the form\'s own location question picks from the same place box');
   assert.equal(filled[SIDE], JSON.stringify(['No']), 'the No box is ticked, keyed by its question');
   assert.equal(filled[HUB], 'Other - Remote', 'the radio chosen by its label, keyed by its title (its name changes on each load)');
   assert.equal(draft.body.manifest.uploads[0].field, '_systemfield_resume', 'the résumé went to the field labelled Resume');
@@ -143,7 +150,7 @@ try {
   assert.equal(posts.length, 1);
   // What the app itself recorded from the events it saw, exactly as React would.
   assert.deepEqual(posts[0].answers, { _systemfield_name: 'Ada Lovelace', _systemfield_email: 'ada@example.test', [PHONE]: '+1 416 555 0100',
-    _systemfield_location: 'Toronto, Ontario, Canada', [YEARS]: 'yes', [SIDE]: ['No'], [HUB]: 'Other - Remote', [WHY]: 'Because the fixtures are excellent.' });
+    _systemfield_location: 'Toronto, Ontario, Canada', [YEARS]: 'yes', [SIDE]: ['No'], [HUB]: 'Other - Remote', [WHY]: 'Because the fixtures are excellent.', [LOC]: 'Toronto, Ohio, United States' });
   assert.equal(posts[0].resume.sha256, createHash('sha256').update(resumeText).digest('hex'), 'the exact résumé');
   assert.match(await service.receipt(sent.body.receiptHash), /successfully submitted/, 'the in-place confirmation is the receipt');
   console.log('ashby acceptance: ALL PASS');

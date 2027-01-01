@@ -322,10 +322,12 @@ const FILL = String.raw`({ selector, control, value, option, byLabel }) => {
     return choice.checked;
   }
   if (tagName === "input" && type === "checkbox") {
-    // A group's answer is a JSON list of values; a single box's is "true" or "false".
-    const wanted = all.length > 1 ? JSON.parse(value) : null;
+    // A group's answer is a JSON list of values; a single box's is "true" or "false", or a list
+    // when the site calls the box a choice with one option (Greenhouse's "Acknowledge/Confirm"):
+    // the box is ticked when that one option is chosen.
+    const wanted = value.trim().startsWith("[") ? JSON.parse(value) : null;
     for (const box of all) {
-      const on = wanted ? wanted.includes(answerOf(box)) : value === "true";
+      const on = wanted ? (all.length > 1 ? wanted.includes(answerOf(box)) : wanted.length > 0) : value === "true";
       if (box.checked !== on) box.click();
     }
     return true;
@@ -541,7 +543,7 @@ export class PuppeteerFormSession implements FormSession {
   async fill(field: string, value: string): Promise<void> {
     const page = this.requirePage();
     const target = this.#target(field);
-    const suggestions = this.site.autocomplete?.[field];
+    const suggestions = this.site.autocomplete?.[field] ?? await this.#suggestedInput(page, target.selector);
     if (suggestions) return this.#pickSuggestion(page, field, target.selector, value, suggestions.option);
     if (target.control === "listbox") return this.#pickListOption(page, field, target.selector, value);
     if (target.control === "combobox" && this.site.combobox) {
@@ -552,6 +554,14 @@ export class PuppeteerFormSession implements FormSession {
     }
     const ok = await page.evaluate(`(${FILL})(${JSON.stringify({ selector: target.selector, control: target.control, value, option: this.site.choiceButtons?.option ?? "button", byLabel: target.byLabel === true })})`);
     if (!ok) throw new SourceError("field_missing", `The form has no ${JSON.stringify(value)} for ${field}`, true);
+  }
+
+  /** The site's suggestion list for a field whose input is the site's place box, whatever its question is named. */
+  async #suggestedInput(page: import("puppeteer-core").Page, selector: string): Promise<{ option: string } | undefined> {
+    const by = this.site.suggestedInput;
+    if (!by) return undefined;
+    const matches = await page.$eval(selector, (el, input) => el.matches(input), by.input).catch(() => false);
+    return matches ? { option: by.option } : undefined;
   }
 
   /** Opens a dropdown as a keyboard user does (focus, then Arrow Down); a click if that does not. */
