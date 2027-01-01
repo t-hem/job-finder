@@ -81,6 +81,24 @@ test("a checkbox is filled with the operator's answer, never ticked by default",
   assert.deepEqual(offline.filled.find(entry => entry.field === "remote"), { field: "remote", value: "false" });
 });
 
+test("a lone box answered with its one option as a list is ticked; an empty list or a broken one is not", async () => {
+  // The page reads Greenhouse's "Acknowledge/Confirm" as one checkbox; the answer bank holds a list.
+  const ack: FormField = { name: "question_1[]", label: "I acknowledge the privacy notice", type: "checkbox", required: true };
+  const withAck = [...fields, ack];
+  const inspection = { formUrl: "u", finalUrl: "u", fields: withAck, captcha: false, automationForbidden: false };
+  const answers = { name: "Ada", workAuth: "yes", remote: "no" };
+
+  const ticked = new FakeSession();
+  const prepared = await adapter.prepare({ inspection, answers: { ...answers, "question_1[]": JSON.stringify(["Acknowledge/Confirm"]) }, resume: file }, context(ticked));
+  assert.deepEqual(ticked.fills.find(([field]) => field === "question_1[]"), ["question_1[]", "true"], "the one option chosen ticks the box");
+  assert.deepEqual(prepared.missing, []);
+
+  const empty = await adapter.prepare({ inspection, answers: { ...answers, "question_1[]": "[]" }, resume: file }, context(new FakeSession()));
+  assert.deepEqual(empty.missing, ["question_1[]"], "nothing chosen leaves a required box unfilled");
+  const broken = await adapter.prepare({ inspection, answers: { ...answers, "question_1[]": "[not json" }, resume: file }, context(new FakeSession()));
+  assert.deepEqual(broken.missing, ["question_1[]"], "a list that does not parse is refused, not guessed");
+});
+
 test("an unfillable required field never triggers a preview", async () => {
   const session = new FakeSession();
   const inspection = await adapter.inspect("https://forms.example/apply", context(session));
