@@ -393,7 +393,8 @@ export class BrowserFormAdapter implements ApplicationAdapter {
 /** After an unconfirmed send, what the site answered once submit was pressed: the one thing that can say whether it arrived. */
 export function unconfirmedDetail(confirmation: SubmitConfirmation): string {
   if (!confirmation.answered) return "";
-  if (!confirmation.answered.length) return ". Submit was pressed, but the page posted nothing to the site afterwards (likely not sent)";
+  // Only what was heard is said: a post to a host not watched (a third-party form processor) is not seen.
+  if (!confirmation.answered.length) return ". Submit was pressed; no post to the form's own site was seen afterwards";
   return `. Submit was pressed; the site answered: ${confirmation.answered.join(" | ")}`;
 }
 function requireSession(context: ApplicationContext): FormSession {

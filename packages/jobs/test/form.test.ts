@@ -192,6 +192,13 @@ test("what the site answered after submit: only posts to the form's own site, bo
   assert.equal(said[0], `POST api.ashbyhq.com/graphql?op=Submit → 200: {"errors":[{"message":"Flagged as spam"}], "email":"[email]"}`);
   assert.ok(said[1].endsWith("x…") && said[1].length < 360);
   assert.match(unconfirmedDetail({ finalUrl: "", confirmationText: null, externalId: null, result: null, answered: said }), /^\. Submit was pressed; the site answered: POST api/);
-  assert.match(unconfirmedDetail({ finalUrl: "", confirmationText: null, externalId: null, result: null, answered: [] }), /posted nothing/);
+  assert.match(unconfirmedDetail({ finalUrl: "", confirmationText: null, externalId: null, result: null, answered: [] }), /no post to the form's own site was seen/);
+  // The latest are kept, so the submit's answer is not crowded out by earlier chatter; a form's action host is watched too.
+  const busy = new SiteAnswers(["https://careers.acme.com/jobs/1", "https://webto.salesforce.com/servlet/WebToLead"]);
+  for (let beat = 0; beat < 8; beat++) busy.listener(response("POST", "https://careers.acme.com/api/heartbeat", 204, ""));
+  busy.listener(response("POST", "https://webto.salesforce.com/servlet/WebToLead", 200, "Success"));
+  const kept = await busy.read();
+  assert.equal(kept[0], "(3 earlier left out)");
+  assert.equal(kept.at(-1), "POST webto.salesforce.com/servlet/WebToLead → 200: Success");
   assert.equal(unconfirmedDetail({ finalUrl: "", confirmationText: null, externalId: null, result: null }), "");
 });

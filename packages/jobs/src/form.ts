@@ -737,7 +737,9 @@ export class PuppeteerFormSession implements FormSession {
     // What the site answered to what the page posted after the press: when no confirmation shows,
     // this is what tells an accepted send from a refused one (spam, a limit on applications).
     // The form's own site is the page's host, or a frame's (a company page with the form embedded).
-    const heard = new SiteAnswers([pressedAt, ...page.frames().map(frame => frame.url())]);
+    // A form that posts to another host (its action) is heard there too.
+    const actions = await page.evaluate(`[...document.forms].map(form => form.action).filter(Boolean)`).catch(() => []) as string[];
+    const heard = new SiteAnswers([pressedAt, ...page.frames().map(frame => frame.url()), ...actions]);
     page.on("response", heard.listener);
     const answered = async (found: SubmitConfirmation): Promise<SubmitConfirmation> => ({ ...found, answered: await heard.read() });
     try {
@@ -908,21 +910,23 @@ type SiteResponse = { url(): string; status(): number; text(): Promise<string>; 
 /**
  * The site's answers to what a page posts: each non-GET request to the form's own site, the page's
  * or a frame's (or a sibling host of it, api.example.com for jobs.example.com), as "POST host/path → 200: body",
- * the body cut short and any email address masked. A handful at most, in the order they came.
+ * the body cut short and any email address masked. The latest handful, in the order they came.
  */
 export class SiteAnswers {
   readonly #sites: Set<string>;
   readonly #seen: Promise<string | null>[] = [];
+  #dropped = 0;
   constructor(urls: string[]) {
     this.#sites = new Set(urls.flatMap(url => { try { const host = new URL(url).hostname; return !host ? [] : /^[\d.]+$|:/.test(host) ? [host] : [host.split(".").slice(-2).join(".")]; } catch { return []; } }));
   }
   readonly listener = (response: SiteResponse): void => {
-    if (this.#seen.length >= 6) return;
     const method = response.request().method();
     if (["GET", "HEAD", "OPTIONS"].includes(method)) return;
     let url: URL;
     try { url = new URL(response.url()); } catch { return; }
     if (![...this.#sites].some(site => url.hostname === site || url.hostname.endsWith(`.${site}`))) return;
+    // The latest few are kept: a submit's answer comes after any earlier chatter (autosaves, heartbeats).
+    if (this.#seen.length >= 6) { this.#seen.shift(); this.#dropped++; }
     this.#seen.push(response.text().catch(() => "").then(body => {
       const said = body.replace(/\s+/g, " ").trim().replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, "[email]");
       return `${method} ${url.host}${url.pathname}${url.search.slice(0, 80)} → ${response.status()}${said ? `: ${said.slice(0, 300)}${said.length > 300 ? "…" : ""}` : ""}`;
@@ -932,6 +936,7 @@ export class SiteAnswers {
   async read(): Promise<string[]> {
     const late = new Promise<null>(resolve => setTimeout(() => resolve(null), 3000).unref?.());
     const bodies = await Promise.all(this.#seen.map(seen => Promise.race([seen, late])));
-    return bodies.filter((said): said is string => Boolean(said));
+    const said = bodies.filter((line): line is string => Boolean(line));
+    return this.#dropped ? [`(${this.#dropped} earlier left out)`, ...said] : said;
   }
 }
