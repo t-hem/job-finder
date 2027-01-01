@@ -105,9 +105,8 @@ export const ASHBY_FORM: SiteProfile = {
   radioGroup: { container: "fieldset.ashby-application-form-input-radio-group", title: ".ashby-application-form-question-title" },
   // Yes/No questions are two buttons over a hidden checkbox.
   choiceButtons: { group: ".ashby-application-form-input-yesno", option: "button[data-option]" },
-  // "Where do you plan on working from" takes one of Ashby's own place suggestions.
-  autocomplete: { _systemfield_location: { option: ".ashby-application-form-input-autocomplete-popup-result" } },
-  // A form's own location question (ElevenLabs' "Location") uses the same place box under its own id.
+  // The place box takes only its own suggestions, whichever question uses it: Ashby's own
+  // _systemfield_location, or a form's own location question (ElevenLabs' "Location").
   suggestedInput: { input: ".ashby-application-form-input-autocomplete", option: ".ashby-application-form-input-autocomplete-popup-result" },
   submit: ".ashby-application-form-submit-button",
   // Ashby confirms in place, without a new URL.
