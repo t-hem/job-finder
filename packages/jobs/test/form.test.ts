@@ -176,3 +176,22 @@ test("a file field whose accept list refuses the résumé's type never takes it"
   const named = await prepare([{ name: "resume", label: "Resume", type: "file", required: true, accept: ["application/pdf"] }, { name: "extra", label: "Attachments", type: "file", required: false }]);
   assert.deepEqual([named.s2.uploads, named.out.resumeUnplaced], [[["extra", "/tmp/resume-1.txt"]], undefined]);
 });
+
+test("what the site answered after submit: only posts to the form's own site, bodies cut short and emails masked", async () => {
+  const { SiteAnswers } = await import("../src/form.js");
+  const { unconfirmedDetail } = await import("../src/adapters/application.js");
+  const heard = new SiteAnswers(["https://jobs.ashbyhq.com/acme/123/application", "about:blank"]);
+  const response = (method: string, url: string, status: number, body: string) =>
+    ({ url: () => url, status: () => status, text: async () => body, request: () => ({ method: () => method }) });
+  heard.listener(response("GET", "https://jobs.ashbyhq.com/api/x", 200, "page"));
+  heard.listener(response("POST", "https://analytics.example.com/collect", 204, ""));
+  heard.listener(response("POST", "https://api.ashbyhq.com/graphql?op=Submit", 200, `{"errors":[{"message":"Flagged as spam"}],\n "email":"ada@example.test"}`));
+  heard.listener(response("POST", "https://jobs.ashbyhq.com/api/long", 200, "x".repeat(400)));
+  const said = await heard.read();
+  assert.deepEqual(said.map(line => line.split(" → ")[0]), ["POST api.ashbyhq.com/graphql?op=Submit", "POST jobs.ashbyhq.com/api/long"]);
+  assert.equal(said[0], `POST api.ashbyhq.com/graphql?op=Submit → 200: {"errors":[{"message":"Flagged as spam"}], "email":"[email]"}`);
+  assert.ok(said[1].endsWith("x…") && said[1].length < 360);
+  assert.match(unconfirmedDetail({ finalUrl: "", confirmationText: null, externalId: null, result: null, answered: said }), /^\. Submit was pressed; the site answered: POST api/);
+  assert.match(unconfirmedDetail({ finalUrl: "", confirmationText: null, externalId: null, result: null, answered: [] }), /posted nothing/);
+  assert.equal(unconfirmedDetail({ finalUrl: "", confirmationText: null, externalId: null, result: null }), "");
+});

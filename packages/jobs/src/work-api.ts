@@ -380,7 +380,7 @@ function build(db: DatabaseSync, engine: StageEngine, settings: Settings, id: st
   const activeRun = db.prepare("SELECT * FROM stage_runs WHERE application_id=? AND state IN('pending','dispatched') ORDER BY created_at DESC LIMIT 1").get(id) as Row | undefined;
   const agent = activeRun ? stageView(db, engine, settings, activeRun) : null;
   const reviews = db.prepare("SELECT id,subject_type,subject_id,subject_version,title,detail,version,created_at,context_json FROM attention_items WHERE application_id=? AND state='open' ORDER BY created_at").all(id) as Row[];
-  const attempt = db.prepare("SELECT id,state,manifest_json,created_at,finished_at FROM application_attempts WHERE application_id=? AND state!='cancelled' ORDER BY created_at DESC, rowid DESC LIMIT 1").get(id) as Row | undefined;
+  const attempt = db.prepare("SELECT id,state,manifest_json,outcome_json,created_at,finished_at FROM application_attempts WHERE application_id=? AND state!='cancelled' ORDER BY created_at DESC, rowid DESC LIMIT 1").get(id) as Row | undefined;
   const policies = { resume: reviewPolicy(db, settings, id, "resume"), application: reviewPolicy(db, settings, id, "application") };
   // Each thing that cannot move without you, in words.
   const waiting: { kind: string; detail: string; code?: string; reviewId?: string; version?: number; stageRunId?: string; attemptId?: string; manifestHash?: string;
@@ -406,7 +406,11 @@ function build(db: DatabaseSync, engine: StageEngine, settings: Settings, id: st
       // A handoff (a puzzle, a step only you can do) and an unconfirmed send are done, not
       // approved: they carry no review id, so neither Approve nor a Lazy pass can close them.
       if (review["subject_type"] === "application-handoff") { waiting.push({ kind: "handoff", detail: String(review["title"]) }); continue; }
-      if (review["subject_type"] === "submission-reconcile") { waiting.push({ kind: "confirm-outcome", detail: String(review["title"]) }); continue; }
+      if (review["subject_type"] === "submission-reconcile") {
+        // With what the send saw (what the site answered once submit was pressed), to decide by.
+        const saw = attempt?.["state"] === "unknown" ? (JSON.parse(String(attempt["outcome_json"] ?? "{}")) as { detail?: string }).detail : undefined;
+        waiting.push({ kind: "confirm-outcome", detail: saw ? `${String(review["title"])}. ${saw}` : String(review["title"]) }); continue;
+      }
       waiting.push({ kind: String(review["subject_type"]), detail: String(review["title"]), reviewId: String(review["id"]), version: Number(review["version"]),
         ...(review["subject_type"] === "resume" ? { resume: resumeReview(db, review) } : {}) });
     }
@@ -418,7 +422,8 @@ function build(db: DatabaseSync, engine: StageEngine, settings: Settings, id: st
       .get(String(application["job_id"])) as Row | undefined)?.["decision"] === "needs_review")
       waiting.push({ kind: "screening", detail: `Screening could not decide${reason ? `: ${reason}` : ""}. Start it or cancel it.` });
     // An error waits on you, with what went wrong.
-    if (state === "error") waiting.push({ kind: "error", detail: String(application["state_reason"] ?? "Something went wrong"), code: String(application["state_code"] ?? "") });
+    // An unknown send is one thing to do (confirm it), not also an error beside it.
+    if (state === "error" && !(attempt?.["state"] === "unknown" && waiting.some(entry => entry.kind === "confirm-outcome"))) waiting.push({ kind: "error", detail: String(application["state_reason"] ?? "Something went wrong"), code: String(application["state_code"] ?? "") });
     // You ended its send (the site flagged it): you apply on the site yourself.
     if (reason.startsWith(`${APPLY_YOURSELF}:`)) waiting.push({ kind: "apply-yourself", detail: reason.slice(APPLY_YOURSELF.length + 1).trim() });
     if (reason.startsWith("start_failed:")) waiting.push({ kind: "start-failed", detail: reason.slice("start_failed:".length).trim() });

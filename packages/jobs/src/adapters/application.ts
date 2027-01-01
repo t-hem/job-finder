@@ -91,7 +91,8 @@ export type AnswerMore = (fields: FormField[]) => { answers: Record<string, stri
 /** What the page actually shows after filling: evidence, not the values the adapter intended. */
 export type UploadedFile = { field: string; fileName: string; sizeBytes: number };
 export type ObservedForm = { finalUrl: string; filled: { field: string; value: string }[]; uploads: UploadedFile[] };
-export type SubmitConfirmation = { finalUrl: string; confirmationText: string | null; externalId: string | null; /** The site's own verdict, if it states one. */ result: string | null };
+export type SubmitConfirmation = { finalUrl: string; confirmationText: string | null; externalId: string | null; /** The site's own verdict, if it states one. */ result: string | null;
+  /** What the site answered to what the page posted after the press ("POST host/path → 200: …"), when it was heard. */ answered?: string[] };
 /**
  * The result of a send. `unknown` is the honest answer when the site's response cannot be
  * read reliably: never report success from an assumption. A pre-send failure throws.
@@ -382,12 +383,18 @@ export class BrowserFormAdapter implements ApplicationAdapter {
     const image = (session.pageScreenshots ? (await session.pageScreenshots().catch(() => []))[0] : undefined) ?? await session.screenshot().catch(() => null);
     const text = confirmation.confirmationText?.trim() ?? null;
     // No readable confirmation is not a success: it is an unknown the operator must resolve.
-    if (!text && !confirmation.externalId) return { outcome: "unknown", confirmationText: null, confirmationImage: image, detail: "The site showed no readable confirmation of the send" };
+    if (!text && !confirmation.externalId) return { outcome: "unknown", confirmationText: null, confirmationImage: image, detail: `The site showed no readable confirmation of the send${unconfirmedDetail(confirmation)}` };
     // A site that says it rejected the application is believed.
     const rejected = confirmation.result?.toLowerCase() === "rejected";
     return { outcome: rejected ? "rejected" : "submitted", confirmationText: text, confirmationImage: image, externalId: confirmation.externalId,
       detail: rejected ? "The site reported the submission was rejected" : undefined };
   }
+}
+/** After an unconfirmed send, what the site answered once submit was pressed: the one thing that can say whether it arrived. */
+export function unconfirmedDetail(confirmation: SubmitConfirmation): string {
+  if (!confirmation.answered) return "";
+  if (!confirmation.answered.length) return ". Submit was pressed, but the page posted nothing to the site afterwards (likely not sent)";
+  return `. Submit was pressed; the site answered: ${confirmation.answered.join(" | ")}`;
 }
 function requireSession(context: ApplicationContext): FormSession {
   if (!context.session) throw new AppError("session_unavailable", "This adapter needs the supervised browser session", 409);
