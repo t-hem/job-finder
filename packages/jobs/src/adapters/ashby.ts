@@ -107,6 +107,8 @@ export const ASHBY_FORM: SiteProfile = {
   choiceButtons: { group: ".ashby-application-form-input-yesno", option: "button[data-option]" },
   // "Where do you plan on working from" takes one of Ashby's own place suggestions.
   autocomplete: { _systemfield_location: { option: ".ashby-application-form-input-autocomplete-popup-result" } },
+  // A form's own location question (ElevenLabs' "Location") uses the same place box under its own id.
+  suggestedInput: { input: ".ashby-application-form-input-autocomplete", option: ".ashby-application-form-input-autocomplete-popup-result" },
   submit: ".ashby-application-form-submit-button",
   // Ashby confirms in place, without a new URL.
   confirmation: { selector: "[class*='ashby-application-form-success']", text: "application (?:has been |was )?(?:successfully )?(?:submitted|received)|thanks? (?:you )?for applying" },

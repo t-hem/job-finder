@@ -55,6 +55,8 @@ export type SiteProfile = {
   combobox?: { input: string; option: string; container: string; value: string; values?: string };
   /** Text fields whose answer must be one of the site's own suggestions, by field name: the suggestion elements. */
   autocomplete?: Record<string, { option: string }>;
+  /** Text fields whose answer must be one of the site's suggestions, by their input (any question that uses the site's place box). */
+  suggestedInput?: { input: string; option: string };
   /** The site's submit control, when it is not an ordinary form submit button (it may be `type="button"`). */
   submit?: string;
   /**
@@ -223,6 +225,9 @@ export function checkboxValue(raw: string): "true" | "false" | null {
   if (["false", "no", "n", "0", "off", "unchecked"].includes(value)) return "false";
   return null;
 }
+function listChecked(raw: string): "true" | "false" | null {
+  try { const chosen: unknown = JSON.parse(raw); return Array.isArray(chosen) ? (chosen.length ? "true" : "false") : null; } catch { return null; }
+}
 /** The value to fill for a field, or null when the answer cannot satisfy it. */
 function fillValue(field: FormField, raw: string): string | null {
   if (field.type === "select" || field.type === "radio") return field.options && !field.options.includes(raw) ? null : raw;
@@ -233,7 +238,8 @@ function fillValue(field: FormField, raw: string): string | null {
     return field.required && !chosen.length ? null : JSON.stringify(chosen);
   }
   if (field.type !== "checkbox") return raw;
-  const checked = checkboxValue(raw);
+  // A box the site also calls a choice with one option is answered with a list: ticked when chosen.
+  const checked = raw.trim().startsWith("[") ? listChecked(raw) : checkboxValue(raw);
   // A required checkbox (a consent, say) answered "no" cannot produce a valid form.
   return checked === null || (field.required && checked === "false") ? null : checked;
 }
