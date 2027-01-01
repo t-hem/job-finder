@@ -191,6 +191,13 @@ try{
  const unknown=await submit(silent.attemptId);
  assert.equal(unknown.body.state,'unknown',JSON.stringify(unknown.body));
  assert.equal((await seen()).submissions,2,'the site did receive it; only the receipt is missing');
+ // What the site answered once submit was pressed is kept with it: the evidence for deciding.
+ const silentWork=(await api(base,`/api/work/${apps.silent}`)).body;
+ const said=JSON.stringify(silentWork.waiting);
+ assert.match(said,/Submit was pressed; the site answered: POST 127\.0\.0\.1:\d+\/submit → 200: .*Application submitted/,said);
+ // One thing waits on you for it (confirm the outcome), not an error beside it as well.
+ const waitingFor=silentWork.waiting.map(entry=>entry.kind);
+ assert.deepEqual(waitingFor.filter(kind=>['confirm-outcome','error'].includes(kind)),['confirm-outcome'],JSON.stringify(waitingFor));
  const submissions=(await api(base,'/api/submissions')).body;
  assert.equal(submissions.awaitingReconciliation.length,1,'it awaits explicit reconciliation');
  const reconciled=await api(base,`/api/attempts/${silent.attemptId}/reconcile`,{outcome:'submitted',detail:'Found the confirmation in my email',externalId:'REF-2',receiptText:'Confirmation REF-2'});

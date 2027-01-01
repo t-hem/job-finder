@@ -734,6 +734,14 @@ export class PuppeteerFormSession implements FormSession {
     // only one the press brings up says the site refused the form.
     const formErrors = `${FORM_ERRORS_SCRIPT}(${JSON.stringify(this.site.formError ?? REQUIRED_ERROR_ELEMENTS)}, ${!this.site.formError})`;
     const before = new Set(this.site.confirmation ? await page.evaluate(formErrors).catch(() => []) as string[] : []);
+    // What the site answered to what the page posted after the press: when no confirmation shows,
+    // this is what tells an accepted send from a refused one (spam, a limit on applications).
+    // The form's own site is the page's host, or a frame's (a company page with the form embedded).
+    // A form that posts to another host (its action) is heard there too.
+    const actions = await page.evaluate(`[...document.forms].map(form => form.action).filter(Boolean)`).catch(() => []) as string[];
+    const heard = new SiteAnswers([pressedAt, ...page.frames().map(frame => frame.url()), ...actions]);
+    page.on("response", heard.listener);
+    const answered = async (found: SubmitConfirmation): Promise<SubmitConfirmation> => ({ ...found, answered: await heard.read() });
     try {
     try { await control.click(); } finally { await control.dispose().catch(() => undefined); }
     await Promise.race([navigated, page.waitForNetworkIdle({ idleTime: 600, timeout }).catch(() => undefined)]);
@@ -759,7 +767,7 @@ export class PuppeteerFormSession implements FormSession {
           // that names no error element is read for the words every form uses ("This field is required").
           formErrors: ${formErrors} }))()`).catch(() => null) as
           { confirmed: boolean; text: string | null; challenge: boolean; code: number; codeError: string | null; formErrors: string[] } | null;
-        if (state?.confirmed) { finish(true); finishCode(true); return { finalUrl: page.url(), confirmationText: state.text || null, externalId: null, result: null }; }
+        if (state?.confirmed) { finish(true); finishCode(true); return await answered({ finalUrl: page.url(), confirmationText: state.text || null, externalId: null, result: null }); }
         // Only on the page that was pressed: after a navigation the form was posted, and a
         // challenge on the next page says nothing about whether it arrived.
         const unsent = !left && page.url() === pressedAt;
@@ -790,7 +798,7 @@ export class PuppeteerFormSession implements FormSession {
           throw new NothingSentError("form_invalid", `The site refused the form before sending it: ${refused.join("; ")}`, false);
         if (state?.challenge && unsent && !asked) {
           if (!handoff) {
-            if (!unposted) return { finalUrl: page.url(), confirmationText: null, externalId: null, result: null };
+            if (!unposted) return await answered({ finalUrl: page.url(), confirmationText: null, externalId: null, result: null });
             throw new NothingSentError("challenge_presented", "The site asked for a CAPTCHA puzzle before sending; nothing was sent", false);
           }
           // A person solves it in this window; the site posts the form once it is solved.
@@ -805,7 +813,7 @@ export class PuppeteerFormSession implements FormSession {
         if (stopped) {
           finish(false);
           if (unposted) throw new NothingSentError(STOPPED_BY_YOU, `You said it was not sent: ${stopped}`, false);
-          return { finalUrl: page.url(), confirmationText: null, externalId: null, result: null };
+          return await answered({ finalUrl: page.url(), confirmationText: null, externalId: null, result: null });
         }
         if (Date.now() > deadline) {
           if (asked && unposted) {
@@ -813,13 +821,13 @@ export class PuppeteerFormSession implements FormSession {
             throw new NothingSentError("challenge_presented", `The CAPTCHA puzzle was not solved within ${Math.round(handoff!.waitMs / 60000)} minutes; nothing was sent`, false);
           }
           finish(false);
-          return { finalUrl: page.url(), confirmationText: null, externalId: null, result: null };
+          return await answered({ finalUrl: page.url(), confirmationText: null, externalId: null, result: null });
         }
         await new Promise(resolve => setTimeout(resolve, 400));
       } } finally { finish(false); finishCode(false); }
     }
-    return await this.#readConfirmation(page, navigated);
-    } finally { page.off("framenavigated", onNavigated); }
+    return await answered(await this.#readConfirmation(page, navigated));
+    } finally { page.off("framenavigated", onNavigated); page.off("response", heard.listener); }
   }
 
   /** Types a code into the site's code inputs: a character per input when there is one for each, else all in the first. */
@@ -895,5 +903,40 @@ export class PuppeteerFormSession implements FormSession {
   private requirePage(): import("puppeteer-core").Page {
     if (!this.page) throw new SourceError("session_closed", "The browser session is not open", false);
     return this.page;
+  }
+}
+
+type SiteResponse = { url(): string; status(): number; text(): Promise<string>; request(): { method(): string } };
+/**
+ * The site's answers to what a page posts: each non-GET request to the form's own site, the page's
+ * or a frame's (or a sibling host of it, api.example.com for jobs.example.com), as "POST host/path → 200: body",
+ * the body cut short and any email address masked. The latest handful, in the order they came.
+ */
+export class SiteAnswers {
+  readonly #sites: Set<string>;
+  readonly #seen: Promise<string | null>[] = [];
+  #dropped = 0;
+  constructor(urls: string[]) {
+    this.#sites = new Set(urls.flatMap(url => { try { const host = new URL(url).hostname; return !host ? [] : /^[\d.]+$|:/.test(host) ? [host] : [host.split(".").slice(-2).join(".")]; } catch { return []; } }));
+  }
+  readonly listener = (response: SiteResponse): void => {
+    const method = response.request().method();
+    if (["GET", "HEAD", "OPTIONS"].includes(method)) return;
+    let url: URL;
+    try { url = new URL(response.url()); } catch { return; }
+    if (![...this.#sites].some(site => url.hostname === site || url.hostname.endsWith(`.${site}`))) return;
+    // The latest few are kept: a submit's answer comes after any earlier chatter (autosaves, heartbeats).
+    if (this.#seen.length >= 6) { this.#seen.shift(); this.#dropped++; }
+    this.#seen.push(response.text().catch(() => "").then(body => {
+      const said = body.replace(/\s+/g, " ").trim().replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, "[email]");
+      return `${method} ${url.host}${url.pathname}${url.search.slice(0, 80)} → ${response.status()}${said ? `: ${said.slice(0, 300)}${said.length > 300 ? "…" : ""}` : ""}`;
+    }, () => null));
+  };
+  /** What was heard so far, bodies read (a slow one is left out after a few seconds). */
+  async read(): Promise<string[]> {
+    const late = new Promise<null>(resolve => setTimeout(() => resolve(null), 3000).unref?.());
+    const bodies = await Promise.all(this.#seen.map(seen => Promise.race([seen, late])));
+    const said = bodies.filter((line): line is string => Boolean(line));
+    return this.#dropped ? [`(${this.#dropped} earlier left out)`, ...said] : said;
   }
 }
