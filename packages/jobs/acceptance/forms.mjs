@@ -182,9 +182,10 @@ try {
     assert.ok(context.formUrl && context.answers && context.resumeVersionId, `${code} handoff carries URL, answers and resume`);
   }
 
-  // A page with no form at all is a valid completed handoff for manual completion.
+  // A page with no form at all is never a draft: approving it (in bulk, say) would send nothing
+  // filled. It waits on you with why instead.
   const empty = await preparation.prepare(run({ formUrl: `${origin}/empty` }));
-  assert.equal(empty.state, 'draft', `an empty form is still a reviewable outcome: ${empty.detail}`);
+  assert.deepEqual([empty.state, empty.code], ['blocked', 'form_unavailable'], `an empty form waits on you: ${empty.detail}`);
 
   // Crash recovery: a second supervisor reaps the browser the first one left behind.
   const pid = readOwnership(paths.ownershipFile).pid;

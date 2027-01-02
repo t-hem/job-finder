@@ -119,6 +119,9 @@ export class PreparationService {
       catch (error) { return blocked("form_unavailable", error instanceof Error ? error.message : String(error)); }
       if (inspection.captcha) return this.#handoff(input, adapter, "captcha", "The form presents a CAPTCHA; complete it manually", snapshot, resumeId, inspection.formUrl);
       if (inspection.automationForbidden) return this.#handoff(input, adapter, "forbidden_automation", "Automation is not permitted for this target", snapshot, resumeId, inspection.formUrl);
+      // A page read before its form drew (or with none) has nothing to fill: an empty draft is never
+      // offered for approval, since sending it would fill nothing.
+      if (!inspection.fields.some(field => field.type !== "hidden")) return blocked("form_unavailable", "The form showed no questions when it was read; nothing was filled");
 
       // Every question the form asks is answered from the bank, by its scope (an answer given
       // for this application by field name wins). New questions are added to the bank. A

@@ -368,6 +368,8 @@ export class BrowserFormAdapter implements ApplicationAdapter {
     // A site that now blocks automation is a pre-send refusal: nothing was sent.
     if (opened.captcha) throw new SourceError("submit_blocked", "The site now presents a CAPTCHA; nothing was sent", false);
     if (opened.automationForbidden) throw new SourceError("submit_blocked", "The site now forbids automation; nothing was sent", false);
+    // A form that has not drawn is never submitted empty; the send can be tried again.
+    if (!opened.fields.some(field => field.type !== "hidden")) throw new SourceError("form_unavailable", "The form showed no questions; nothing was sent", true);
     const intended = await fillLiveForm(session, opened.fields, input.answers, input.resume);
     if (intended.resumeUnplaced?.length) throw new SourceError("resume_unplaced", `${resumeUnplacedDetail(intended.resumeUnplaced)}; nothing was sent`, false);
     if (intended.missing.length) throw new SourceError("unsupported_required_fields", `Required fields could not be filled: ${intended.missing.join(", ")}`, false);
