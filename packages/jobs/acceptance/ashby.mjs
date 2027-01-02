@@ -78,7 +78,14 @@ document.addEventListener('click', event => {
 const places = ['Toronto, Ontario, Canada', 'Toronto Islands, Ontario, Canada', 'Toronto, Ohio, United States'];
 for (const place of document.querySelectorAll('.ashby-application-form-input-autocomplete')) {
   const popup = place.parentElement.querySelector('.popup'), field = place.closest('[data-field-path]').dataset.fieldPath;
+  // Live lists can close again as soon as they open (Okta's candidate-location did): the first
+  // full answer typed in the payroll place shows its list and closes it at once, and it stays
+  // closed until the box is emptied and typed again.
+  let closed = null;
+  place.addEventListener('input', () => { if (!place.value && closed === 'shut') closed = 'done'; });
   place.addEventListener('input', () => setTimeout(() => {
+    if (closed === 'shut') return;
+    if (field === '_systemfield_location' && closed === null && place.value === 'Toronto, Ontario, Canada') { closed = 'shut'; setTimeout(() => { popup.innerHTML = ''; }, 10); }
     const typed = place.value.toLowerCase().split(',')[0];
     popup.innerHTML = '';
     for (const p of places.filter(p => typed && p.toLowerCase().startsWith(typed))) {
