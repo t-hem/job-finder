@@ -297,3 +297,11 @@ test("a form refusing an answer while filling waits on you with why; a passing f
   assert.match(String(row.block_reason), /^autocomplete_no_match: "Springfield, Illinois" is not one of the site's suggestions/);
   await assert.rejects(preparation.prepare(run(applicationId, { refuse: { code: "timeout", message: "slow", retryable: true } }, { name: "Ada", workAuth: "yes" })), /slow/);
 });
+
+test("a form read before it drew (no questions) is never offered as a draft", async (t) => {
+  const { store, preparation, applicationId } = fixture(t);
+  const outcome = await preparation.prepare(run(applicationId, { fields: [{ name: "token", label: "", type: "hidden", required: false }] }, { name: "Ada", workAuth: "yes" }));
+  assert.equal(outcome.state, "blocked");
+  assert.equal(outcome.code, "form_unavailable");
+  assert.equal(store.db.prepare("SELECT count(*) AS n FROM application_attempts WHERE application_id=?").get(applicationId)!["n"], 0, "no draft attempt");
+});
